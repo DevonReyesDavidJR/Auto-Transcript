@@ -14,14 +14,17 @@ dependencies = [
     "faster-whisper",
     "av>=11,<17",
     "demucs",
-    "torch",
-    "torchaudio",
+    "torch>=2.6,<2.9",
+    "torchaudio>=2.6,<2.9",
     "openai",
     "google-genai",
     "pythainlp",
     "python-multipart",
     "playwright>=1.66.0",
     "mlx-whisper>=0.4.3",
+    "transformers>=4.50,<5",
+    "sentencepiece>=0.2.3",
+    "soundfile>=0.14.0",
 ]
 
 [dependency-groups]

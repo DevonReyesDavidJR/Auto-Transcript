@@ -85,7 +85,7 @@ def separate_vocals_demucs(video_path: Path, work_dir: Path) -> tuple[Path, Path
         "-o",
         str(demucs_out),
     ]
-    mps_env = {**os.environ, "PYTORCH_ENABLE_MPS_FALLBACK": "1"}
+    model_env = {**os.environ, "HF_HUB_OFFLINE": "1", "PYTORCH_ENABLE_MPS_FALLBACK": "1"}
 
     try:
         subprocess.run(
@@ -93,11 +93,12 @@ def separate_vocals_demucs(video_path: Path, work_dir: Path) -> tuple[Path, Path
             check=True,
             capture_output=True,
             text=True,
-            env=mps_env,
+            env=model_env,
         )
     except subprocess.CalledProcessError:
         subprocess.run(
             [*base_cmd, "-d", "cpu", str(extracted_wav)],
+            env=model_env,
             check=True,
             capture_output=True,
             text=True,

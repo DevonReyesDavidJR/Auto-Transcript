@@ -6,6 +6,7 @@ from backend.providers.ai.base import (
     TranslationProvider,
     TTSProvider,
 )
+from backend.providers.ai.local import KanyaTTS, LocalTranslator
 from backend.providers.ai.translate import (
     FreeGoogleTranslator,
     GeminiTranslator,
@@ -37,7 +38,7 @@ def _validate_asr(settings: AppSettings) -> None:
 
 
 def _validate_translation(settings: AppSettings) -> None:
-    if settings.translation_provider == "google_free":
+    if settings.translation_provider in ("local", "google_free"):
         return
     if settings.translation_provider == "gemini":
         _require_key(settings.gemini_api_key, "Gemini")
@@ -51,7 +52,7 @@ def _validate_translation(settings: AppSettings) -> None:
 
 
 def _validate_tts(settings: AppSettings) -> None:
-    if settings.tts_provider == "edge_tts":
+    if settings.tts_provider in ("local", "edge_tts"):
         return
     if settings.tts_provider == "elevenlabs":
         _require_key(settings.elevenlabs_api_key, "ElevenLabs")
@@ -77,6 +78,8 @@ def get_asr_provider(settings: AppSettings) -> ASRProvider:
 
 def get_translation_provider(settings: AppSettings) -> TranslationProvider:
     _validate_translation(settings)
+    if settings.translation_provider == "local":
+        return LocalTranslator()
     if settings.translation_provider == "google_free":
         return FreeGoogleTranslator()
     if settings.translation_provider == "gemini":
@@ -86,6 +89,8 @@ def get_translation_provider(settings: AppSettings) -> TranslationProvider:
 
 def get_tts_provider(settings: AppSettings) -> TTSProvider:
     _validate_tts(settings)
+    if settings.tts_provider == "local":
+        return KanyaTTS()
     if settings.tts_provider == "edge_tts":
         return EdgeTTSProvider(default_voice=settings.tts_voice)
     if settings.tts_provider == "elevenlabs":

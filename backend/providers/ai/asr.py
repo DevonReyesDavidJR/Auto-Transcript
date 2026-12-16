@@ -31,6 +31,7 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         return None
     try:
+        from huggingface_hub import snapshot_download
         import mlx_whisper
     except ImportError:
         return None
@@ -38,7 +39,7 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
     repo = _MLX_REPO_MAP.get(model_size, "mlx-community/whisper-large-v3-turbo")
     result = mlx_whisper.transcribe(
         str(audio_path),
-        path_or_hf_repo=repo,
+        path_or_hf_repo=snapshot_download(repo, local_files_only=True),
         language="zh",
         condition_on_previous_text=False,
     )
@@ -84,6 +85,7 @@ class FasterWhisperASR(ASRProvider):
                     self.model_size,
                     device=self.device,
                     compute_type=self.compute_type,
+                    local_files_only=True,
                 )
                 if isinstance(WhisperModel, type):
                     _WHISPER_MODEL_CACHE[cache_key] = self._model

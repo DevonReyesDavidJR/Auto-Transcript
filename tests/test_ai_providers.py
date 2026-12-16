@@ -12,6 +12,7 @@ from backend.providers.ai import (
     validate_provider_settings,
 )
 from backend.providers.ai.asr import FasterWhisperASR, OpenAIWhisperASR
+from backend.providers.ai.local import KanyaTTS, LocalTranslator
 from backend.providers.ai.base import ProviderConfigError
 from backend.providers.ai.translate import (
     FreeGoogleTranslator,
@@ -25,12 +26,12 @@ from backend.providers.ai.tts import (
 )
 
 
-def test_default_settings_resolve_to_free_providers_with_no_keys():
+def test_default_settings_resolve_to_local_providers_with_no_keys():
     settings = AppSettings()
     validate_provider_settings(settings)
     assert isinstance(get_asr_provider(settings), FasterWhisperASR)
-    assert isinstance(get_translation_provider(settings), FreeGoogleTranslator)
-    assert isinstance(get_tts_provider(settings), EdgeTTSProvider)
+    assert isinstance(get_translation_provider(settings), LocalTranslator)
+    assert isinstance(get_tts_provider(settings), KanyaTTS)
 
 
 def test_paid_provider_without_key_fails_fast():

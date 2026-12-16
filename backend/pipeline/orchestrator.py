@@ -2,12 +2,13 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
 import subprocess
+import shutil
 
 from PIL import Image
 
 from backend.config import AppPaths, resolve_thai_font
 from backend.db import Database
-from backend.models import DouyinVideoMeta, Video
+from backend.models import AppSettings, BlurBox, DouyinVideoMeta, Video
 from backend.pipeline.audio import (
     mix_dubbed_audio,
     probe_audio_duration,
@@ -28,6 +29,7 @@ from backend.pipeline.video import (
     compute_target_dimensions,
     extract_preview_frame,
     render_shorts_video,
+    series_resolution,
 )
 
 _REAL_RENDER_SUBTITLE_PNG = render_subtitle_png
@@ -59,7 +61,19 @@ class PipelineOrchestrator:
         self.db = db
         self.paths = paths
 
-    def prepare_video(self, video_id: int, job_id: str) -> None:
+    def _local_settings(self) -> AppSettings:
+        return self.db.get_settings().model_copy(update={
+            "asr_provider": "faster_whisper", "translation_provider": "local",
+            "tts_provider": "local", "tts_voice": "Kanya",
+        })
+
+    def _check_disk(self, raw_path: Path, duration: float) -> None:
+        # Reserve space for stereo PCM stems, intermediate audio and encoded output.
+        required = (1 << 30) + max(raw_path.stat().st_size * 3, duration * 5_000_000)
+        if shutil.disk_usage(self.paths.data_dir).free < required:
+            raise OSError(f"Insufficient disk space, need {required / 2**30:.1f} GiB")
+
+    def prepare_video(self, video_id: int, job_id: str, *, automatic: bool = False) -> None:
         progress = 0
         step = "Starting prepare job"
         video: Video | None = None
@@ -68,7 +82,7 @@ class PipelineOrchestrator:
             video = self.db.get_video(video_id)
             if video is None:
                 raise ValueError(f"Video {video_id} not found")
-            settings = self.db.get_settings()
+            settings = self._local_settings()
 
             progress = 10
             step = "Downloading source video"
@@ -91,6 +105,8 @@ class PipelineOrchestrator:
                 result = douyin.download_video(meta, raw_dest)
                 raw_path = result if isinstance(result, Path) else raw_dest
 
+            if automatic:
+                self._check_disk(raw_path, probe_audio_duration(raw_path))
             progress = 30
             step = "Extracting preview frame and separating vocals"
             self.db.update_job(job_id, "running", progress, step)
@@ -105,6 +121,8 @@ class PipelineOrchestrator:
             step = "Transcribing Chinese speech"
             self.db.update_job(job_id, "running", progress, step)
 
+            if automatic:
+                settings = settings.model_copy(update={"whisper_model": "large-v3-turbo"})
             asr = get_asr_provider(settings)
             segments = asr.transcribe(vocals_path)
 
@@ -137,7 +155,7 @@ class PipelineOrchestrator:
                 self.db.update_video_status(video_id, "error")
 
     def render_video(
-        self, video_id: int, job_id: str, allow_overflow: bool = False
+        self, video_id: int, job_id: str, allow_overflow: bool = False, *, automatic: bool = False
     ) -> None:
         progress = 0
         step = "Starting render job"
@@ -156,8 +174,18 @@ class PipelineOrchestrator:
 
             raw_path = Path(video.raw_path)
             no_vocals_path = Path(video.no_vocals_path)
-            settings = self.db.get_settings()
+            settings = self._local_settings()
             segments = self.db.get_segments(video_id)
+
+            if automatic:
+                duration_sec = probe_audio_duration(raw_path)
+                self._check_disk(raw_path, duration_sec)
+                if not segments:
+                    raise ValueError("No translated speech")
+                resolution = series_resolution(duration_sec)
+            else:
+                duration_sec = video.duration_sec or probe_audio_duration(no_vocals_path)
+                resolution = settings.output_resolution
 
             progress = 10
             step = "Synthesizing Thai voiceover"
@@ -168,18 +196,13 @@ class PipelineOrchestrator:
             tts_dir = work_dir / "tts"
             tts_dir.mkdir(parents=True, exist_ok=True)
             tts = get_tts_provider(settings)
-            voice_key = (
-                settings.elevenlabs_voice_id
-                if settings.tts_provider == "elevenlabs"
-                else settings.tts_voice
-            )
 
             def _synth_one(seg):
                 text = seg.th_text.strip()
                 if not text:
                     return None, 0.0
                 digest = hashlib.sha256(
-                    f"{settings.tts_provider}|{voice_key}|{text}".encode("utf-8")
+                    f"{settings.tts_provider}|{settings.tts_voice}|{text}".encode("utf-8")
                 ).hexdigest()[:16]
                 out_path = tts_dir / f"seg_{seg.index:04d}_{digest}.mp3"
                 if out_path.is_file() and out_path.stat().st_size > 0:
@@ -192,7 +215,7 @@ class PipelineOrchestrator:
             if len(segments) <= 1:
                 synth_results = [_synth_one(seg) for seg in segments]
             else:
-                with ThreadPoolExecutor(max_workers=6) as pool:
+                with ThreadPoolExecutor(max_workers=2) as pool:
                     synth_results = list(pool.map(_synth_one, segments))
 
             clip_paths: list[Path | None] = [c for c, _ in synth_results]
@@ -202,14 +225,21 @@ class PipelineOrchestrator:
             step = "Checking speech timing alignment"
             self.db.update_job(job_id, "running", progress, step)
 
-            duration_sec = (
-                video.duration_sec
-                if video.duration_sec > 0
-                else probe_audio_duration(no_vocals_path)
-            )
             placements = build_alignment_plan(segments, actual_durations, duration_sec)
+            if automatic:
+                translator = get_translation_provider(settings)
+                for attempt in (1, 2):
+                    if not any(p.overflow for p in placements):
+                        break
+                    for i, placement in enumerate(placements):
+                        if placement.overflow:
+                            text = translator.shorten(segments[i], attempt)
+                            segments[i] = segments[i].model_copy(update={"th_text": text})
+                            clip_paths[i], actual_durations[i] = _synth_one(segments[i])
+                    placements = build_alignment_plan(segments, actual_durations, duration_sec)
+                    self.db.replace_segments(video_id, segments)
             overflow_ids = [p.index for p in placements if p.overflow]
-            if overflow_ids and not allow_overflow:
+            if overflow_ids and (automatic or not allow_overflow):
                 self.db.update_video_status(
                     video_id,
                     "overflow_blocked",
@@ -247,7 +277,7 @@ class PipelineOrchestrator:
 
             src_w, src_h = _resolve_frame_dimensions(video, raw_path)
             frame_width, frame_height = compute_target_dimensions(
-                src_w, src_h, settings.output_resolution
+                src_w, src_h, resolution
             )
             sub_font_size = max(28, min(110, round(min(frame_width, frame_height) * 0.044)))
             font_path = resolve_thai_font()
@@ -291,10 +321,16 @@ class PipelineOrchestrator:
                 mixed_audio=mixed_audio_path,
                 segments=segments,
                 subtitle_pngs=subtitle_pngs,
-                blur_box=video.blur_box,
+                blur_box=BlurBox(enabled=False) if automatic else video.blur_box,
                 output_mp4=output_mp4,
-                output_resolution=settings.output_resolution,
+                output_resolution=resolution,
             )
+
+            if automatic and resolution == "portrait":
+                if _probe_video_dimensions(output_mp4) != (1080, 1920):
+                    raise ValueError("Unexpected portrait video dimensions")
+                if probe_audio_duration(output_mp4) > 180:
+                    raise ValueError("Rendered Short exceeds 180 seconds")
 
             self.db.update_video_status(
                 video_id,
