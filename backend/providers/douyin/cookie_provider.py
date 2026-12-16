@@ -100,9 +100,40 @@ def _find_playwright_chromium() -> str | None:
     return None
 
 
+def normalize_cookie_input(raw: str) -> str:
+    """Accept either a 'k=v; k2=v2' header string or Netscape cookies.txt content."""
+    text = raw.strip()
+    if not text:
+        return ""
+    if "\n" not in text and "\t" not in text:
+        return text
+
+    pairs: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "\t" in line:
+            cols = line.split("\t")
+            if len(cols) >= 7:
+                name = cols[5].strip()
+                value = cols[6].strip()
+                if name:
+                    pairs.append(f"{name}={value}")
+        elif "=" in stripped:
+            for part in stripped.split(";"):
+                part = part.strip()
+                if "=" in part:
+                    k, v = part.split("=", 1)
+                    if k.strip():
+                        pairs.append(f"{k.strip()}={v.strip()}")
+    return "; ".join(pairs)
+
+
 def _parse_cookie_header(cookie_str: str) -> list[dict[str, str]]:
+    normalized = normalize_cookie_input(cookie_str)
     cookies: list[dict[str, str]] = []
-    for part in cookie_str.split(";"):
+    for part in normalized.split(";"):
         part = part.strip()
         if "=" not in part:
             continue
@@ -376,7 +407,7 @@ class CookieDouyinProvider(DouyinProvider):
         timeout: float = 20.0,
         client: httpx.Client | None = None,
     ) -> None:
-        self.cookie = cookie.strip()
+        self.cookie = normalize_cookie_input(cookie)
         self.timeout = timeout
         self._client = client
 

@@ -318,3 +318,14 @@ def test_cookie_provider_uses_playwright_for_real_channel_scan():
     mock_pw.assert_called_once()
     assert [v.douyin_id for v in page.videos] == ["7713915416690707766"]
     assert page.videos[0].video_url == "https://v.douyin/play/771.mp4"
+
+
+def test_cookie_provider_accepts_netscape_cookies_txt_format():
+    netscape = (
+        "# Netscape HTTP Cookie File\n"
+        "www.douyin.com\tFALSE\t/user\tFALSE\t0\t\tdouyin.com\n"
+        ".douyin.com\tTRUE\t/\tTRUE\t1828497055\tttwid\tabc123\n"
+        ".douyin.com\tTRUE\t/\tTRUE\t1802575467\tsessionid\txyz789\n"
+    )
+    provider = CookieDouyinProvider(cookie=netscape)
+    assert provider.cookie == "ttwid=abc123; sessionid=xyz789"
