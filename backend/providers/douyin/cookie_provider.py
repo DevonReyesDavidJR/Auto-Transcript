@@ -417,6 +417,7 @@ def parse_aweme_feed(
 
 
 _PARALLEL_MIN_BYTES = 2_000_000
+_PARALLEL_PIECE_BYTES = 4 * 1024 * 1024  # 4 MiB work-stealing pieces prevent straggler slowdowns after ~50%
 _PARALLEL_WORKERS = 8
 
 
@@ -427,68 +428,96 @@ def _download_parallel_ranges(
     dest_path: Path,
     on_progress: Callable[[int, int, float], None] | None = None,
     workers: int = _PARALLEL_WORKERS,
+    piece_bytes: int = _PARALLEL_PIECE_BYTES,
     client_factory: Callable[[], httpx.Client] | None = None,
 ) -> bool:
-    """IDM-style multi-connection HTTP Range download using os.pwrite (zero reassembly overhead)."""
+    """IDM-style work-stealing multi-connection HTTP Range download using os.pwrite."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    chunk_size = (total_bytes + workers - 1) // workers
-    ranges = [
-        (i * chunk_size, min(total_bytes - 1, (i + 1) * chunk_size - 1))
-        for i in range(workers)
-        if i * chunk_size < total_bytes
+    # Use small work-stealing pieces (up to 4 MiB, or evenly split for smaller test payloads)
+    step = min(piece_bytes, max(1, (total_bytes + workers - 1) // workers))
+    pieces = [
+        (start, min(total_bytes - 1, start + step - 1))
+        for start in range(0, total_bytes, step)
     ]
 
     t0 = monotonic()
     progress_lock = Lock()
-    state = {"downloaded": 0, "last_report": t0}
+    state = {"downloaded": 0, "last_report": t0, "last_bytes": 0}
+    queue_lock = Lock()
+    next_idx = [0]
+
+    def _next_piece() -> tuple[int, int] | None:
+        with queue_lock:
+            idx = next_idx[0]
+            if idx >= len(pieces):
+                return None
+            next_idx[0] = idx + 1
+            return pieces[idx]
 
     fd = os.open(str(dest_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
     try:
         os.ftruncate(fd, total_bytes)
 
-        def _fetch_range(span: tuple[int, int]) -> None:
-            start, end = span
-            expected = end - start + 1
-            for attempt in range(3):
-                written = 0
-                offset = start
-                req_headers = {**headers, "Range": f"bytes={start}-{end}"}
-                ctx = (
-                    client_factory()
-                    if client_factory is not None
-                    else httpx.Client(timeout=30.0, follow_redirects=True)
+        def _worker() -> None:
+            def _make_client() -> httpx.Client:
+                if client_factory is not None:
+                    return client_factory()
+                return httpx.Client(
+                    timeout=httpx.Timeout(15.0, connect=10.0),
+                    follow_redirects=True,
                 )
-                try:
-                    with ctx as c:
-                        with c.stream("GET", final_url, headers=req_headers, follow_redirects=True) as resp:
-                            if resp.status_code not in (200, 206):
-                                raise httpx.HTTPError(f"HTTP {resp.status_code}")
-                            for data in resp.iter_bytes(chunk_size=65536):
-                                if not data:
-                                    continue
-                                os.pwrite(fd, data, offset)
-                                n = len(data)
-                                offset += n
-                                written += n
-                                if on_progress is not None:
-                                    with progress_lock:
-                                        state["downloaded"] += n
-                                        now = monotonic()
-                                        if now - state["last_report"] >= 0.35:
-                                            elapsed = max(now - t0, 1e-3)
-                                            on_progress(state["downloaded"], total_bytes, state["downloaded"] / elapsed)
-                                            state["last_report"] = now
-                    if written == expected:
-                        return
-                except httpx.HTTPError:
-                    if attempt == 2:
-                        raise
-                    with progress_lock:
-                        state["downloaded"] = max(0, state["downloaded"] - written)
-            raise httpx.HTTPError(f"Incomplete range {start}-{end}")
 
-        with ThreadPoolExecutor(max_workers=len(ranges)) as pool:
-            futures = [pool.submit(_fetch_range, span) for span in ranges]
+            c = _make_client()
+            try:
+                while True:
+                    span = _next_piece()
+                    if span is None:
+                        return
+                    start, end = span
+                    expected = end - start + 1
+                    for attempt in range(4):
+                        written = 0
+                        offset = start
+                        req_headers = {**headers, "Range": f"bytes={start}-{end}"}
+                        try:
+                            with c.stream("GET", final_url, headers=req_headers, follow_redirects=True) as resp:
+                                if resp.status_code not in (200, 206):
+                                    raise httpx.HTTPError(f"HTTP {resp.status_code}")
+                                for data in resp.iter_bytes(chunk_size=65536):
+                                    if not data:
+                                        continue
+                                    os.pwrite(fd, data, offset)
+                                    n = len(data)
+                                    offset += n
+                                    written += n
+                                    if on_progress is not None:
+                                        with progress_lock:
+                                            state["downloaded"] += n
+                                            now = monotonic()
+                                            dt = now - state["last_report"]
+                                            if dt >= 0.40:
+                                                inst_speed = (state["downloaded"] - state["last_bytes"]) / max(dt, 1e-3)
+                                                on_progress(state["downloaded"], total_bytes, inst_speed)
+                                                state["last_report"] = now
+                                                state["last_bytes"] = state["downloaded"]
+                            if written == expected:
+                                break
+                            raise httpx.HTTPError(f"Short read {written}/{expected}")
+                        except httpx.HTTPError:
+                            with progress_lock:
+                                state["downloaded"] = max(0, state["downloaded"] - written)
+                                state["last_bytes"] = min(state["last_bytes"], state["downloaded"])
+                            # Recycle slow/broken socket on retry
+                            c.close()
+                            if attempt == 3:
+                                raise
+                            c = _make_client()
+            finally:
+                c.close()
+
+        worker_count = min(workers, len(pieces))
+        with ThreadPoolExecutor(max_workers=worker_count) as pool:
+            futures = [pool.submit(_worker) for _ in range(worker_count)]
             for fut in futures:
                 fut.result()
     except Exception:
