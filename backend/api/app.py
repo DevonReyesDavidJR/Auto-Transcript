@@ -338,7 +338,10 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         settings = db.get_settings()
         updates: dict[str, Any] = {}
         if req.tts_voice is not None:
-            updates["tts_voice"] = req.tts_voice
+            if settings.tts_provider == "elevenlabs":
+                updates["elevenlabs_voice_id"] = req.tts_voice
+            else:
+                updates["tts_voice"] = req.tts_voice
         if req.ducking_db is not None:
             updates["ducking_db"] = req.ducking_db
         if updates:

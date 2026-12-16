@@ -265,6 +265,17 @@ def test_prepare_and_render_queueing_and_validation(tmp_path: Path, monkeypatch)
     assert saved_settings["tts_voice"] == "th-TH-NiwatNeural"
     assert saved_settings["ducking_db"] == -14.0
 
+    # When tts_provider is elevenlabs, render's tts_voice persists to elevenlabs_voice_id
+    app.state.db.save_settings(
+        AppSettings(tts_provider="elevenlabs", elevenlabs_api_key="xi-test-key")
+    )
+    eleven_rend = client.post(
+        f"/api/videos/{video_id}/render",
+        json={"tts_voice": "voice_abc_123"},
+    )
+    assert eleven_rend.status_code == 200
+    assert client.get("/api/settings").json()["elevenlabs_voice_id"] == "voice_abc_123"
+
     # Force invalid paid provider in DB and verify /prepare and /render fail fast with 400
     app.state.db.save_settings(
         AppSettings(translation_provider="gemini", gemini_api_key="")

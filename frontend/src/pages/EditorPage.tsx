@@ -101,7 +101,19 @@ export function EditorPage({
         if (cancelled) return
         setAllVideos(vids)
         setSettings(cfg)
-        setTtsVoice(cfg.tts_voice || 'th-TH-PremwadeeNeural')
+        if (cfg.tts_provider === 'elevenlabs') {
+          setTtsVoice(cfg.elevenlabs_voice_id || '')
+        } else if (cfg.tts_provider === 'openai') {
+          setTtsVoice(
+            OPENAI_VOICES.some((v) => v.value === cfg.tts_voice) ? cfg.tts_voice : 'alloy',
+          )
+        } else {
+          setTtsVoice(
+            EDGE_THAI_VOICES.some((v) => v.value === cfg.tts_voice)
+              ? cfg.tts_voice
+              : 'th-TH-PremwadeeNeural',
+          )
+        }
         setDuckingDb(cfg.ducking_db ?? -12)
 
         const targetId = videoId ?? vids[0]?.id ?? null
@@ -503,7 +515,8 @@ export function EditorPage({
             <div className="flex flex-col items-center gap-3">
               <div className="w-full max-w-[340px] aspect-[9/16] overflow-hidden rounded-2xl border border-emerald-500/40 bg-black shadow-2xl">
                 <video
-                  src={video.output_media_url}
+                  key={video.updated_at}
+                  src={`${video.output_media_url}?v=${encodeURIComponent(video.updated_at)}`}
                   controls
                   playsInline
                   className="h-full w-full object-contain"
