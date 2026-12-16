@@ -86,6 +86,124 @@ def parse_iesdouyin_router_data(html: str) -> dict[str, Any] | None:
     return None
 
 
+def _find_playwright_chromium() -> str | None:
+    patterns = (
+        "Library/Caches/ms-playwright/chromium-*/chrome-*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        "Library/Caches/ms-playwright/chromium-*/chrome-*/chrome",
+    )
+    home = Path.home()
+    for pattern in patterns:
+        matches = sorted(home.glob(pattern), reverse=True)
+        for match in matches:
+            if match.is_file():
+                return str(match)
+    return None
+
+
+def _parse_cookie_header(cookie_str: str) -> list[dict[str, str]]:
+    cookies: list[dict[str, str]] = []
+    for part in cookie_str.split(";"):
+        part = part.strip()
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        if name:
+            cookies.append(
+                {"name": name, "value": value.strip(), "domain": ".douyin.com", "path": "/"}
+            )
+    return cookies
+
+
+def fetch_channel_payload_via_playwright(
+    profile_url: str,
+    cookie: str,
+    limit: int = 30,
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    from playwright.sync_api import sync_playwright
+
+    captured: list[dict[str, Any]] = []
+    exe = _find_playwright_chromium()
+    launch_kwargs: dict[str, Any] = {"headless": True}
+    if exe:
+        launch_kwargs["executable_path"] = exe
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(**launch_kwargs)
+        try:
+            ctx = browser.new_context(user_agent=DOUYIN_USER_AGENT)
+            cookies = _parse_cookie_header(cookie)
+            if cookies:
+                ctx.add_cookies(cookies)
+            page = ctx.new_page()
+
+            def on_response(resp) -> None:
+                if "/aweme/v1/web/aweme/post/" not in resp.url or resp.status != 200:
+                    return
+                try:
+                    data = resp.json()
+                    if isinstance(data, dict) and isinstance(data.get("aweme_list"), list):
+                        captured.append(data)
+                except Exception:
+                    pass
+
+            page.on("response", on_response)
+            page.goto(profile_url, wait_until="domcontentloaded", timeout=30000)
+
+            for _ in range(30):
+                if captured:
+                    break
+                page.wait_for_timeout(400)
+
+            # Scroll to load additional pages if requested (load_more cursor or < limit items)
+            target_count = max(limit, 30) * (2 if cursor else 1)
+            scroll_attempts = 0
+            while captured and scroll_attempts < 4:
+                total_seen = sum(len(c.get("aweme_list") or []) for c in captured)
+                last_has_more = bool(captured[-1].get("has_more"))
+                if not last_has_more or (not cursor and total_seen >= limit):
+                    break
+                if cursor and total_seen >= target_count:
+                    break
+                prev_pages = len(captured)
+                page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                for _ in range(10):
+                    if len(captured) > prev_pages:
+                        break
+                    page.wait_for_timeout(400)
+                scroll_attempts += 1
+        finally:
+            browser.close()
+
+    if not captured:
+        raise DouyinAuthError(
+            "Douyin did not return a channel feed (cookie may have expired or hit a captcha). "
+            "Please refresh your Douyin cookie in Settings."
+        )
+
+    merged_items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for page_data in captured:
+        for item in page_data.get("aweme_list") or []:
+            if not isinstance(item, dict):
+                continue
+            aid = str(item.get("aweme_id") or "")
+            if aid and aid in seen_ids:
+                continue
+            if aid:
+                seen_ids.add(aid)
+            merged_items.append(item)
+
+    last_page = captured[-1]
+    return {
+        "status_code": 0,
+        "aweme_list": merged_items[: max(limit, len(merged_items)) if cursor else limit],
+        "has_more": last_page.get("has_more", 0),
+        "max_cursor": last_page.get("max_cursor"),
+    }
+
+
 def strip_watermark_url(url: str) -> str:
     return url.replace("playwm", "play")
 
@@ -325,6 +443,20 @@ class CookieDouyinProvider(DouyinProvider):
         cursor: str | None = None,
     ) -> ChannelFeedPage:
         sec_uid = extract_sec_uid(profile_url)
+        if self._client is None and self.cookie:
+            canonical_url = f"https://www.douyin.com/user/{sec_uid}"
+            payload = fetch_channel_payload_via_playwright(
+                canonical_url,
+                cookie=self.cookie,
+                limit=limit,
+                cursor=cursor,
+            )
+            return parse_aweme_feed(
+                payload,
+                min_likes=min_likes,
+                max_duration_sec=max_duration_sec,
+            )
+
         params = {
             "sec_user_id": sec_uid,
             "count": limit,

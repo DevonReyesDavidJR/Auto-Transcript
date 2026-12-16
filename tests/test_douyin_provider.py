@@ -285,3 +285,36 @@ def test_cookie_provider_test_connection_via_self_web_page():
     )
     provider = CookieDouyinProvider(cookie="ttwid=ok; sessionid=ok", client=httpx.Client(transport=transport))
     assert provider.test_connection() is True
+
+
+def test_cookie_provider_uses_playwright_for_real_channel_scan():
+    payload = {
+        "status_code": 0,
+        "has_more": 1,
+        "max_cursor": "1700000001",
+        "aweme_list": [
+            {
+                "aweme_id": "7713915416690707766",
+                "aweme_type": 0,
+                "desc": "Channel clip",
+                "statistics": {"digg_count": 65000},
+                "video": {
+                    "duration": 90000,
+                    "play_addr": {"url_list": ["https://v.douyin/playwm/771.mp4"]},
+                },
+            }
+        ],
+    }
+    provider = CookieDouyinProvider(cookie="ttwid=ok; sessionid=ok")
+    with patch(
+        "backend.providers.douyin.cookie_provider.fetch_channel_payload_via_playwright",
+        return_value=payload,
+    ) as mock_pw:
+        page = provider.fetch_channel_videos(
+            "https://www.douyin.com/user/MS4wLjABAAAA_test",
+            min_likes=50000,
+        )
+
+    mock_pw.assert_called_once()
+    assert [v.douyin_id for v in page.videos] == ["7713915416690707766"]
+    assert page.videos[0].video_url == "https://v.douyin/play/771.mp4"
