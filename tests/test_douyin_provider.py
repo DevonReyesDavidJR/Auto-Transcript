@@ -442,3 +442,34 @@ def test_download_direct_stream_reports_realtime_progress(tmp_path: Path):
         )
     assert ok is True
     assert events and events[-1][0] == len(payload) and events[-1][1] == len(payload) and events[-1][2] > 0
+
+
+def test_parallel_range_download_reassembles_exact_bytes(tmp_path: Path):
+    from backend.providers.douyin.cookie_provider import _download_parallel_ranges
+
+    # Deterministic 100 KB payload split across 4 parallel HTTP Range workers
+    payload = bytes((i % 251) for i in range(100_000))
+    seen_ranges: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rng = request.headers.get("range", "")
+        seen_ranges.append(rng)
+        start_s, end_s = rng.replace("bytes=", "").split("-", 1)
+        start, end = int(start_s), int(end_s)
+        return httpx.Response(206, content=payload[start : end + 1])
+
+    events: list[tuple[int, int, float]] = []
+    dest = tmp_path / "parallel.mp4"
+    ok = _download_parallel_ranges(
+        "https://cdn.example/video.mp4",
+        len(payload),
+        {"User-Agent": "UA"},
+        dest,
+        on_progress=lambda d, t, s: events.append((d, t, s)),
+        workers=4,
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert ok is True
+    assert len(seen_ranges) == 4
+    assert dest.read_bytes() == payload
+    assert events and events[-1][0] == len(payload) and events[-1][1] == len(payload)
