@@ -278,15 +278,69 @@ Nhận dạng, dịch và lồng tiếng đều chạy trên Mac. App sử dụn
       </section>
 
       <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-        <h2 className="flex items-center gap-2 font-semibold"><Sparkles size={18} /> 2. Xử lý trên Mac</h2>
-        <label className="block text-sm">Nhận dạng giọng Trung · Whisper
-          <select className="ml-3 rounded-lg bg-slate-950 p-2" value={settings.whisper_model}
-            onChange={e => updateField('whisper_model', e.target.value)}>
-            {['tiny', 'base', 'small', 'medium', 'large-v3', 'large-v3-turbo'].map(model =>
-              <option key={model}>{model}</option>)}
-          </select>
-        </label>
-        <p className="text-sm text-slate-300">Dịch Trung–Thái bằng Hy-MT3 1.8B · MLX. Chọn giọng đọc trong trang Biên tập.</p>
+        <h2 className="flex items-center gap-2 font-semibold"><Sparkles size={18} /> 2. Xử lý AI &amp; Dịch thuật</h2>
+        <div className="grid gap-4 md:grid-cols-2">
+          <label className="block text-sm">
+            <span className="mb-1.5 block text-xs font-medium text-slate-300">Nhận dạng giọng Trung · Whisper</span>
+            <select
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+              value={settings.whisper_model}
+              onChange={(e) => updateField('whisper_model', e.target.value)}
+            >
+              {['tiny', 'base', 'small', 'medium', 'large-v3', 'large-v3-turbo'].map((model) => (
+                <option key={model} value={model}>{model}</option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block text-sm">
+            <span className="mb-1.5 block text-xs font-medium text-slate-300">Bộ dịch Trung – Thái</span>
+            <select
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+              value={settings.translation_provider || 'local'}
+              onChange={(e) => updateField('translation_provider', e.target.value)}
+            >
+              <option value="local">Hy-MT3 1.8B · MLX (chạy trên Mac, miễn phí)</option>
+              <option value="gemini">Google Gemini (dịch ngữ cảnh tự nhiên — khuyên dùng)</option>
+              <option value="openai">OpenAI GPT-4o-mini (trả phí)</option>
+              <option value="google_free">Google Translate (miễn phí, dịch sát chữ)</option>
+            </select>
+          </label>
+        </div>
+
+        {settings.translation_provider === 'gemini' && (
+          <div>
+            <label htmlFor="gemini-api-key" className="mb-1.5 block text-xs font-medium text-slate-300">
+              Gemini API Key (lấy miễn phí tại aistudio.google.com/apikey)
+            </label>
+            <input
+              id="gemini-api-key"
+              type="password"
+              value={settings.gemini_api_key}
+              onChange={(e) => updateField('gemini_api_key', e.target.value.trim())}
+              placeholder="AIza..."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+        )}
+
+        {settings.translation_provider === 'openai' && (
+          <div>
+            <label htmlFor="openai-api-key" className="mb-1.5 block text-xs font-medium text-slate-300">
+              OpenAI API Key
+            </label>
+            <input
+              id="openai-api-key"
+              type="password"
+              value={settings.openai_api_key}
+              onChange={(e) => updateField('openai_api_key', e.target.value.trim())}
+              placeholder="sk-..."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+        )}
+
+        <p className="text-xs text-slate-400">Chọn giọng đọc tiếng Thái trực tiếp trong trang Biên tập.</p>
         <details>
           <summary className="cursor-pointer text-sm">DTK v5 cho series · tùy chọn</summary>
           <p className="mt-3 text-xs text-slate-400">Để trống địa chỉ để quét bằng trình duyệt Douyin trên máy.</p>
