@@ -153,18 +153,32 @@ def test_free_google_translator_translates_segments():
         Segment(index=0, start_sec=0.0, end_sec=2.0, zh_text="你好"),
         Segment(index=1, start_sec=2.0, end_sec=4.0, zh_text="谢谢"),
     ]
-    fake_translator = MagicMock()
-    fake_translator.translate.side_effect = ["สวัสดี", "ขอบคุณ"]
-
     with patch(
-        "deep_translator.GoogleTranslator", return_value=fake_translator
-    ) as mock_gt:
-        translator = FreeGoogleTranslator()
-        result = translator.translate_segments(segs)
+        "backend.providers.ai.translate._translate_via_gtx",
+        return_value="สวัสดี\nขอบคุณ",
+    ) as mock_gtx:
+        result = FreeGoogleTranslator().translate_segments(segs)
 
-    mock_gt.assert_called_once_with(source="zh-CN", target="th")
+    mock_gtx.assert_called_once_with("你好\n谢谢")
     assert [s.th_text for s in result] == ["สวัสดี", "ขอบคุณ"]
     assert [s.start_sec for s in result] == [0.0, 2.0]
+
+
+def test_free_google_translator_falls_back_when_batch_line_count_mismatches():
+    segs = [
+        Segment(index=0, start_sec=0.0, end_sec=2.0, zh_text="你好"),
+        Segment(index=1, start_sec=2.0, end_sec=4.0, zh_text="谢谢"),
+    ]
+    with (
+        patch(
+            "backend.providers.ai.translate._translate_via_gtx",
+            side_effect=["merged single line", "สวัสดี", "ขอบคุณ"],
+        ),
+        patch("backend.providers.ai.translate.time.sleep"),
+    ):
+        result = FreeGoogleTranslator().translate_segments(segs)
+
+    assert [s.th_text for s in result] == ["สวัสดี", "ขอบคุณ"]
 
 
 def test_openai_translator_parses_numbered_json_and_enforces_count():

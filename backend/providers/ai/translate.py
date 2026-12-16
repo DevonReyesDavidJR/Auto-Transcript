@@ -1,8 +1,16 @@
 import json
 import re
+import time
+
+import httpx
 
 from backend.models import Segment
 from backend.providers.ai.base import TranslationProvider
+
+_GOOGLE_GTX_URL = "https://translate.googleapis.com/translate_a/single"
+_GOOGLE_MAX_CHUNK_CHARS = 3200
+_GOOGLE_THROTTLE_SEC = 0.30
+_GOOGLE_MAX_RETRIES = 3
 
 _LLM_SYSTEM_PROMPT = (
     "You are a Thai dubbing translator for short-form videos. "
@@ -64,19 +72,91 @@ def _parse_llm_translations(raw_text: str, segments: list[Segment]) -> list[Segm
     return translated
 
 
+def _translate_via_gtx(text: str, timeout: float = 20.0) -> str:
+    resp = httpx.post(
+        _GOOGLE_GTX_URL,
+        params={"client": "gtx", "sl": "zh-CN", "tl": "th", "dt": "t"},
+        data={"q": text},
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    if not isinstance(payload, list) or not payload or not isinstance(payload[0], list):
+        raise ValueError("Unexpected response from Google Translate gtx endpoint")
+    return "".join(str(part[0]) for part in payload[0] if isinstance(part, list) and part and part[0]).strip()
+
+
+def _translate_chunk_text(text: str, sleep_fn=time.sleep) -> str:
+    last_exc: Exception | None = None
+    for attempt in range(_GOOGLE_MAX_RETRIES):
+        try:
+            return _translate_via_gtx(text)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < _GOOGLE_MAX_RETRIES - 1:
+                sleep_fn(1.0 * (2**attempt))
+
+    # Fallback to deep-translator if gtx endpoint failed
+    try:
+        from deep_translator import GoogleTranslator
+
+        return (GoogleTranslator(source="zh-CN", target="th").translate(text) or "").strip()
+    except Exception:
+        assert last_exc is not None
+        raise last_exc
+
+
 class FreeGoogleTranslator(TranslationProvider):
     def translate_segments(self, segments: list[Segment]) -> list[Segment]:
         if not segments:
             return []
-        from deep_translator import GoogleTranslator
 
-        translator = GoogleTranslator(source="zh-CN", target="th")
-        translated: list[Segment] = []
-        for seg in segments:
-            text = seg.zh_text.strip()
-            th_text = (translator.translate(text) or "").strip() if text else ""
-            translated.append(seg.model_copy(update={"th_text": th_text}))
-        return translated
+        cleaned = [re.sub(r"\s+", " ", seg.zh_text).strip() for seg in segments]
+        results = [""] * len(segments)
+
+        # Group non-empty indices into chunks under Google Translate's char limit
+        chunks: list[list[int]] = []
+        current: list[int] = []
+        current_len = 0
+        for idx, text in enumerate(cleaned):
+            if not text:
+                continue
+            added_len = len(text) + (1 if current else 0)
+            if current and current_len + added_len > _GOOGLE_MAX_CHUNK_CHARS:
+                chunks.append(current)
+                current = [idx]
+                current_len = len(text)
+            else:
+                current.append(idx)
+                current_len += added_len
+        if current:
+            chunks.append(current)
+
+        for chunk_idx, indices in enumerate(chunks):
+            if chunk_idx > 0:
+                time.sleep(_GOOGLE_THROTTLE_SEC)
+            if len(indices) == 1:
+                i = indices[0]
+                results[i] = _translate_chunk_text(cleaned[i])
+                continue
+
+            joined = "\n".join(cleaned[i] for i in indices)
+            batch_out = _translate_chunk_text(joined)
+            lines = [line.strip() for line in batch_out.splitlines()]
+            if len(lines) == len(indices):
+                for i, th in zip(indices, lines, strict=True):
+                    results[i] = th
+            else:
+                # Fallback to throttled per-segment calls if line breaks shifted
+                for pos, i in enumerate(indices):
+                    if pos > 0:
+                        time.sleep(_GOOGLE_THROTTLE_SEC)
+                    results[i] = _translate_chunk_text(cleaned[i])
+
+        return [
+            seg.model_copy(update={"th_text": th})
+            for seg, th in zip(segments, results, strict=True)
+        ]
 
 
 class GeminiTranslator(TranslationProvider):
