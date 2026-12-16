@@ -10,6 +10,10 @@ class DouyinAuthError(Exception):
     """Raised when Douyin authentication fails (expired cookie, captcha, or invalid API key)."""
 
 
+class DouyinVerificationRequired(DouyinAuthError):
+    """Douyin displayed its verification page during a channel scan."""
+
+
 class DouyinFetchError(Exception):
     """Raised when fetching or downloading Douyin video data fails."""
 
@@ -18,6 +22,7 @@ class ChannelFeedPage(BaseModel):
     videos: list[DouyinVideoMeta]
     next_cursor: str | None = None
     has_more: bool = False
+    notice: str | None = None
 
 
 class DouyinProvider(ABC):

@@ -39,7 +39,7 @@ def test_db_channel_video_segments_and_settings_roundtrip(tmp_path: Path):
 
     settings = db.get_settings()
     assert settings.asr_provider == "faster_whisper"
-    assert settings.tts_provider == "edge_tts"
+    assert settings.tts_provider == "local"
     assert settings.default_blur_box == BlurBox()
 
     settings.ducking_db = -14.0
@@ -179,9 +179,9 @@ def test_app_settings_defaults():
     assert s.douyin_api_key == ""
     assert s.asr_provider == "faster_whisper"
     assert s.whisper_model == "medium"
-    assert s.translation_provider == "google_free"
-    assert s.tts_provider == "edge_tts"
-    assert s.tts_voice == "th-TH-PremwadeeNeural"
+    assert s.translation_provider == "local"
+    assert s.tts_provider == "local"
+    assert s.tts_voice == "Kanya"
     assert s.openai_api_key == ""
     assert s.gemini_api_key == ""
     assert s.elevenlabs_api_key == ""
@@ -227,3 +227,16 @@ def test_upsert_video_uses_saved_default_blur_box_and_preserves_existing_edits(t
     assert video_after is not None
     assert video_after.blur_box == edited_blur
     assert video_after.like_count == 90000
+
+
+def test_init_adds_thai_title_to_older_database(tmp_path):
+    import sqlite3
+
+    db = Database(tmp_path / "old.db")
+    db.init_db()
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("ALTER TABLE videos DROP COLUMN th_title")
+    vid = db.upsert_video(DouyinVideoMeta(douyin_id="1", title="菜", like_count=1, duration_sec=1))
+    db.init_db()
+    db.init_db()
+    assert db.get_video(vid).th_title == ""

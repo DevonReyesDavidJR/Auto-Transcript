@@ -403,6 +403,7 @@ dependencies = [
     { name = "faster-whisper" },
     { name = "google-genai" },
     { name = "httpx" },
+    { name = "mlx-lm" },
     { name = "mlx-whisper" },
     { name = "openai" },
     { name = "pillow" },
@@ -434,6 +435,7 @@ requires-dist = [
     { name = "faster-whisper" },
     { name = "google-genai" },
     { name = "httpx" },
+    { name = "mlx-lm", specifier = ">=0.25,<0.30" },
     { name = "mlx-whisper", specifier = ">=0.4.3" },
     { name = "openai" },
     { name = "pillow" },
@@ -896,6 +898,24 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/bf/7a/32329ceb18cd8f113c7a8c492eccca0d10365ff17eb2bf25320c12cd4ab0/mlx-0.32.5-cp312-cp312-manylinux_2_35_x86_64.whl", hash = "sha256:9fc6ef9db295a67aa23965577f758aa05ecbb69c653e9b549b9a3685c0cb8814", size = 782209, upload-time = "2026-11-25T05:33:17.286Z" },
     { url = "https://files.pythonhosted.org/packages/84/79/660d8e71fecc1b430f702a9a8026ffe73aeb50ac066938dffe7dcb031fb0/mlx-0.32.5-cp312-cp312-win_amd64.whl", hash = "sha256:09b08919f439e442965ec15025758f6ead9ad2a32210abd6f83f19f43be9d582", size = 654824, upload-time = "2026-11-25T05:33:18.596Z" },
     { url = "https://files.pythonhosted.org/packages/ca/06/ea9889d325b0a53010a690811d6d1c3c7b3ce3eae0f7d92604927f0f4583/mlx-0.32.5-cp312-cp312-win_arm64.whl", hash = "sha256:541983fb54fcfb5e40ab253ade69c1966dba68e8ab1e00c7653f365686ca6a93", size = 650886, upload-time = "2026-11-25T05:33:20.241Z" },
+]
+
+[[package]]
+name = "mlx-lm"
+version = "0.29.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "jinja2" },
+    { name = "mlx", marker = "sys_platform == 'darwin'" },
+    { name = "numpy" },
+    { name = "protobuf" },
+    { name = "pyyaml" },
+    { name = "sentencepiece" },
+    { name = "transformers" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e3/62/f46e1355256a114808517947f8e83ad6be310c7288c551db0fa678f47923/mlx_lm-0.29.1.tar.gz", hash = "sha256:b99180d8f33d33a077b814e550bfb2d8a59ae003d668fd1f4b3fff62a381d34b", size = 232302, upload-time = "2025-12-16T16:58:27.959Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e5/53/913099c91d384e115ea078325efd9a0bc1ea3eb3458c694b4596cbd267f2/mlx_lm-0.29.1-py3-none-any.whl", hash = "sha256:440941b3054c2a2216e97615de584cc90fa1ea874782e20699b9895721fad8dc", size = 324884, upload-time = "2025-12-16T16:58:26.36Z" },
 ]
 
 [[package]]

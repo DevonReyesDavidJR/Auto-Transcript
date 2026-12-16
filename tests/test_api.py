@@ -112,7 +112,8 @@ def test_scan_load_more_and_douyin_auth_error(tmp_path: Path, monkeypatch):
     )
     assert second.status_code == 200
     assert second.json()["found"] == 1
-    assert second.json()["next_cursor"] == "cursor_page_3"
+    assert second.json()["next_cursor"] is None
+    assert client.get("/api/channels").json()[0]["next_cursor"] is None
     assert cursors_seen == [None, "cursor_page_2"]
 
     # DouyinAuthError must return HTTP 401 with actionable Vietnamese message
@@ -263,30 +264,15 @@ def test_prepare_and_render_queueing_and_validation(tmp_path: Path, monkeypatch)
     assert calls[1] == ("render", video_id, rend_job_id, True)
     saved_settings = client.get("/api/settings").json()
     assert saved_settings["tts_voice"] == "th-TH-NiwatNeural"
+    assert saved_settings["tts_provider"] == "edge_tts"
     assert saved_settings["ducking_db"] == -14.0
 
-    # When tts_provider is elevenlabs, render's tts_voice persists to elevenlabs_voice_id
-    app.state.db.save_settings(
-        AppSettings(tts_provider="elevenlabs", elevenlabs_api_key="xi-test-key")
-    )
-    eleven_rend = client.post(
-        f"/api/videos/{video_id}/render",
-        json={"tts_voice": "voice_abc_123"},
-    )
-    assert eleven_rend.status_code == 200
-    assert client.get("/api/settings").json()["elevenlabs_voice_id"] == "voice_abc_123"
-
-    # Force invalid paid provider in DB and verify /prepare and /render fail fast with 400
-    app.state.db.save_settings(
-        AppSettings(translation_provider="gemini", gemini_api_key="")
-    )
-    bad_prep = client.post(f"/api/videos/{video_id}/prepare")
-    assert bad_prep.status_code == 400
-    assert "Gemini" in bad_prep.json()["detail"]
-
-    bad_rend = client.post(f"/api/videos/{video_id}/render")
-    assert bad_rend.status_code == 400
-    assert "Gemini" in bad_rend.json()["detail"]
+    # Migrated profiles must never send user media to a legacy provider.
+    app.state.db.save_settings(AppSettings(tts_provider="elevenlabs", translation_provider="gemini",
+                                           asr_provider="openai"))
+    migrated = client.get("/api/settings").json()
+    assert migrated["translation_provider"] == migrated["tts_provider"] == "local"
+    assert migrated["asr_provider"] == "faster_whisper"
 
 
 def test_cors_allows_vite_dev_server(tmp_path: Path):
@@ -334,3 +320,60 @@ def test_lifespan_open_output_folder_and_spa_fallback(tmp_path: Path, monkeypatc
         assert res.status_code == 200
         assert popen_calls == [["open", "-R", str(out_file)]]
 
+
+
+def test_series_approval_is_scoped_and_automation_opt_in(tmp_path):
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+    studio = app.state.studio
+    studio.store.register(dict(mix_id="42", author_id="id", title="food", author="chef", total=2))
+    assert client.get("/api/series").json()["enabled"] is False
+    assert client.post("/api/series/42/approval", json={"approved": True}).status_code == 409
+    studio.store.set(channel="c", channel_title="test")
+    assert client.post("/api/series/42/approval", json={"approved": True, "channel":"c"}).is_success
+    assert studio.store.approved("c", "42")
+    assert not studio.store.approved("other", "42")
+    assert client.post("/api/series/42/approval", json={"approved": False, "channel":"c"}).is_success
+    assert not studio.store.approved("c", "42")
+
+
+def test_update_thai_title_and_unicode_media_url(tmp_path):
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+    vid = app.state.db.upsert_video(DouyinVideoMeta(douyin_id="7", title="菜", like_count=1, duration_sec=1))
+    assert client.put(f"/api/videos/{vid}/title", json={"th_title": " ไข่ #1? "}).json() == {"th_title": "ไข่ #1?"}
+    assert client.put(f"/api/videos/{vid}/title", json={"th_title": "ก" * 101}).status_code == 422
+    assert client.put("/api/videos/99/title", json={"th_title": "x"}).status_code == 404
+    out = app.state.paths.outputs_dir / "ไข่ #1?.mp4"
+    out.write_bytes(b"mp4")
+    app.state.db.update_video_status(vid, "exported", output_path=str(out))
+    detail = client.get(f"/api/videos/{vid}").json()
+    assert detail["th_title"] == "ไข่ #1?"
+    assert client.get(detail["output_media_url"]).content == b"mp4"
+
+
+def test_voice_choice_is_saved_and_previewed(tmp_path, monkeypatch):
+    from backend.providers.ai import EdgeTTSProvider, KanyaTTS
+
+    spoken = []
+
+    def speak(self, text, out, voice=None):
+        spoken.append((type(self), text, self.default_voice))
+        out.write_bytes(b"mp3")
+        return out
+
+    monkeypatch.setattr(KanyaTTS, "synthesize", speak)
+    monkeypatch.setattr(EdgeTTSProvider, "synthesize", speak)
+    app = create_app(root_dir=tmp_path)
+    monkeypatch.setattr(app.state.orchestrator, "render_video", lambda *args: None)
+    client = TestClient(app)
+    vid = app.state.db.upsert_video(DouyinVideoMeta(douyin_id="7", title="菜", like_count=1, duration_sec=1))
+    assert client.post(f"/api/videos/{vid}/render", json={"tts_voice": "Kanya trầm"}).is_success
+    assert app.state.db.get_settings().tts_voice == "Kanya trầm"
+    res = client.get("/api/tts/preview", params={"text": "ไข่", "voice": "Kanya cao"})
+    assert res.content == b"mp3" and res.headers["content-type"] == "audio/mpeg"
+    edge = "th-TH-PremwadeeNeural"
+    assert client.get("/api/tts/preview", params={"text": "ไข่", "voice": edge}).is_success
+    assert spoken == [(KanyaTTS, "ไข่", "Kanya cao"), (EdgeTTSProvider, "ไข่", edge)]
+    assert client.get("/api/tts/preview", params={"text": "ไข่", "voice": "x"}).status_code == 422
+    assert client.get("/api/tts/preview", params={"text": " ", "voice": "Kanya"}).status_code == 422

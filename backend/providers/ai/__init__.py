@@ -90,7 +90,7 @@ def get_translation_provider(settings: AppSettings) -> TranslationProvider:
 def get_tts_provider(settings: AppSettings) -> TTSProvider:
     _validate_tts(settings)
     if settings.tts_provider == "local":
-        return KanyaTTS()
+        return KanyaTTS(default_voice=settings.tts_voice)
     if settings.tts_provider == "edge_tts":
         return EdgeTTSProvider(default_voice=settings.tts_voice)
     if settings.tts_provider == "elevenlabs":

@@ -3,9 +3,6 @@ import type { FormEvent } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
-  Eye,
-  EyeOff,
-  KeyRound,
   Loader2,
   Save,
   ShieldCheck,
@@ -25,7 +22,6 @@ export function SettingsPage() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [cookieStatus, setCookieStatus] = useState<{ ok: boolean; text: string } | null>(null)
-  const [showKeys, setShowKeys] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -137,7 +133,7 @@ export function SettingsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Cài đặt hệ thống</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Chạy 100% miễn phí mặc định, hoặc bật API trả phí bất cứ lúc nào. Mọi khóa chỉ lưu cục bộ trong <code className="rounded bg-slate-800 px-1.5 py-0.5 text-xs text-slate-200">data/app.db</code>.
+Nhận dạng, dịch và lồng tiếng đều chạy trên Mac. App sử dụng các mô hình lưu trên máy.
           </p>
         </div>
 
@@ -244,7 +240,7 @@ export function SettingsPage() {
               </label>
               <input
                 id="douyin-api-key"
-                type={showKeys ? 'text' : 'password'}
+                type="password"
                 value={settings.douyin_api_key}
                 onChange={(e) => updateField('douyin_api_key', e.target.value)}
                 placeholder="Nhập API key..."
@@ -281,185 +277,31 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* 2. AI Pipeline Providers */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-5">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-indigo-400" />
-          <h2 className="text-base font-semibold text-white">2. Bộ xử lý AI (Miễn phí / Trả phí)</h2>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          {/* ASR */}
-          <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-            <label htmlFor="asr-provider" className="block text-xs font-semibold text-slate-200">
-              Nhận diện giọng Trung (ASR)
+      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
+        <h2 className="flex items-center gap-2 font-semibold"><Sparkles size={18} /> 2. Xử lý trên Mac</h2>
+        <label className="block text-sm">Nhận dạng giọng Trung · Whisper
+          <select className="ml-3 rounded-lg bg-slate-950 p-2" value={settings.whisper_model}
+            onChange={e => updateField('whisper_model', e.target.value)}>
+            {['tiny', 'base', 'small', 'medium', 'large-v3', 'large-v3-turbo'].map(model =>
+              <option key={model}>{model}</option>)}
+          </select>
+        </label>
+        <p className="text-sm text-slate-300">Dịch Trung–Thái bằng Hy-MT3 1.8B · MLX. Chọn giọng đọc trong trang Biên tập.</p>
+        <details>
+          <summary className="cursor-pointer text-sm">DTK v5 cho series · tùy chọn</summary>
+          <p className="mt-3 text-xs text-slate-400">Để trống địa chỉ để quét bằng trình duyệt Douyin trên máy.</p>
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <label className="text-sm">Địa chỉ DTK trên Mac
+              <input className="mt-1 block w-full rounded-lg bg-slate-950 p-2" type="url"
+                value={settings.dtk_url} placeholder="http://127.0.0.1:8810"
+                onChange={e => updateField('dtk_url', e.target.value.trim())} />
             </label>
-            <select
-              id="asr-provider"
-              value={settings.asr_provider}
-              onChange={(e) => updateField('asr_provider', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
-            >
-              <option value="faster_whisper">Faster-Whisper (Miễn phí - Cục bộ)</option>
-              <option value="openai">OpenAI Whisper API (Trả phí)</option>
-            </select>
-
-            {settings.asr_provider === 'faster_whisper' && (
-              <div>
-                <label htmlFor="whisper-model" className="mb-1 block text-[11px] text-slate-400">
-                  Kích thước model Whisper
-                </label>
-                <select
-                  id="whisper-model"
-                  value={settings.whisper_model}
-                  onChange={(e) => updateField('whisper_model', e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
-                >
-                  <option value="tiny">tiny (Nhanh nhất)</option>
-                  <option value="base">base</option>
-                  <option value="small">small (Cân bằng)</option>
-                  <option value="medium">medium (Khuyên dùng)</option>
-                  <option value="large-v3">large-v3 (Chính xác nhất)</option>
-                </select>
-              </div>
-            )}
-          </div>
-
-          {/* Translation */}
-          <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-            <label htmlFor="trans-provider" className="block text-xs font-semibold text-slate-200">
-              Dịch Trung → Thái
+            <label className="text-sm">Khóa DTK cục bộ
+              <input className="mt-1 block w-full rounded-lg bg-slate-950 p-2" type="password"
+                value={settings.dtk_key} onChange={e => updateField('dtk_key', e.target.value.trim())} />
             </label>
-            <select
-              id="trans-provider"
-              value={settings.translation_provider}
-              onChange={(e) => updateField('translation_provider', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
-            >
-              <option value="google_free">Google Translate (Miễn phí)</option>
-              <option value="gemini">Gemini API (Trả phí - Tự nhiên hơn)</option>
-              <option value="openai">OpenAI GPT (Trả phí)</option>
-            </select>
           </div>
-
-          {/* TTS */}
-          <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-            <label htmlFor="tts-provider" className="block text-xs font-semibold text-slate-200">
-              Lồng tiếng Thái (TTS)
-            </label>
-            <select
-              id="tts-provider"
-              value={settings.tts_provider}
-              onChange={(e) => updateField('tts_provider', e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
-            >
-              <option value="edge_tts">Edge TTS (Miễn phí - Giọng Neural Thái)</option>
-              <option value="elevenlabs">ElevenLabs (Trả phí)</option>
-              <option value="openai">OpenAI TTS (Trả phí)</option>
-            </select>
-
-            <div>
-              <label htmlFor="tts-voice" className="mb-1 block text-[11px] text-slate-400">
-                Giọng mặc định
-              </label>
-              {settings.tts_provider === 'edge_tts' ? (
-                <select
-                  id="tts-voice"
-                  value={settings.tts_voice}
-                  onChange={(e) => updateField('tts_voice', e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
-                >
-                  <option value="th-TH-PremwadeeNeural">th-TH-PremwadeeNeural (Nữ)</option>
-                  <option value="th-TH-NiwatNeural">th-TH-NiwatNeural (Nam)</option>
-                </select>
-              ) : (
-                <input
-                  id="tts-voice"
-                  type="text"
-                  value={settings.tts_voice}
-                  onChange={(e) => updateField('tts_voice', e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
-                />
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* API Keys */}
-        <div className="space-y-3 border-t border-slate-800 pt-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
-              <KeyRound className="h-3.5 w-3.5 text-slate-400" />
-              <span>API Keys (chỉ cần nhập nếu chọn dịch vụ trả phí)</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowKeys((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200"
-            >
-              {showKeys ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              <span>{showKeys ? 'Ẩn khóa' : 'Hiện khóa'}</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <label htmlFor="key-openai" className="mb-1 block text-xs text-slate-400">
-                OpenAI API Key
-              </label>
-              <input
-                id="key-openai"
-                type={showKeys ? 'text' : 'password'}
-                value={settings.openai_api_key}
-                onChange={(e) => updateField('openai_api_key', e.target.value)}
-                placeholder="sk-..."
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="key-gemini" className="mb-1 block text-xs text-slate-400">
-                Gemini API Key
-              </label>
-              <input
-                id="key-gemini"
-                type={showKeys ? 'text' : 'password'}
-                value={settings.gemini_api_key}
-                onChange={(e) => updateField('gemini_api_key', e.target.value)}
-                placeholder="AIza..."
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="key-eleven" className="mb-1 block text-xs text-slate-400">
-                ElevenLabs API Key
-              </label>
-              <input
-                id="key-eleven"
-                type={showKeys ? 'text' : 'password'}
-                value={settings.elevenlabs_api_key}
-                onChange={(e) => updateField('elevenlabs_api_key', e.target.value)}
-                placeholder="xi-..."
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="eleven-voice-id" className="mb-1 block text-xs text-slate-400">
-                ElevenLabs Voice ID
-              </label>
-              <input
-                id="eleven-voice-id"
-                type="text"
-                value={settings.elevenlabs_voice_id}
-                onChange={(e) => updateField('elevenlabs_voice_id', e.target.value)}
-                placeholder="VD: 21m00Tcm4TlvDq8ikWAM"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
-              />
-            </div>
-          </div>
-        </div>
+        </details>
       </section>
 
       {/* 3. Audio Ducking & Default Blur Box */}

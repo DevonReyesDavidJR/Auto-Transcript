@@ -44,3 +44,33 @@ def test_incomplete_and_conflicting_order(store):
         store.sync("1", [dict(number=2, douyin_id="4", title="rice")])
     with store.lock("worker") as first, store.lock("worker") as second:
         assert first and not second
+
+
+def test_worker_resume_without_render_or_duplicate(store, tmp_path, monkeypatch):
+    from backend.automation import Studio
+    from backend.config import AppPaths
+    from backend.providers.ai import local
+    from unittest.mock import Mock
+    paths = AppPaths(tmp_path)
+    paths.ensure_dirs()
+    runner = Studio(store.db, paths, Mock())
+    add(store, "44", 2)
+    store.approve("channel", "44", True)
+    store.set(enabled="1", channel="channel", privacy="private")
+    video = paths.outputs_dir / "441_thai.mp4"
+    video.write_bytes(b"already rendered")
+    store.set(rendered_441="1")
+    monkeypatch.setattr(local, "translate_text", lambda _: "อาหาร")
+    youtube = Mock()
+    youtube.publish.side_effect = [RuntimeError("processing"), "remote"]
+    youtube.uploaded_day.return_value = "yesterday"
+    monkeypatch.setattr(runner, "youtube", lambda: youtube)
+    runner.tick()
+    assert store.next_episode("channel", "today")["number"] == 1
+    runner.tick()
+    assert store.count("channel", "yesterday") == 1
+    assert store.next_episode("channel", "today")["number"] == 2
+    store.approve("channel", "44", False)
+    runner.tick()
+    assert youtube.publish.call_count == 2
+    assert not runner.pipeline.prepare_video.called

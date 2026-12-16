@@ -1,6 +1,8 @@
 import json
 from urllib.parse import parse_qs
 
+from unittest.mock import Mock
+
 import httpx
 import pytest
 
@@ -134,9 +136,24 @@ def test_connect_disconnect(tmp_path, monkeypatch):
     yt = youtube.YouTube(tmp_path)
     assert yt.connect('{"installed":{"client_id":"id","client_secret":"secret"}}') == yt.account() == {
         "id": "c", "title": "Food"}
-    assert vault[0]["refresh_token"] == "refresh"
+    assert vault[-1]["refresh_token"] == "refresh"
+    monkeypatch.setattr(youtube, "_credentials", lambda: vault[-1])
     yt.disconnect()
-    assert vault[-1] is None and yt.account() is None
+    assert vault[-1] == {"client_id": "id", "client_secret": "secret"} and yt.account() is None
+    assert yt.has_client() and yt.connect()["id"] == "c"  # no file the second time
+
+
+def test_cancelled_login_remembers_client_but_not_an_account(tmp_path, monkeypatch):
+    vault = []
+    monkeypatch.setattr(youtube, "_save_credentials", vault.append)
+    monkeypatch.setattr(youtube, "_authorize", Mock(side_effect=RuntimeError("cancelled")))
+    yt = youtube.YouTube(tmp_path)
+    with pytest.raises(ValueError):
+        yt.connect()
+    with pytest.raises(RuntimeError, match="cancelled"):
+        yt.connect('{"installed":{"client_id":"id","client_secret":"secret"}}')
+    assert yt.has_client() and yt.account() is None
+    assert vault == [{"client_id": "id", "client_secret": "secret"}]
 
 
 def test_privacy_mismatch_requires_correction_without_reupload(publish):

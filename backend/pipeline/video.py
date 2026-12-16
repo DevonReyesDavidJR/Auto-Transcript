@@ -7,12 +7,6 @@ from PIL import Image
 from backend.models import BlurBox, Segment
 
 
-def series_resolution(duration_sec: float) -> str:
-    if duration_sec <= 0:
-        raise ValueError("Missing source duration")
-    return "portrait" if duration_sec <= 180 else "original"
-
-
 def compute_target_dimensions(
     vid_w: int,
     vid_h: int,
@@ -20,8 +14,6 @@ def compute_target_dimensions(
 ) -> tuple[int, int]:
     """Compute even target (width, height) preserving native aspect ratio."""
     res = (output_resolution or "original").strip().lower()
-    if res == "portrait":
-        return 1080, 1920
     target_short = {"1080p": 1080, "2160p": 2160, "4k": 2160}.get(res)
     if not target_short or min(vid_w, vid_h) <= 0:
         return vid_w, vid_h
@@ -230,17 +222,7 @@ def render_shorts_video(
         filter_parts: list[str] = []
         current_v = "0:v"
 
-        if output_resolution == "portrait" and needs_upscale:
-            filter_parts.append(
-                "[0:v]split[bg][fg];"
-                "[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
-                "crop=1080:1920,setsar=1,gblur=sigma=35[back];"
-                "[fg]scale=1080:1920:force_original_aspect_ratio=decrease:"
-                "force_divisible_by=2,setsar=1[front];"
-                "[back][front]overlay=(W-w)/2:(H-h)/2[vscaled]"
-            )
-            current_v = "vscaled"
-        elif needs_upscale:
+        if needs_upscale:
             filter_parts.append(
                 f"[{current_v}]scale={vid_w}:{vid_h}:flags=lanczos,"
                 f"unsharp=5:5:0.45:3:3:0.0[vscaled]"

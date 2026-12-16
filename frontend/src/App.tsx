@@ -1,13 +1,15 @@
 import { useState } from 'react'
-import { Clapperboard, Film, Settings, SlidersHorizontal, Tv } from 'lucide-react'
+import { Clapperboard, Film, ListVideo, Settings, SlidersHorizontal, Tv } from 'lucide-react'
+import { SeriesPage } from './pages/SeriesPage'
 import { ChannelsPage } from './pages/ChannelsPage'
 import { EditorPage } from './pages/EditorPage'
 import { FeedPage } from './pages/FeedPage'
 import { SettingsPage } from './pages/SettingsPage'
 
-type TabKey = 'channels' | 'feed' | 'editor' | 'settings'
+type TabKey = 'series' | 'channels' | 'feed' | 'editor' | 'settings'
 
 const NAV_ITEMS: { key: TabKey; label: string; icon: typeof Tv }[] = [
+  { key: 'series', label: 'Series', icon: ListVideo },
   { key: 'channels', label: 'Kênh Douyin', icon: Tv },
   { key: 'feed', label: 'Kho Video', icon: Film },
   { key: 'editor', label: 'Biên tập Shorts', icon: SlidersHorizontal },
@@ -15,7 +17,7 @@ const NAV_ITEMS: { key: TabKey; label: string; icon: typeof Tv }[] = [
 ]
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<TabKey>('channels')
+  const [activeTab, setActiveTab] = useState<TabKey>('series')
   const [feedChannelId, setFeedChannelId] = useState<number | null>(null)
   const [selectedVideoId, setSelectedVideoId] = useState<number | null>(null)
 
@@ -79,6 +81,7 @@ export function App() {
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        {activeTab === 'series' && <SeriesPage />}
         {activeTab === 'channels' && (
           <ChannelsPage
             onOpenSettings={() => setActiveTab('settings')}

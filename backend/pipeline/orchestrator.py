@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import logging
 from pathlib import Path
+import re
 import subprocess
 import shutil
 
@@ -8,7 +10,7 @@ from PIL import Image
 
 from backend.config import AppPaths, resolve_thai_font
 from backend.db import Database
-from backend.models import AppSettings, BlurBox, DouyinVideoMeta, Video
+from backend.models import AppSettings, BlurBox, DouyinVideoMeta, Segment, Video
 from backend.pipeline.audio import (
     mix_dubbed_audio,
     probe_audio_duration,
@@ -20,16 +22,18 @@ from backend.pipeline.subtitles import (
     write_srt,
 )
 from backend.pipeline.timing import (
+    MAX_ATEMPO,
     SegmentAudioPlacement,
     annotate_estimated_overflow,
     build_alignment_plan,
+    compute_available_slot,
+    count_base_chars,
 )
 from backend.pipeline.video import (
     _probe_video_dimensions,
     compute_target_dimensions,
     extract_preview_frame,
     render_shorts_video,
-    series_resolution,
 )
 
 _REAL_RENDER_SUBTITLE_PNG = render_subtitle_png
@@ -61,17 +65,40 @@ class PipelineOrchestrator:
         self.db = db
         self.paths = paths
 
-    def _local_settings(self) -> AppSettings:
-        return self.db.get_settings().model_copy(update={
-            "asr_provider": "faster_whisper", "translation_provider": "local",
-            "tts_provider": "local", "tts_voice": "Kanya",
-        })
-
     def _check_disk(self, raw_path: Path, duration: float) -> None:
         # Reserve space for stereo PCM stems, intermediate audio and encoded output.
         required = (1 << 30) + max(raw_path.stat().st_size * 3, duration * 5_000_000)
         if shutil.disk_usage(self.paths.data_dir).free < required:
             raise OSError(f"Insufficient disk space, need {required / 2**30:.1f} GiB")
+
+    def _ensure_thai_title(self, video: Video, settings: AppSettings) -> None:
+        if video.th_title:
+            return
+        source = video.title.split("#")[0].strip() or video.title.replace("#", " ").strip()
+        if not source:
+            return
+        try:
+            line = Segment(index=0, start_sec=0, end_sec=0, zh_text=source)
+            title = get_translation_provider(settings).translate_segments([line])[0].th_text
+        except Exception:
+            # A missing title must not lose a finished translation or export.
+            logging.getLogger(__name__).warning("No Thai title for video %s", video.id, exc_info=True)
+            return
+        title = " ".join(title.split())
+        if len(title) > 100:  # YouTube's limit
+            title = title[:101].rsplit(" ", 1)[0][:100]
+        self.db.set_thai_title(video.id, title)
+
+    def _output_stem(self, video_id: int) -> str:
+        """Name exports after the Thai title, which YouTube prefills from the file name."""
+        video = self.db.get_video(video_id)
+        stem = re.sub(r'[/\\:\s\x00-\x1f]+', " ", video.th_title).strip(" .")
+        if not stem:
+            return f"{video.douyin_id}_thai"
+        target = self.paths.outputs_dir / f"{stem}.mp4"
+        if target.exists() and str(target) != video.output_path:
+            return f"{stem} {video.douyin_id}"
+        return stem
 
     def prepare_video(self, video_id: int, job_id: str, *, automatic: bool = False) -> None:
         progress = 0
@@ -82,7 +109,7 @@ class PipelineOrchestrator:
             video = self.db.get_video(video_id)
             if video is None:
                 raise ValueError(f"Video {video_id} not found")
-            settings = self._local_settings()
+            settings = self.db.get_settings()
 
             progress = 10
             step = "Downloading source video"
@@ -138,7 +165,14 @@ class PipelineOrchestrator:
                 else probe_audio_duration(no_vocals_path)
             )
             annotated = annotate_estimated_overflow(translated, duration_sec)
+            if any(seg.estimated_overflow for seg in annotated):
+                annotated = annotate_estimated_overflow([
+                    seg.model_copy(update={"th_text": translator.shorten(seg, 1, seg.max_recommended_chars)})
+                    if seg.estimated_overflow else seg
+                    for seg in annotated
+                ], duration_sec)
             self.db.replace_segments(video_id, annotated)
+            self._ensure_thai_title(video, settings)
             self.db.update_video_status(
                 video_id,
                 "review_ready",
@@ -174,7 +208,7 @@ class PipelineOrchestrator:
 
             raw_path = Path(video.raw_path)
             no_vocals_path = Path(video.no_vocals_path)
-            settings = self._local_settings()
+            settings = self.db.get_settings()
             segments = self.db.get_segments(video_id)
 
             if automatic:
@@ -182,7 +216,7 @@ class PipelineOrchestrator:
                 self._check_disk(raw_path, duration_sec)
                 if not segments:
                     raise ValueError("No translated speech")
-                resolution = series_resolution(duration_sec)
+                resolution = "original"
             else:
                 duration_sec = video.duration_sec or probe_audio_duration(no_vocals_path)
                 resolution = settings.output_resolution
@@ -226,18 +260,25 @@ class PipelineOrchestrator:
             self.db.update_job(job_id, "running", progress, step)
 
             placements = build_alignment_plan(segments, actual_durations, duration_sec)
-            if automatic:
+            if not allow_overflow and any(p.overflow for p in placements):
+                step = "Shortening long Thai lines"
+                self.db.update_job(job_id, "running", progress, step)
                 translator = get_translation_provider(settings)
                 for attempt in (1, 2):
-                    if not any(p.overflow for p in placements):
-                        break
                     for i, placement in enumerate(placements):
                         if placement.overflow:
-                            text = translator.shorten(segments[i], attempt)
+                            # Characters this voice can say in the slot, going by its pace on the current text.
+                            slot = compute_available_slot(segments, i, duration_sec)
+                            limit = (count_base_chars(segments[i].th_text)
+                                     * slot * MAX_ATEMPO / actual_durations[i] * 0.97)
+                            text = translator.shorten(segments[i], attempt, limit)
                             segments[i] = segments[i].model_copy(update={"th_text": text})
                             clip_paths[i], actual_durations[i] = _synth_one(segments[i])
                     placements = build_alignment_plan(segments, actual_durations, duration_sec)
+                    segments = annotate_estimated_overflow(segments, duration_sec)
                     self.db.replace_segments(video_id, segments)
+                    if not any(p.overflow for p in placements):
+                        break
             overflow_ids = [p.index for p in placements if p.overflow]
             if overflow_ids and (automatic or not allow_overflow):
                 self.db.update_video_status(
@@ -279,6 +320,10 @@ class PipelineOrchestrator:
             frame_width, frame_height = compute_target_dimensions(
                 src_w, src_h, resolution
             )
+            blur_box = video.blur_box
+            if automatic and frame_width > frame_height and blur_box == BlurBox():
+                # The default box suits portrait. Landscape captions sit lower, behind the Thai line at 86%.
+                blur_box = BlurBox(y_pct=0.79)
             sub_font_size = max(28, min(110, round(min(frame_width, frame_height) * 0.044)))
             font_path = resolve_thai_font()
             subs_dir = work_dir / "subtitles"
@@ -313,24 +358,23 @@ class PipelineOrchestrator:
                             font_size=sub_font_size,
                         )
 
-            output_mp4 = self.paths.outputs_dir / f"{video.douyin_id}_thai.mp4"
-            output_srt = self.paths.outputs_dir / f"{video.douyin_id}_thai.srt"
+            if automatic:
+                stem = f"{video.douyin_id}_thai"  # The series worker finds its files by Douyin id.
+            else:
+                self._ensure_thai_title(video, settings)
+                stem = self._output_stem(video_id)
+            output_mp4 = self.paths.outputs_dir / f"{stem}.mp4"
+            output_srt = self.paths.outputs_dir / f"{stem}.srt"
             write_srt(segments, output_srt)
             render_shorts_video(
                 raw_video=raw_path,
                 mixed_audio=mixed_audio_path,
                 segments=segments,
                 subtitle_pngs=subtitle_pngs,
-                blur_box=BlurBox(enabled=False) if automatic else video.blur_box,
+                blur_box=blur_box,
                 output_mp4=output_mp4,
                 output_resolution=resolution,
             )
-
-            if automatic and resolution == "portrait":
-                if _probe_video_dimensions(output_mp4) != (1080, 1920):
-                    raise ValueError("Unexpected portrait video dimensions")
-                if probe_audio_duration(output_mp4) > 180:
-                    raise ValueError("Rendered Short exceeds 180 seconds")
 
             self.db.update_video_status(
                 video_id,

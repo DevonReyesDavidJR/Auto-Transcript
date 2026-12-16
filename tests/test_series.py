@@ -141,6 +141,14 @@ def test_response_must_match_request():
         browser._check_page("video", "71")
     with pytest.raises(DouyinFetchError):
         browser._check_page("collection", "123")
+    browser.expected = ("mix_id", "123")
+    browser.mix_videos = set()
+    browser._observe(SimpleNamespace(url="https://www.douyin.com/aweme/v1/web/aweme/detail/",
+                                      status=200, json=lambda: {"aweme_detail": {
+                                          "aweme_id": "99", "mix_info": {"mix_id": "123"}}}))
+    browser._check_page("collection", "123")
+    with pytest.raises(DouyinFetchError):
+        browser._check_page("collection", "999")
     page.url = "https://www.douyin.com/collection/123/1"
     browser._check_page("collection", "123")
 

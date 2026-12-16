@@ -136,6 +136,15 @@ class Browser:
     def _observe(self, response):
         url = urlsplit(response.url)
         path = url.path
+        if (path == "/aweme/v1/web/aweme/detail/" and response.status == 200
+                and url.hostname == "www.douyin.com" and self.expected[0] == "mix_id"):
+            try:
+                detail = response.json().get("aweme_detail") or {}
+                if str((detail.get("mix_info") or {}).get("mix_id")) == self.expected[1]:
+                    self.mix_videos.add(str(detail.get("aweme_id")))
+            except (ValueError, AttributeError, BrowserError):
+                pass
+            return
         if path not in self.batches or response.status != 200:
             return
         key, value = self.expected
@@ -152,12 +161,18 @@ class Browser:
     def _check_page(self, kind, identifier):
         url = urlsplit(self.page.url)
         path = unquote(url.path).strip("/").split("/")
+        # A collection link often redirects to its first episode.
+        if (kind == "collection" and url.hostname == "www.douyin.com" and len(path) == 2
+                and path[0] == "video" and path[1] in getattr(self, "mix_videos", set())
+                and self.expected == ("mix_id", identifier)):
+            return
         if (url.hostname != "www.douyin.com" or path[:2] != [kind, identifier]
                 or (len(path) > 2 and kind != "collection")):
             raise DouyinFetchError("Douyin đã chuyển hướng sang nguồn khác. Hãy quét lại.")
 
     def _open(self, path, feed):
         kind, identifier, *_ = path.split("/")
+        self.mix_videos = set()
         self.expected = ({"user": "sec_user_id", "video": "aweme_id", "collection": "mix_id"}[kind],
                          unquote(identifier))
         self.batches = {f"/aweme/v1/web/{feed}/": []}
@@ -166,6 +181,11 @@ class Browser:
         self.page.goto("https://www.douyin.com/" + path, wait_until="domcontentloaded", timeout=35000)
         self.page.wait_for_timeout(1800)
         self._verify()
+        if kind == "collection":
+            for _ in range(20):
+                if self.mix_videos or "/collection/" in self.page.url:
+                    break
+                self.page.wait_for_timeout(300)
         self._check_page(kind, unquote(identifier))
         return next(iter(self.batches.values()))
 

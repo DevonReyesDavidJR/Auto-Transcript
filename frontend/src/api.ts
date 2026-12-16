@@ -7,6 +7,8 @@ export interface BlurBox {
 }
 
 export interface AppSettings {
+  dtk_url: string
+  dtk_key: string
   douyin_provider: string
   douyin_cookie: string
   douyin_api_base_url: string
@@ -51,6 +53,7 @@ export interface Video {
   channel_id: number | null
   douyin_id: string
   title: string
+  th_title: string
   like_count: number
   duration_sec: number
   cover_url: string
@@ -96,6 +99,7 @@ export interface JobState {
 }
 
 export interface ScanResult {
+  notice?: string | null
   channel_id: number
   found: number
   has_more: boolean
@@ -121,7 +125,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: {
@@ -170,10 +174,10 @@ export const api = {
     request<{ deleted: boolean; id: number }>(`/api/channels/${channelId}`, {
       method: 'DELETE',
     }),
-  scanChannel: (channelId: number, loadMore = false) =>
+  scanChannel: (channelId: number, loadMore = false, interactive = false) =>
     request<ScanResult>(`/api/channels/${channelId}/scan`, {
       method: 'POST',
-      body: JSON.stringify({ load_more: loadMore }),
+      body: JSON.stringify({ load_more: loadMore, interactive }),
     }),
   scanAllChannels: () =>
     request<ScanAllResult>('/api/channels/scan-all', {
@@ -199,6 +203,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ segments }),
     }),
+  updateTitle: (videoId: number, thTitle: string) =>
+    request<{ th_title: string }>(`/api/videos/${videoId}/title`, {
+      method: 'PUT',
+      body: JSON.stringify({ th_title: thTitle }),
+    }),
   updateBlurBox: (videoId: number, blurBox: BlurBox) =>
     request<VideoDetail>(`/api/videos/${videoId}/blur-box`, {
       method: 'PUT',
@@ -221,6 +230,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  voicePreviewUrl: (text: string, voice: string) =>
+    `/api/tts/preview?${new URLSearchParams({ text, voice })}`,
   openOutputFolder: (videoId: number) =>
     request<{ opened: boolean; path: string }>(`/api/videos/${videoId}/open-output-folder`, {
       method: 'POST',

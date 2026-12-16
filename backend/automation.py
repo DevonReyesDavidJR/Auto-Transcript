@@ -37,6 +37,7 @@ class Studio:
             scanning = not idle
         return {
             "channel": channel, "channel_title": state.get("channel_title", ""),
+            "has_client": self.youtube().has_client(),
             "enabled": state.get("enabled") == "1", "privacy": state.get("privacy", "private"),
             "scanning": scanning, "scan_message": state.get("scan_message", ""),
             "message": state.get("message", ""), "published": self.store.count(channel, day),
@@ -78,7 +79,7 @@ class Studio:
                                 self.store.sync(current["mix_id"], rows)
                             break
                     message = f"Đã tìm thấy hoặc cập nhật {len(results)} bộ từ video {seed}."
-                self.store.set(scan_message=message)
+                self.store.set(scan_message=(message + " " + getattr(source, "warning", "")).strip())
             except Exception as exc:
                 self.store.set(scan_message=str(exc)[:360])
             finally:

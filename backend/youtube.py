@@ -171,7 +171,15 @@ class YouTube:
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT OR REPLACE INTO journal VALUES (?, ?)", (json.dumps(key), json.dumps(value)))
 
-    def connect(self, client_json: str) -> dict:
+    def has_client(self) -> bool:
+        return bool(self._read("client"))
+
+    def _client_fields(self, client_json: str) -> dict:
+        if not client_json:
+            if not self.has_client():
+                raise ValueError("Hãy chọn tệp JSON OAuth của Google trước.")
+            saved = _credentials()
+            return {key: saved[key] for key in ("client_id", "client_secret")}
         try:
             installed = json.loads(client_json)["installed"]
             fields = {key: installed[key] for key in ("client_id", "client_secret")}
@@ -179,6 +187,14 @@ class YouTube:
                 raise ValueError
         except (ValueError, TypeError, KeyError):
             raise ValueError("Cần JSON OAuth loại Desktop app của Google.") from None
+        if not self.account():
+            # Remember the app now, so a cancelled login does not ask for the file again.
+            _save_credentials(fields)
+            self._write(True, "client")
+        return fields
+
+    def connect(self, client_json: str = "") -> dict:
+        fields = self._client_fields(client_json)
         code, redirect, verifier = _authorize(fields["client_id"])
         with httpx.Client(timeout=30) as client:
             token = _token(client, **fields, grant_type="authorization_code", code=code,
@@ -187,6 +203,7 @@ class YouTube:
         if not token.get("refresh_token"):
             raise RuntimeError("Thiếu quyền truy cập ngoại tuyến. Hãy kết nối lại.")
         _save_credentials({**fields, "refresh_token": token["refresh_token"]})
+        self._write(True, "client")
         account = {"id": channel["id"], "title": channel["snippet"]["title"]}
         self._write(account, "account")
         return account
@@ -196,7 +213,14 @@ class YouTube:
 
     def disconnect(self):
         self._write(None, "account")
-        _save_credentials(None)
+        # Forget the login but keep the OAuth app for the next one.
+        try:
+            saved = _credentials()
+        except RuntimeError:
+            self._write(None, "client")
+            return
+        _save_credentials({key: saved[key] for key in ("client_id", "client_secret")})
+        self._write(True, "client")
 
     def uploaded_day(self, channel_id: str, douyin_id: str) -> str | None:
         state = self._read("video", channel_id, douyin_id)

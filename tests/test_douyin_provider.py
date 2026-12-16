@@ -366,3 +366,54 @@ def test_parse_aweme_item_picks_highest_resolution_bit_rate_and_upgrades_ratio()
     meta = parse_aweme_item(item)
     assert meta is not None
     assert meta.video_url == "https://v.douyin/4k.mp4"
+
+
+def test_scan_visible_channel_posts_applies_saved_filters(monkeypatch):
+    provider = CookieDouyinProvider(cookie="sessionid=ok")
+    monkeypatch.setattr(
+        "backend.providers.douyin.cookie_provider.fetch_channel_payload_via_playwright",
+        lambda *args, **kwargs: {"visible_video_ids": ["1", "2", "3", "4"]},
+    )
+    posts = {
+        str(i): DouyinVideoMeta(douyin_id=str(i), title="clip", like_count=likes, duration_sec=duration)
+        for i, likes, duration in [(1, 100, 30), (2, 99, 10), (3, 200, 31)]
+    }
+    monkeypatch.setattr(provider, "_fetch_single_via_share_page", posts.get)
+    page = provider.fetch_channel_videos("https://www.douyin.com/user/test", 100, 30)
+    assert [video.douyin_id for video in page.videos] == ["1"]
+    assert "3/4" in page.notice
+    assert not page.has_more
+    assert page.next_cursor is None
+
+
+def test_channel_verification_waits_only_in_visible_browser(monkeypatch):
+    from unittest.mock import MagicMock
+    from backend.providers.douyin import cookie_provider as module
+    from backend.providers.douyin.base import DouyinVerificationRequired
+
+    profile = "https://www.douyin.com/user/demo"
+    playwright = MagicMock()
+    monkeypatch.setattr("playwright.sync_api.sync_playwright", lambda: playwright)
+    launch = playwright.__enter__.return_value.chromium.launch
+    page = launch.return_value.new_context.return_value.new_page.return_value
+    page.url = profile
+    page.title.return_value = "验证码中间页"
+    with pytest.raises(DouyinVerificationRequired):
+        module.fetch_channel_payload_via_playwright(profile, "")
+    assert launch.call_args.kwargs["headless"] is True
+
+    page.title.side_effect = ["验证码中间页", "demo", "demo"]
+    page.locator.return_value.count.return_value = 1
+    page.locator.return_value.evaluate_all.return_value = ["/video/123"]
+    monkeypatch.setattr(module, "monotonic", iter(range(0, 60, 2)).__next__)
+    result = module.fetch_channel_payload_via_playwright(profile, "", interactive=True)
+    assert launch.call_args.kwargs["headless"] is False
+    assert result == {"visible_video_ids": ["123"]}
+
+    page.title.side_effect = None
+    page.title.return_value = "demo"
+    page.locator.return_value.count.return_value = 0
+    page.locator.return_value.evaluate_all.return_value = []
+    monkeypatch.setattr(module, "monotonic", iter([0, 13]).__next__)
+    with pytest.raises(DouyinFetchError, match="chưa trả danh sách"):
+        module.fetch_channel_payload_via_playwright(profile, "")

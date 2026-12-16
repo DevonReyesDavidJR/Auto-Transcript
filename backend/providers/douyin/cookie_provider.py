@@ -3,8 +3,9 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from time import monotonic
 from typing import Any, Iterator
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import httpx
 
@@ -14,6 +15,7 @@ from backend.providers.douyin.base import (
     DouyinAuthError,
     DouyinFetchError,
     DouyinProvider,
+    DouyinVerificationRequired,
 )
 
 DOUYIN_USER_AGENT = (
@@ -151,88 +153,114 @@ def fetch_channel_payload_via_playwright(
     cookie: str,
     limit: int = 30,
     cursor: str | None = None,
+    interactive: bool = False,
 ) -> dict[str, Any]:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
-    captured: list[dict[str, Any]] = []
+    # A native page may exceed the scan limit. Keep its unconsumed offset
+    # along with the request cursor so the next scan resumes on the right post.
+    request_cursor, _, raw_offset = (cursor or "0").partition(":")
+    offset = int(raw_offset) if raw_offset.isdecimal() else 0
+    sec_uid = extract_sec_uid(profile_url)
+    pages: dict[str, dict[str, Any]] = {}
     exe = _find_playwright_chromium()
-    launch_kwargs: dict[str, Any] = {"headless": True}
+    launch_kwargs: dict[str, Any] = {"headless": not interactive}
     if exe:
         launch_kwargs["executable_path"] = exe
 
     with sync_playwright() as p:
         browser = p.chromium.launch(**launch_kwargs)
+        ctx = None
         try:
             ctx = browser.new_context(user_agent=DOUYIN_USER_AGENT)
-            cookies = _parse_cookie_header(cookie)
-            if cookies:
-                ctx.add_cookies(cookies)
+            ctx.add_cookies(_parse_cookie_header(cookie))
             page = ctx.new_page()
 
             def on_response(resp) -> None:
                 if "/aweme/v1/web/aweme/post/" not in resp.url or resp.status != 200:
                     return
+                params = parse_qs(urlparse(resp.url).query)
+                if params.get("sec_user_id", [None])[0] != sec_uid:
+                    return
+                key = params.get("max_cursor", ["0"])[0]
                 try:
                     data = resp.json()
-                    if isinstance(data, dict) and isinstance(data.get("aweme_list"), list):
-                        captured.append(data)
                 except Exception:
-                    pass
+                    return
+                if isinstance(data, dict):
+                    pages[key] = data
 
             page.on("response", on_response)
             page.goto(profile_url, wait_until="domcontentloaded", timeout=30000)
-
-            for _ in range(30):
-                if captured:
-                    break
+            original = urlparse(profile_url)
+            cards = page.locator('[data-e2e="user-post-list"] a[href*="/video/"]')
+            deadline = monotonic() + (180 if interactive else 45 if cursor else 12)
+            cards_since = None
+            verifying = False
+            while request_cursor not in pages and monotonic() < deadline:
+                # A human can finish Douyin's own challenge in this same window.
+                verifying = "验证码" in page.title()
+                if verifying:
+                    if not interactive:
+                        raise DouyinVerificationRequired()
+                else:
+                    current = urlparse(page.url)
+                    on_channel = (current.hostname, current.path.rstrip("/")) == (
+                        original.hostname, original.path.rstrip("/")
+                    )
+                    if on_channel and cards.count():
+                        if cursor:
+                            cards.last.evaluate("el => el.scrollIntoView({block: 'end'})")
+                        else:
+                            if cards_since is None:
+                                cards_since = monotonic()
+                            if monotonic() - cards_since >= 2:
+                                break
+                    else:
+                        cards_since = None
                 page.wait_for_timeout(400)
+            if verifying and request_cursor not in pages:
+                raise DouyinVerificationRequired()
+            if request_cursor in pages:
+                payload = pages[request_cursor]
+                items = payload.get("aweme_list")
+                if not isinstance(items, list):
+                    return payload
+                stop = offset + limit
+                if stop < len(items):
+                    return {
+                        **payload,
+                        "aweme_list": items[offset:stop],
+                        "has_more": 1,
+                        "max_cursor": f"{request_cursor}:{stop}",
+                    }
+                return {**payload, "aweme_list": items[offset:]}
 
-            # Scroll to load additional pages if requested (load_more cursor or < limit items)
-            target_count = max(limit, 30) * (2 if cursor else 1)
-            scroll_attempts = 0
-            while captured and scroll_attempts < 4:
-                total_seen = sum(len(c.get("aweme_list") or []) for c in captured)
-                last_has_more = bool(captured[-1].get("has_more"))
-                if not last_has_more or (not cursor and total_seen >= limit):
-                    break
-                if cursor and total_seen >= target_count:
-                    break
-                prev_pages = len(captured)
-                page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                for _ in range(10):
-                    if len(captured) > prev_pages:
-                        break
-                    page.wait_for_timeout(400)
-                scroll_attempts += 1
+            if cursor:
+                raise DouyinFetchError(
+                    "Douyin chưa tải được trang video cũ hơn. Hãy thử lại hoặc chọn Quét ngay."
+                )
+
+            # Douyin can show public post cards without returning a feed response.
+            # Scope discovery to the creator's posts, excluding recommendations.
+            current = urlparse(page.url)
+            if (current.hostname, current.path.rstrip("/")) != (original.hostname, original.path.rstrip("/")):
+                raise DouyinFetchError("Douyin chưa mở được trang bài đăng của kênh.")
+            links = cards.evaluate_all("els => els.map(el => el.pathname)")
+            ids = list(dict.fromkeys(extract_aweme_id(link) for link in links))
+            if ids:
+                return {"visible_video_ids": ids[:limit]}
+        except PlaywrightError as exc:
+            if not browser.is_connected() or (ctx is not None and not ctx.pages):
+                raise DouyinFetchError("Đã đóng cửa sổ Douyin trước khi quét xong.") from exc
+            raise DouyinFetchError("Chưa tải được trang kênh Douyin. Hãy thử quét lại.") from exc
         finally:
             browser.close()
 
-    if not captured:
-        raise DouyinAuthError(
-            "Douyin did not return a channel feed (cookie may have expired or hit a captcha). "
-            "Please refresh your Douyin cookie in Settings."
-        )
-
-    merged_items: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for page_data in captured:
-        for item in page_data.get("aweme_list") or []:
-            if not isinstance(item, dict):
-                continue
-            aid = str(item.get("aweme_id") or "")
-            if aid and aid in seen_ids:
-                continue
-            if aid:
-                seen_ids.add(aid)
-            merged_items.append(item)
-
-    last_page = captured[-1]
-    return {
-        "status_code": 0,
-        "aweme_list": merged_items[: max(limit, len(merged_items)) if cursor else limit],
-        "has_more": last_page.get("has_more", 0),
-        "max_cursor": last_page.get("max_cursor"),
-    }
+    raise DouyinFetchError(
+        "Douyin chưa trả danh sách bài đăng của kênh. Chọn “Quét trong trình duyệt” "
+        "để xem trạng thái trang và mở mục bài đăng (作品)."
+    )
 
 
 def strip_watermark_url(url: str) -> str:
@@ -450,6 +478,7 @@ class CookieDouyinProvider(DouyinProvider):
         self.cookie = normalize_cookie_input(cookie)
         self.timeout = timeout
         self._client = client
+        self.interactive = False
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -514,14 +543,38 @@ class CookieDouyinProvider(DouyinProvider):
         cursor: str | None = None,
     ) -> ChannelFeedPage:
         sec_uid = extract_sec_uid(profile_url)
-        if self._client is None and self.cookie:
-            canonical_url = f"https://www.douyin.com/user/{sec_uid}"
+        if self._client is None and (self.cookie or self.interactive):
+            canonical_url = f"https://www.douyin.com/user/{quote(sec_uid, safe='')}"
+            query = parse_qs(urlparse(profile_url).query)
+            profile_params = {key: query[key][0] for key in ("from_tab_name", "vid") if key in query}
+            if profile_params:
+                canonical_url += "?" + urlencode(profile_params)
             payload = fetch_channel_payload_via_playwright(
                 canonical_url,
                 cookie=self.cookie,
+                interactive=self.interactive,
                 limit=limit,
                 cursor=cursor,
             )
+            if "visible_video_ids" in payload:
+                ids = payload["visible_video_ids"]
+                videos = []
+                resolved = 0
+                for video_id in ids:
+                    meta = self._fetch_single_via_share_page(video_id)
+                    if meta is None:
+                        continue
+                    resolved += 1
+                    if meta.like_count >= min_likes and (
+                        max_duration_sec <= 0 or meta.duration_sec <= max_duration_sec
+                    ):
+                        videos.append(meta)
+                if not resolved:
+                    raise DouyinFetchError("Không đọc được chi tiết các video đang hiển thị trên kênh.")
+                return ChannelFeedPage(
+                    videos=videos,
+                    notice=f"Douyin chỉ hiển thị danh sách rút gọn. Đã đọc chi tiết {resolved}/{len(ids)} video.",
+                )
             return parse_aweme_feed(
                 payload,
                 min_likes=min_likes,

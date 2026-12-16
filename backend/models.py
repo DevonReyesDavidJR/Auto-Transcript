@@ -9,16 +9,24 @@ class BlurBox(BaseModel):
     h_pct: float = 0.14
 
 
+# macOS ships one Thai voice, so the other choices shift its pitch.
+THAI_VOICES = {"Kanya": 1.0, "Kanya trầm": 0.8, "Kanya cao": 1.15}
+# Microsoft's free online voices: the Thai lines leave the Mac only while one of these is selected.
+EDGE_VOICES = ("th-TH-PremwadeeNeural", "th-TH-NiwatNeural")
+
+
 class AppSettings(BaseModel):
+    dtk_url: str = ""
+    dtk_key: str = ""
     douyin_provider: str = "cookie"
     douyin_cookie: str = ""
     douyin_api_base_url: str = ""
     douyin_api_key: str = ""
     asr_provider: str = "faster_whisper"
     whisper_model: str = "medium"
-    translation_provider: str = "google_free"
-    tts_provider: str = "edge_tts"
-    tts_voice: str = "th-TH-PremwadeeNeural"
+    translation_provider: str = "local"
+    tts_provider: str = "local"
+    tts_voice: str = "Kanya"
     openai_api_key: str = ""
     gemini_api_key: str = ""
     elevenlabs_api_key: str = ""
@@ -53,6 +61,7 @@ class Video(BaseModel):
     channel_id: int | None = None
     douyin_id: str
     title: str
+    th_title: str = ""
     like_count: int
     duration_sec: float
     cover_url: str = ""

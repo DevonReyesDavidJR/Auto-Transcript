@@ -244,7 +244,7 @@ def test_gemini_translator_parses_numbered_json():
 def test_edge_tts_provider_uses_default_and_override_voice(tmp_path: Path):
     out1 = tmp_path / "line1.mp3"
     out2 = tmp_path / "line2.mp3"
-    calls: list[tuple[str, str, str]] = []
+    calls: list[tuple[str, str]] = []
 
     class FakeCommunicate:
         def __init__(self, text: str, voice: str):
@@ -252,17 +252,25 @@ def test_edge_tts_provider_uses_default_and_override_voice(tmp_path: Path):
             self.voice = voice
 
         async def save(self, path: str) -> None:
-            calls.append((self.text, self.voice, path))
+            calls.append((self.text, self.voice))
             Path(path).write_bytes(b"mp3-bytes")
+            if self.text == "drop":
+                raise OSError("connection lost")
 
-    with patch("edge_tts.Communicate", FakeCommunicate):
+    with patch("edge_tts.Communicate", FakeCommunicate), patch(
+        "backend.providers.ai.tts.encode_trimmed", lambda src, out: out.write_bytes(src.read_bytes())
+    ):
         tts = EdgeTTSProvider()
+        with pytest.raises(OSError):
+            tts.synthesize("drop", out1)
+        assert list(tmp_path.iterdir()) == []
         assert tts.synthesize("สวัสดี", out1) == out1
         assert tts.synthesize("ขอบคุณ", out2, voice="th-TH-NiwatNeural") == out2
 
     assert calls == [
-        ("สวัสดี", "th-TH-PremwadeeNeural", str(out1)),
-        ("ขอบคุณ", "th-TH-NiwatNeural", str(out2)),
+        ("drop", "th-TH-PremwadeeNeural"),
+        ("สวัสดี", "th-TH-PremwadeeNeural"),
+        ("ขอบคุณ", "th-TH-NiwatNeural"),
     ]
     assert out1.read_bytes() == b"mp3-bytes"
 

@@ -1,10 +1,20 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from backend.config import AppPaths
 from backend.db import Database
 from backend.models import DouyinVideoMeta, Segment
 from backend.pipeline.orchestrator import PipelineOrchestrator
+
+
+@pytest.fixture(autouse=True)
+def _no_local_model(monkeypatch):
+    translator = MagicMock()
+    translator.translate_segments.side_effect = ValueError("no model in tests")
+    translator.shorten.side_effect = lambda seg, attempt, limit: seg.th_text
+    monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
 
 
 def _setup_db_and_video(tmp_path: Path, duration_sec: float = 4.0) -> tuple[AppPaths, Database, int]:
@@ -135,6 +145,8 @@ def test_prepare_video_happy_path(tmp_path: Path, monkeypatch):
     assert video.raw_path is not None and Path(video.raw_path).is_file()
     assert video.no_vocals_path is not None and Path(video.no_vocals_path).is_file()
     assert video.preview_frame_path is not None and Path(video.preview_frame_path).is_file()
+
+    assert video.th_title == "แปล 0"
 
     segments = db.get_segments(vid_id)
     assert len(segments) == 2
@@ -368,3 +380,28 @@ def test_render_video_error_captures_failed_job_state(tmp_path: Path, monkeypatc
     video = db.get_video(vid_id)
     assert video is not None
     assert video.status == "error"
+
+
+def test_thai_title_is_cleaned_limited_and_names_the_export(tmp_path, monkeypatch):
+    paths, db, vid_id = _setup_db_and_video(tmp_path)
+    translator = MagicMock()
+    translator.translate_segments.side_effect = lambda segs: [
+        segs[0].model_copy(update={"th_text": "หมู/ไก่: " + "อร่อย " * 30})]
+    monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
+    orch = PipelineOrchestrator(db, paths)
+    video = db.get_video(vid_id).model_copy(update={"title": "好吃的猪肉 #美食 #热门"})
+    orch._ensure_thai_title(video, None)
+    assert translator.translate_segments.call_args.args[0][0].zh_text == "好吃的猪肉"
+    saved = db.get_video(vid_id)
+    assert len(saved.th_title) <= 100 and saved.th_title.endswith("อร่อย")
+    stem = orch._output_stem(vid_id)
+    assert stem.startswith("หมู ไก่ อร่อย")
+
+    (paths.outputs_dir / f"{stem}.mp4").touch()
+    assert orch._output_stem(vid_id) == f"{stem} 999"  # another video's export is never overwritten
+    db.update_video_status(vid_id, "exported", output_path=str(paths.outputs_dir / f"{stem}.mp4"))
+    assert orch._output_stem(vid_id) == stem
+
+    db.set_thai_title(vid_id, "ชื่อที่แก้เอง")
+    orch._ensure_thai_title(db.get_video(vid_id), None)
+    assert db.get_video(vid_id).th_title == "ชื่อที่แก้เอง"

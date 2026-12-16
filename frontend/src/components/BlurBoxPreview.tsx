@@ -211,6 +211,17 @@ export function BlurBoxPreview({
 
   const poster = previewFrameUrl || coverUrl || undefined
 
+  // The poster can show long before video metadata arrives, so size the stage from the frame too.
+  useEffect(() => {
+    if (!previewFrameUrl) return
+    const img = new Image()
+    img.onload = () => setMediaDims({ w: img.naturalWidth, h: img.naturalHeight })
+    img.src = previewFrameUrl
+    return () => {
+      img.onload = null
+    }
+  }, [previewFrameUrl])
+
   return (
     <div className="flex flex-col gap-3">
       {/* Top toolbar */}
@@ -432,7 +443,7 @@ export function BlurBoxPreview({
       )}
 
       {/* Coordinates & save status */}
-      <div className="mx-auto flex w-full max-w-[340px] items-center justify-between text-xs text-slate-400 tabular-nums">
+      <div className={`mx-auto flex w-full ${stageMaxW} items-center justify-between text-xs text-slate-400 tabular-nums`}>
         <span>
           X {(blurBox.x_pct * 100).toFixed(0)}% · Y {(blurBox.y_pct * 100).toFixed(0)}% · W{' '}
           {(blurBox.w_pct * 100).toFixed(0)}% · H {(blurBox.h_pct * 100).toFixed(0)}%

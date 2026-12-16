@@ -14,7 +14,7 @@ import {
   Volume2,
 } from 'lucide-react'
 import { STATUS_META, api, formatDuration, formatTimestamp } from '../api'
-import type { AppSettings, BlurBox, JobState, Segment, Video, VideoDetail } from '../api'
+import type { BlurBox, JobState, Segment, Video, VideoDetail } from '../api'
 import { BlurBoxPreview } from '../components/BlurBoxPreview'
 
 interface EditorPageProps {
@@ -22,19 +22,6 @@ interface EditorPageProps {
   onSelectVideo: (videoId: number) => void
   onBackToFeed: () => void
 }
-
-const EDGE_THAI_VOICES = [
-  { value: 'th-TH-PremwadeeNeural', label: 'Premwadee (Nữ Thái - Edge TTS Miễn phí)' },
-  { value: 'th-TH-NiwatNeural', label: 'Niwat (Nam Thái - Edge TTS Miễn phí)' },
-]
-
-const OPENAI_VOICES = [
-  { value: 'alloy', label: 'Alloy (OpenAI TTS)' },
-  { value: 'nova', label: 'Nova (OpenAI TTS)' },
-  { value: 'shimmer', label: 'Shimmer (OpenAI TTS)' },
-  { value: 'echo', label: 'Echo (OpenAI TTS)' },
-  { value: 'onyx', label: 'Onyx (OpenAI TTS)' },
-]
 
 export function EditorPage({
   videoId,
@@ -45,10 +32,10 @@ export function EditorPage({
   const [video, setVideo] = useState<VideoDetail | null>(null)
   const [segments, setSegments] = useState<Segment[]>([])
   const [segmentsDirty, setSegmentsDirty] = useState(false)
-  const [settings, setSettings] = useState<AppSettings | null>(null)
-
-  const [ttsVoice, setTtsVoice] = useState('th-TH-PremwadeeNeural')
   const [duckingDb, setDuckingDb] = useState(-12)
+  const [voice, setVoice] = useState('Kanya')
+  const [speaking, setSpeaking] = useState<string | null>(null)
+  const speechRef = useRef<HTMLAudioElement | null>(null)
   const [outputResolution, setOutputResolution] = useState('1080p')
 
   const [loading, setLoading] = useState(true)
@@ -101,21 +88,8 @@ export function EditorPage({
         const [vids, cfg] = await Promise.all([api.listVideos(), api.getSettings()])
         if (cancelled) return
         setAllVideos(vids)
-        setSettings(cfg)
-        if (cfg.tts_provider === 'elevenlabs') {
-          setTtsVoice(cfg.elevenlabs_voice_id || '')
-        } else if (cfg.tts_provider === 'openai') {
-          setTtsVoice(
-            OPENAI_VOICES.some((v) => v.value === cfg.tts_voice) ? cfg.tts_voice : 'alloy',
-          )
-        } else {
-          setTtsVoice(
-            EDGE_THAI_VOICES.some((v) => v.value === cfg.tts_voice)
-              ? cfg.tts_voice
-              : 'th-TH-PremwadeeNeural',
-          )
-        }
         setDuckingDb(cfg.ducking_db ?? -12)
+        setVoice(cfg.tts_voice || 'Kanya')
         setOutputResolution(cfg.output_resolution || '1080p')
 
         const targetId = videoId ?? vids[0]?.id ?? null
@@ -166,6 +140,36 @@ export function EditorPage({
       vid.removeEventListener('pause', onPause)
     }
   }, [video?.raw_media_url, previewMode])
+
+  const stopSpeech = useCallback(() => {
+    speechRef.current?.pause()
+    speechRef.current = null
+    setSpeaking(null)
+  }, [])
+
+  useEffect(() => () => speechRef.current?.pause(), [videoId])
+
+  async function handleSpeak(key: string, text: string) {
+    const wasSpeaking = speaking === key
+    stopSpeech()
+    if (wasSpeaking) return
+    videoRef.current?.pause()
+    const audio = new Audio(api.voicePreviewUrl(text.trim().slice(0, 500), voice))
+    speechRef.current = audio
+    setSpeaking(key)
+    audio.onended = () => {
+      if (speechRef.current === audio) stopSpeech()
+    }
+    try {
+      await audio.play()
+    } catch {
+      // Pausing or replacing the clip also rejects play(), only report the current one.
+      if (speechRef.current === audio) {
+        stopSpeech()
+        setError('Không thể phát giọng đọc thử. Giọng Edge cần có mạng.')
+      }
+    }
+  }
 
   function handlePlaySegment(seg: Segment) {
     setActiveSegmentIdx(seg.index)
@@ -219,6 +223,20 @@ export function EditorPage({
     }
   }
 
+  async function handleTitleSave(next: string) {
+    if (!video || next.trim() === video.th_title) return
+    setError(null)
+    try {
+      const { th_title } = await api.updateTitle(video.id, next)
+      const rename = <T extends Video>(v: T): T => (v.id === video.id ? { ...v, th_title } : v)
+      setVideo((prev) => (prev ? rename(prev) : prev))
+      setAllVideos((prev) => prev.map(rename))
+      setNotice('Đã lưu tên tiếng Thái.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu tên tiếng Thái.')
+    }
+  }
+
   function handleBlurChange(next: BlurBox) {
     setVideo((prev) => (prev ? { ...prev, blur_box: next } : prev))
   }
@@ -268,7 +286,7 @@ export function EditorPage({
             }
           } else if (job.status === 'blocked') {
             setError(
-              'Một số câu tiếng Thái đọc vượt quá 1.30x thời lượng cho phép. Hãy rút gọn các câu được đánh dấu đỏ hoặc chọn "Vẫn xuất".',
+              'App đã tự rút gọn nhưng vài câu vẫn quá dài. Hãy sửa các câu được đánh dấu đỏ hoặc chọn "Vẫn xuất".',
             )
           } else if (job.status === 'failed') {
             setError(job.error || 'Tác vụ thất bại.')
@@ -303,7 +321,7 @@ export function EditorPage({
     try {
       const { job_id } = await api.renderVideo(video.id, {
         allow_overflow: allowOverflow,
-        tts_voice: ttsVoice,
+        tts_voice: voice,
         ducking_db: duckingDb,
         output_resolution: outputResolution,
       })
@@ -332,9 +350,6 @@ export function EditorPage({
         badgeClass: 'bg-slate-800 text-slate-200 border-slate-700',
       }
     : null
-
-  const voiceOptions =
-    settings?.tts_provider === 'openai' ? OPENAI_VOICES : EDGE_THAI_VOICES
 
   if (loading) {
     return (
@@ -411,12 +426,26 @@ export function EditorPage({
           >
             {allVideos.map((v) => (
               <option key={v.id} value={String(v.id)}>
-                {(v.title || v.douyin_id).slice(0, 42)} ({STATUS_META[v.status]?.label ?? v.status})
+                {(v.th_title || v.title || v.douyin_id).slice(0, 42)} ({STATUS_META[v.status]?.label ?? v.status})
               </option>
             ))}
           </select>
         )}
       </div>
+
+      <label className="block rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-xs text-slate-400">
+        Tên tiếng Thái (tự đặt khi dịch, dùng làm tên file xuất, tối đa 100 ký tự)
+        <input
+          key={`${video.id}-${video.th_title}`}
+          type="text"
+          lang="th"
+          maxLength={100}
+          defaultValue={video.th_title}
+          placeholder="Để trống, app sẽ tự đặt khi dịch hoặc xuất"
+          onBlur={(e) => void handleTitleSave(e.target.value)}
+          className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+        />
+      </label>
 
       {/* Banners & Job Progress */}
       {activeJob && (
@@ -454,7 +483,7 @@ export function EditorPage({
                 Cảnh báo tràn thời lượng giọng đọc ({video.overflow_segment_ids.length} câu)
               </p>
               <p className="mt-0.5 text-xs text-amber-200/90">
-                Câu số {video.overflow_segment_ids.map((id) => `#${id + 1}`).join(', ')} đọc quá dài dù đã tăng tốc tối đa 1.30x. Nên rút gọn câu tiếng Thái trước khi xuất lại.
+                Câu số {video.overflow_segment_ids.map((id) => `#${id + 1}`).join(', ')} đọc quá dài dù đã tăng tốc tối đa 1.30x. App đã thử tự rút gọn. Hãy sửa ngắn hơn rồi xuất lại.
               </p>
             </div>
           </div>
@@ -557,31 +586,37 @@ export function EditorPage({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
                 <label htmlFor="editor-voice" className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Giọng đọc tiếng Thái ({settings?.tts_provider ?? 'edge_tts'})
+                  Giọng đọc tiếng Thái
                 </label>
-                {settings?.tts_provider === 'elevenlabs' ? (
-                  <input
-                    id="editor-voice"
-                    type="text"
-                    value={ttsVoice}
-                    onChange={(e) => setTtsVoice(e.target.value)}
-                    placeholder="ElevenLabs Voice ID"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
-                  />
-                ) : (
+                <div className="flex gap-2">
                   <select
                     id="editor-voice"
-                    value={ttsVoice}
-                    onChange={(e) => setTtsVoice(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                    value={voice}
+                    onChange={(e) => {
+                      stopSpeech()
+                      setVoice(e.target.value)
+                    }}
+                    className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
                   >
-                    {voiceOptions.map((v) => (
-                      <option key={v.value} value={v.value}>
-                        {v.label}
-                      </option>
-                    ))}
+                    <optgroup label="Edge, cần mạng">
+                      <option value="th-TH-PremwadeeNeural">Premwadee (nữ)</option>
+                      <option value="th-TH-NiwatNeural">Niwat (nam)</option>
+                    </optgroup>
+                    <optgroup label="Trên máy">
+                      <option value="Kanya">Kanya (giọng gốc)</option>
+                      <option value="Kanya trầm">Kanya trầm</option>
+                      <option value="Kanya cao">Kanya cao</option>
+                    </optgroup>
                   </select>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => void handleSpeak('voice', activeSegment?.th_text.trim() || 'สวัสดี วันนี้มาทำอาหารอร่อยๆ กัน')}
+                    className="shrink-0 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700"
+                  >
+                    {speaking === 'voice' ? 'Dừng' : 'Nghe thử'}
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">Giọng Edge gửi lời thoại Thái lên Microsoft. Đổi giọng xong, bấm Xuất Shorts để lồng tiếng lại.</p>
               </div>
 
               <div>
@@ -694,7 +729,7 @@ export function EditorPage({
                 Bảng thoại &amp; Phụ đề tiếng Thái ({segments.length})
               </h2>
               <span className="text-xs text-slate-400">
-                Nhấn nút Phát để nghe đúng đoạn gốc · Sửa câu Thái trực tiếp
+                Sửa câu Thái trực tiếp · Câu quá dài được tự rút gọn khi xuất
               </span>
             </div>
 
@@ -786,6 +821,21 @@ export function EditorPage({
                                 Dễ tràn thời lượng
                               </span>
                             ) : null}
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setActiveSegmentIdx(seg.index)
+                                void handleSpeak(`seg-${seg.index}`, seg.th_text)
+                              }}
+                              disabled={!seg.th_text.trim()}
+                              aria-label={`Nghe giọng Thái câu ${seg.index + 1}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 transition hover:border-indigo-500 hover:text-white disabled:opacity-40"
+                            >
+                              {speaking === `seg-${seg.index}` ? <Pause className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                              {speaking === `seg-${seg.index}` ? 'Dừng' : 'Nghe giọng Thái'}
+                            </button>
 
                             {seg.max_recommended_chars > 0 && (
                               <span className="text-[11px] text-slate-500 tabular-nums">

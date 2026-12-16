@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   AlertTriangle,
@@ -43,6 +43,27 @@ export function ChannelsPage({
   const [minLikes, setMinLikes] = useState(50000)
   const [maxDuration, setMaxDuration] = useState(0)
   const [addingChannel, setAddingChannel] = useState(false)
+
+  const [editingChannel, setEditingChannel] = useState<Channel | null>(null)
+  const formRef = useRef<HTMLFormElement>(null)
+
+  function editFilters(channel: Channel) {
+    setEditingChannel(channel)
+    setName(channel.name)
+    setProfileUrl(channel.profile_url)
+    setMinLikes(channel.min_likes)
+    setMaxDuration(channel.max_duration_sec)
+    formRef.current?.scrollIntoView({ block: 'center' })
+    formRef.current?.querySelector<HTMLInputElement>('#ch-likes')?.focus()
+  }
+
+  function resetForm() {
+    setEditingChannel(null)
+    setName('')
+    setProfileUrl('')
+    setMinLikes(50000)
+    setMaxDuration(0)
+  }
 
   // Single video fallback
   const [singleUrl, setSingleUrl] = useState('')
@@ -121,8 +142,7 @@ export function ChannelsPage({
         return [created, ...prev]
       })
       setHasMoreMap((prev) => ({ ...prev, [created.id]: Boolean(created.next_cursor) }))
-      setName('')
-      setProfileUrl('')
+      resetForm()
       setNotice(`Đã lưu kênh "${created.name}".`)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể thêm kênh.')
@@ -142,21 +162,22 @@ export function ChannelsPage({
     }
   }
 
-  async function handleScan(channel: Channel, loadMore: boolean) {
+  async function handleScan(channel: Channel, loadMore: boolean, interactive = false) {
     setScanningId(channel.id)
     setError(null)
     setAuthError(null)
-    setNotice(null)
+    setNotice(interactive ? 'Hãy giữ cửa sổ Douyin mở và hoàn tất xác minh nếu được yêu cầu. App sẽ tự tiếp tục quét.' : null)
     try {
-      const res = await api.scanChannel(channel.id, loadMore)
+      const res = await api.scanChannel(channel.id, loadMore, interactive)
       setHasMoreMap((prev) => ({ ...prev, [channel.id]: Boolean(res.has_more) }))
       setCookieHealth('ok')
       const refreshed = await api.listChannels()
       setChannels(refreshed)
       setNotice(
-        `Kênh "${channel.name}": tìm thấy ${res.found} video đạt bộ lọc${res.has_more ? ' (còn thêm video cũ hơn)' : ''}.`,
+        `Kênh "${channel.name}": tìm thấy ${res.found} video đạt bộ lọc từ ${channel.min_likes.toLocaleString('vi-VN')} lượt thích${res.has_more ? ' (còn video cũ hơn)' : ''}. ${res.notice ?? ''}`,
       )
     } catch (err) {
+      setNotice(null)
       if (err instanceof ApiError && err.status === 401) {
         setCookieHealth('fail')
         setAuthError(err.detail)
@@ -184,7 +205,10 @@ export function ChannelsPage({
       setCookieHealth('ok')
       const refreshed = await api.listChannels()
       setChannels(refreshed)
-      setNotice(`Đã quét ${res.channels_scanned} kênh, thêm/cập nhật ${res.total_found} video.`)
+      const notes = res.results.filter((item) => item.notice).map((item) =>
+        `${channels.find((ch) => ch.id === item.channel_id)?.name ?? 'Kênh'} — ${item.notice}`,
+      )
+      setNotice([`Đã quét ${res.channels_scanned} kênh, thêm/cập nhật ${res.total_found} video.`, ...notes].join(' '))
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setCookieHealth('fail')
@@ -228,7 +252,7 @@ export function ChannelsPage({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Kênh Douyin theo dõi</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Quét 30 video mới nhất mỗi kênh, tự động bỏ bài ảnh và lọc theo lượt thích &amp; thời lượng.
+            Quét tối đa 30 bài mỗi lượt, tự động bỏ bài ảnh và lọc theo lượt thích &amp; thời lượng.
           </p>
         </div>
 
@@ -320,12 +344,13 @@ export function ChannelsPage({
       {/* Forms Grid: Add Channel + Single Video Fallback */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         <form
+          ref={formRef}
           onSubmit={handleAddChannel}
           className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 lg:col-span-2"
         >
           <div className="mb-4 flex items-center gap-2">
             <Tv className="h-4 w-4 text-indigo-400" />
-            <h2 className="text-base font-semibold text-white">Thêm kênh Douyin</h2>
+            <h2 className="text-base font-semibold text-white">{editingChannel ? `Sửa bộ lọc · ${editingChannel.name}` : 'Thêm kênh Douyin'}</h2>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -334,6 +359,7 @@ export function ChannelsPage({
                 Tên kênh
               </label>
               <input
+                readOnly={Boolean(editingChannel)}
                 id="ch-name"
                 type="text"
                 required
@@ -349,6 +375,7 @@ export function ChannelsPage({
                 Link trang cá nhân Douyin
               </label>
               <input
+                readOnly={Boolean(editingChannel)}
                 id="ch-url"
                 type="url"
                 required
@@ -367,7 +394,7 @@ export function ChannelsPage({
                 id="ch-likes"
                 type="number"
                 min={0}
-                step={1000}
+                step={1}
                 value={minLikes}
                 onChange={(e) => setMinLikes(Number(e.target.value))}
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white tabular-nums focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
@@ -389,14 +416,19 @@ export function ChannelsPage({
             </div>
           </div>
 
-          <div className="mt-4 flex justify-end">
+          <div className="mt-4 flex justify-end gap-2">
+            {editingChannel && (
+              <button type="button" disabled={addingChannel} onClick={resetForm} className="px-3 text-sm text-slate-300">
+                Hủy
+              </button>
+            )}
             <button
               type="submit"
               disabled={addingChannel}
               className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:opacity-50"
             >
               {addingChannel ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-              <span>Lưu kênh</span>
+              <span>{editingChannel ? 'Lưu bộ lọc' : 'Lưu kênh'}</span>
             </button>
           </div>
         </form>
@@ -445,7 +477,7 @@ export function ChannelsPage({
           <h2 className="text-sm font-semibold text-white">
             Danh sách kênh ({channels.length})
           </h2>
-          <span className="text-xs text-slate-400">Mặc định quét 30 video mới nhất/lần</span>
+          <span className="text-xs text-slate-400">Tối đa 30 bài mỗi lượt</span>
         </div>
 
         {loading ? (
@@ -506,6 +538,14 @@ export function ChannelsPage({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      disabled={isScanning || addingChannel}
+                      onClick={() => editFilters(ch)}
+                      className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                    >
+                      Sửa bộ lọc
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleScan(ch, false)}
                       disabled={isScanning}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-50"
@@ -514,11 +554,22 @@ export function ChannelsPage({
                       <span>Quét ngay</span>
                     </button>
 
+                    {cookieProvider === 'cookie' && (
+                      <button
+                        type="button"
+                        disabled={scanningId !== null || scanningAll}
+                        onClick={() => handleScan(ch, false, true)}
+                        className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+                      >
+                        Quét trong trình duyệt
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => handleScan(ch, true)}
                       disabled={isScanning || !canLoadMore}
-                      title={canLoadMore ? 'Tải thêm 30 video cũ hơn' : 'Chưa có trang tiếp theo'}
+                      title={canLoadMore ? 'Quét trang video cũ hơn' : 'Chưa có trang tiếp theo'}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <span>Tải thêm</span>

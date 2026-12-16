@@ -294,7 +294,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
                       title={video.title || video.douyin_id}
                       className="mt-1 line-clamp-2 text-sm font-medium leading-snug text-slate-100"
                     >
-                      {video.title || `Douyin #${video.douyin_id}`}
+                      {video.th_title || video.title || `Douyin #${video.douyin_id}`}
                     </h3>
                   </div>
 

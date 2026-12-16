@@ -19,7 +19,7 @@ class SegmentAudioPlacement:
     overflow: bool
 
 
-def _count_base_chars(text: str) -> int:
+def count_base_chars(text: str) -> int:
     """Count non-whitespace characters excluding Thai combining vowels and tone marks."""
     stripped = "".join(ch for ch in text if not ch.isspace())
     return len(_THAI_COMBINING_RE.sub("", stripped))
@@ -27,7 +27,7 @@ def _count_base_chars(text: str) -> int:
 
 def estimate_thai_duration_sec(text: str) -> float:
     """Estimate spoken Thai duration at ~13 base characters per second."""
-    base_chars = _count_base_chars(text)
+    base_chars = count_base_chars(text)
     if base_chars == 0:
         return 0.0
     return base_chars / THAI_CHARS_PER_SEC

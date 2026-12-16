@@ -1,10 +1,12 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import tempfile
 
 import httpx
 
 from backend.providers.ai.base import TTSProvider
+from backend.providers.ai.local import encode_trimmed
 
 DEFAULT_EDGE_VOICE = "th-TH-PremwadeeNeural"
 DEFAULT_ELEVENLABS_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"
@@ -38,7 +40,12 @@ class EdgeTTSProvider(TTSProvider):
         dest.parent.mkdir(parents=True, exist_ok=True)
         selected_voice = voice or self.default_voice
         communicate = edge_tts.Communicate(text, voice=selected_voice)
-        _run_coro(communicate.save(str(dest)))
+        # A dropped connection must not leave a partial clip that later renders would reuse.
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            speech, encoded = Path(tmp) / "voice.mp3", Path(tmp) / "trimmed.mp3"
+            _run_coro(communicate.save(str(speech)))
+            encode_trimmed(speech, encoded)
+            encoded.replace(dest)
         return dest
 
 

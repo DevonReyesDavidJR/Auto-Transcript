@@ -3,14 +3,18 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
-from typing import Any
+import tempfile
+from typing import Annotated, Any
+from urllib.parse import quote
 
-from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
+from backend.api.series import routes, worker
+from backend.automation import Studio
 from backend.config import (
     AppPaths,
     DEFAULT_MAX_DURATION_SEC,
@@ -19,15 +23,18 @@ from backend.config import (
     PROJECT_ROOT,
 )
 from backend.db import Database
-from backend.models import AppSettings, BlurBox, Channel, JobState, Segment, Video
+from backend.models import AppSettings, BlurBox, Channel, EDGE_VOICES, JobState, Segment, THAI_VOICES, Video
 from backend.pipeline.orchestrator import PipelineOrchestrator
 from backend.pipeline.timing import annotate_estimated_overflow
-from backend.providers.ai import ProviderConfigError, validate_provider_settings
+from backend.providers.ai import ProviderConfigError, get_tts_provider, validate_provider_settings
 from backend.providers.douyin import (
+    CookieDouyinProvider,
     DouyinAuthError,
     DouyinFetchError,
     get_douyin_provider,
 )
+from backend.providers.douyin.base import DouyinVerificationRequired
+
 
 _CORS_ORIGINS = [
     "http://localhost:5173",
@@ -46,7 +53,7 @@ def _to_media_url(file_path: str | None, base_dir: Path, prefix: str) -> str | N
         rel = Path(file_path).resolve().relative_to(base_dir.resolve())
     except ValueError:
         return None
-    return f"{prefix}/{rel.as_posix()}"
+    return f"{prefix}/{quote(rel.as_posix())}"
 
 
 class ChannelCreate(BaseModel):
@@ -57,6 +64,7 @@ class ChannelCreate(BaseModel):
 
 
 class ScanRequest(BaseModel):
+    interactive: bool = False
     load_more: bool = False
 
 
@@ -66,6 +74,10 @@ class VideoFromUrlRequest(BaseModel):
 
 class SegmentsUpdateRequest(BaseModel):
     segments: list[Segment]
+
+
+class TitleUpdateRequest(BaseModel):
+    th_title: str = Field(max_length=100)
 
 
 class RenderRequest(BaseModel):
@@ -113,9 +125,13 @@ def _serialize_video(
 
 
 def _scan_channel_sync(
-    db: Database, channel: Channel, load_more: bool = False
+    db: Database, channel: Channel, load_more: bool = False, interactive: bool = False
 ) -> dict[str, Any]:
     provider = get_douyin_provider(db.get_settings())
+    if interactive:
+        if not isinstance(provider, CookieDouyinProvider):
+            raise HTTPException(status_code=400, detail="Quét trong trình duyệt chỉ dùng cho nguồn Cookie Douyin.")
+        provider.interactive = True
     page = provider.fetch_channel_videos(
         channel.profile_url,
         min_likes=channel.min_likes,
@@ -124,19 +140,14 @@ def _scan_channel_sync(
         cursor=channel.next_cursor if load_more else None,
     )
     video_ids = [db.upsert_video(meta, channel_id=channel.id) for meta in page.videos]
-    db.upsert_channel(
-        name=channel.name,
-        profile_url=channel.profile_url,
-        min_likes=channel.min_likes,
-        max_duration_sec=channel.max_duration_sec,
-        next_cursor=page.next_cursor,
-        last_scanned_at=_utc_now(),
-    )
+    next_cursor = page.next_cursor if page.has_more else None
+    db.record_channel_scan(channel.id, next_cursor, _utc_now())
     return {
         "channel_id": channel.id,
         "found": len(video_ids),
-        "has_more": page.has_more,
-        "next_cursor": page.next_cursor,
+        "has_more": bool(next_cursor),
+        "next_cursor": next_cursor,
+        "notice": page.notice,
         "video_ids": video_ids,
     }
 
@@ -147,6 +158,8 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
     db = Database(paths.db_path)
     db.init_db()
     orchestrator = PipelineOrchestrator(db=db, paths=paths)
+
+    studio = Studio(db, paths, orchestrator)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -170,10 +183,14 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
                         break
 
         task = asyncio.create_task(_auto_scan_loop())
+        jobs = [asyncio.create_task(worker(studio, scan)) for scan in (True, False)]
         try:
             yield
         finally:
             stop_event.set()
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
             task.cancel()
             try:
                 await task
@@ -181,6 +198,8 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
                 pass
 
     app = FastAPI(title="Douyin-to-Thai Shorts Studio", lifespan=lifespan)
+    app.include_router(routes(studio))
+    app.state.studio = studio
     app.state.paths = paths
     app.state.db = db
     app.state.orchestrator = orchestrator
@@ -192,6 +211,12 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.exception_handler(DouyinVerificationRequired)
+    async def _douyin_verification_handler(_request: Request, _exc: DouyinVerificationRequired):
+        return JSONResponse(status_code=403, content={
+            "detail": "Douyin yêu cầu xác minh. Chọn “Quét trong trình duyệt”, rồi hoàn tất CAPTCHA trong cửa sổ Douyin."
+        })
 
     @app.exception_handler(DouyinAuthError)
     async def _douyin_auth_error_handler(_request: Request, exc: DouyinAuthError):
@@ -259,7 +284,7 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         if channel is None:
             raise HTTPException(status_code=404, detail="Channel not found")
         use_load_more = load_more or (payload.load_more if payload is not None else False)
-        return _scan_channel_sync(db, channel, load_more=use_load_more)
+        return _scan_channel_sync(db, channel, load_more=use_load_more, interactive=bool(payload and payload.interactive))
 
     # --- Videos ---
 
@@ -318,6 +343,14 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         assert updated is not None
         return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]
 
+    @app.put("/api/videos/{video_id}/title")
+    def update_title(video_id: int, payload: TitleUpdateRequest) -> dict[str, str]:
+        if db.get_video(video_id) is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        title = payload.th_title.strip()
+        db.set_thai_title(video_id, title)
+        return {"th_title": title}
+
     @app.post("/api/videos/{video_id}/prepare")
     def prepare_video(video_id: int, background_tasks: BackgroundTasks) -> dict[str, str]:
         if db.get_video(video_id) is None:
@@ -338,11 +371,8 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         req = payload or RenderRequest()
         settings = db.get_settings()
         updates: dict[str, Any] = {}
-        if req.tts_voice is not None:
-            if settings.tts_provider == "elevenlabs":
-                updates["elevenlabs_voice_id"] = req.tts_voice
-            else:
-                updates["tts_voice"] = req.tts_voice
+        if req.tts_voice in (*THAI_VOICES, *EDGE_VOICES):
+            updates["tts_voice"] = req.tts_voice
         if req.ducking_db is not None:
             updates["ducking_db"] = req.ducking_db
         if req.output_resolution is not None:
@@ -371,6 +401,18 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
             subprocess.Popen(["open", str(target)])
         return {"opened": True, "path": str(target)}
 
+    @app.get("/api/tts/preview")
+    def preview_voice(
+        text: Annotated[str, Query(min_length=1, max_length=500, pattern=r"\S")], voice: str
+    ) -> Response:
+        if voice not in (*THAI_VOICES, *EDGE_VOICES):
+            raise HTTPException(status_code=422, detail="Giọng đọc không hợp lệ.")
+        provider = "edge_tts" if voice in EDGE_VOICES else "local"
+        tts = get_tts_provider(AppSettings(tts_provider=provider, tts_voice=voice))
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = tts.synthesize(text, Path(tmp) / "preview.mp3")
+            return Response(clip.read_bytes(), media_type="audio/mpeg")
+
     # --- Jobs ---
 
     @app.get("/api/jobs/{job_id}", response_model=JobState)
@@ -394,8 +436,16 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=exc.errors()) from exc
         validate_provider_settings(updated)
+        if updated.dtk_url:
+            from backend.providers.douyin.dtk import Dtk
+
+            try:
+                with Dtk(updated.dtk_url, updated.dtk_key, paths.data_dir / "dtk"):
+                    pass
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         db.save_settings(updated)
-        return updated
+        return db.get_settings()
 
     @app.post("/api/douyin/test-cookie")
     def test_douyin_cookie(

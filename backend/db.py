@@ -12,8 +12,10 @@ from backend.models import (
     BlurBox,
     Channel,
     DouyinVideoMeta,
+    EDGE_VOICES,
     JobState,
     Segment,
+    THAI_VOICES,
     Video,
 )
 
@@ -119,6 +121,8 @@ class Database:
                 );
                 """
             )
+            if "th_title" not in {row["name"] for row in conn.execute("PRAGMA table_info(videos)")}:
+                conn.execute("ALTER TABLE videos ADD COLUMN th_title TEXT NOT NULL DEFAULT ''")
 
     def upsert_channel(
         self,
@@ -138,7 +142,10 @@ class Database:
                     name = excluded.name,
                     min_likes = excluded.min_likes,
                     max_duration_sec = excluded.max_duration_sec,
-                    next_cursor = COALESCE(excluded.next_cursor, channels.next_cursor),
+                    next_cursor = CASE WHEN excluded.min_likes != channels.min_likes
+                                            OR excluded.max_duration_sec != channels.max_duration_sec
+                                       THEN excluded.next_cursor
+                                       ELSE COALESCE(excluded.next_cursor, channels.next_cursor) END,
                     last_scanned_at = COALESCE(excluded.last_scanned_at, channels.last_scanned_at)
                 """,
                 (name, profile_url, min_likes, max_duration_sec, next_cursor, last_scanned_at),
@@ -148,6 +155,13 @@ class Database:
                 (profile_url,),
             ).fetchone()
             return int(row["id"])
+
+    def record_channel_scan(self, channel_id: int, next_cursor: str | None, scanned_at: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE channels SET next_cursor = ?, last_scanned_at = ? WHERE id = ?",
+                (next_cursor, scanned_at, channel_id),
+            )
 
     def list_channels(self) -> list[Channel]:
         with self._connect() as conn:
@@ -218,6 +232,7 @@ class Database:
             channel_id=row["channel_id"],
             douyin_id=row["douyin_id"],
             title=row["title"],
+            th_title=row["th_title"],
             like_count=row["like_count"],
             duration_sec=row["duration_sec"],
             cover_url=row["cover_url"],
@@ -288,6 +303,11 @@ class Database:
                 f"UPDATE videos SET {', '.join(assignments)} WHERE id = ?",
                 params,
             )
+
+    def set_thai_title(self, video_id: int, title: str) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE videos SET th_title = ?, updated_at = ? WHERE id = ?",
+                         (title, _utc_now(), video_id))
 
     def replace_segments(self, video_id: int, segments: list[Segment]) -> None:
         with self._connect() as conn:
@@ -375,7 +395,13 @@ class Database:
             row = conn.execute("SELECT payload_json FROM settings WHERE id = 1").fetchone()
         if row is None:
             return AppSettings()
-        return AppSettings.model_validate_json(row["payload_json"])
+        settings = AppSettings.model_validate_json(row["payload_json"])
+        # Older databases can point to hosted providers. Only an explicitly chosen Edge voice is online.
+        return settings.model_copy(update={
+            "asr_provider": "faster_whisper", "translation_provider": "local",
+            "tts_provider": "edge_tts" if settings.tts_voice in EDGE_VOICES else "local",
+            "tts_voice": settings.tts_voice if settings.tts_voice in (*THAI_VOICES, *EDGE_VOICES) else "Kanya",
+        })
 
     def save_settings(self, settings: AppSettings) -> None:
         with self._connect() as conn:
