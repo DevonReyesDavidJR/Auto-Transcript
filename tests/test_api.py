@@ -1,0 +1,325 @@
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from backend.api.app import create_app
+from backend.models import AppSettings, DouyinVideoMeta
+from backend.providers.douyin.base import ChannelFeedPage, DouyinAuthError
+
+
+def test_channels_settings_and_paid_key_validation(tmp_path: Path):
+    client = TestClient(create_app(root_dir=tmp_path))
+
+    r = client.post(
+        "/api/channels",
+        json={
+            "name": "Creator A",
+            "profile_url": "https://www.douyin.com/user/MS4wLjABAAAA_demo",
+            "min_likes": 50000,
+            "max_duration_sec": 180,
+        },
+    )
+    assert r.status_code == 200
+    created = r.json()
+    assert created["name"] == "Creator A"
+    assert len(client.get("/api/channels").json()) == 1
+
+    # Saving paid TTS without key should return 400
+    bad = client.put(
+        "/api/settings",
+        json={"tts_provider": "elevenlabs", "elevenlabs_api_key": ""},
+    )
+    assert bad.status_code == 400
+    assert "ElevenLabs" in bad.json()["detail"]
+
+    # Free mode settings succeed
+    ok = client.put(
+        "/api/settings",
+        json={"tts_provider": "edge_tts", "ducking_db": -13.0},
+    )
+    assert ok.status_code == 200
+    assert client.get("/api/settings").json()["ducking_db"] == -13.0
+
+    # Delete channel
+    deleted = client.delete(f"/api/channels/{created['id']}")
+    assert deleted.status_code == 200
+    assert client.get("/api/channels").json() == []
+
+
+def test_scan_load_more_and_douyin_auth_error(tmp_path: Path, monkeypatch):
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+
+    channel = client.post(
+        "/api/channels",
+        json={
+            "name": "Creator B",
+            "profile_url": "https://www.douyin.com/user/MS4wLjABAAAA_b",
+            "min_likes": 10000,
+            "max_duration_sec": 180,
+        },
+    ).json()
+
+    cursors_seen: list[str | None] = []
+
+    class FakeDouyinProvider:
+        def fetch_channel_videos(
+            self,
+            profile_url: str,
+            min_likes: int,
+            max_duration_sec: int = 180,
+            limit: int = 30,
+            cursor: str | None = None,
+        ) -> ChannelFeedPage:
+            cursors_seen.append(cursor)
+            if cursor is None:
+                return ChannelFeedPage(
+                    videos=[
+                        DouyinVideoMeta(
+                            douyin_id="1001",
+                            title="First Clip",
+                            like_count=80000,
+                            duration_sec=25.0,
+                        )
+                    ],
+                    next_cursor="cursor_page_2",
+                    has_more=True,
+                )
+            return ChannelFeedPage(
+                videos=[
+                    DouyinVideoMeta(
+                        douyin_id="1002",
+                        title="Second Clip",
+                        like_count=90000,
+                        duration_sec=30.0,
+                    )
+                ],
+                next_cursor="cursor_page_3",
+                has_more=False,
+            )
+
+    monkeypatch.setattr("backend.api.app.get_douyin_provider", lambda _s: FakeDouyinProvider())
+
+    first = client.post(f"/api/channels/{channel['id']}/scan")
+    assert first.status_code == 200
+    assert first.json()["found"] == 1
+    assert first.json()["next_cursor"] == "cursor_page_2"
+    assert cursors_seen == [None]
+
+    second = client.post(
+        f"/api/channels/{channel['id']}/scan",
+        json={"load_more": True},
+    )
+    assert second.status_code == 200
+    assert second.json()["found"] == 1
+    assert second.json()["next_cursor"] == "cursor_page_3"
+    assert cursors_seen == [None, "cursor_page_2"]
+
+    # DouyinAuthError must return HTTP 401 with actionable Vietnamese message
+    class ExpiredProvider:
+        def fetch_channel_videos(self, *args, **kwargs):
+            raise DouyinAuthError("Captcha page returned")
+
+        def test_connection(self) -> bool:
+            raise DouyinAuthError("Cookie expired")
+
+    monkeypatch.setattr("backend.api.app.get_douyin_provider", lambda _s: ExpiredProvider())
+
+    auth_fail = client.post(f"/api/channels/{channel['id']}/scan")
+    assert auth_fail.status_code == 401
+    detail = auth_fail.json()["detail"]
+    assert "Cookie" in detail
+    assert "Cài đặt" in detail
+
+    cookie_fail = client.post("/api/douyin/test-cookie", json={"douyin_cookie": "bad=1"})
+    assert cookie_fail.status_code == 401
+    assert "Cài đặt" in cookie_fail.json()["detail"]
+
+
+def test_video_detail_segments_overflow_blur_box_and_media(tmp_path: Path, monkeypatch):
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+
+    class SingleVideoProvider:
+        def fetch_single_video(self, video_url: str) -> DouyinVideoMeta:
+            return DouyinVideoMeta(
+                douyin_id="777888",
+                title="Test Short",
+                like_count=120000,
+                duration_sec=10.0,
+                video_url=video_url,
+            )
+
+    monkeypatch.setattr("backend.api.app.get_douyin_provider", lambda _s: SingleVideoProvider())
+
+    res = client.post(
+        "/api/videos/from-url",
+        json={"url": "https://www.douyin.com/video/777888"},
+    )
+    assert res.status_code == 200
+    video_id = res.json()["id"]
+
+    # Put a dummy raw file so media route and URL can be verified
+    raw_file = tmp_path / "data" / "raw" / "777888.mp4"
+    raw_file.write_bytes(b"fake-mp4-bytes")
+    app.state.db.update_video_status(video_id, "review_ready", raw_path=str(raw_file))
+
+    # Update segments: segment 0 is super long for a 1.0s slot -> estimated_overflow=True
+    seg_res = client.put(
+        f"/api/videos/{video_id}/segments",
+        json={
+            "segments": [
+                {
+                    "index": 0,
+                    "start_sec": 0.0,
+                    "end_sec": 1.0,
+                    "zh_text": "你好",
+                    "th_text": "นี่คือประโยคภาษาไทยที่ยาวมากเกินกว่าจะพูดทันภายในหนึ่งวินาทีแน่นอนครับ",
+                },
+                {
+                    "index": 1,
+                    "start_sec": 1.15,
+                    "end_sec": 4.0,
+                    "zh_text": "好的",
+                    "th_text": "สวัสดี",
+                },
+            ]
+        },
+    )
+    assert seg_res.status_code == 200
+    segs = seg_res.json()["segments"]
+    assert segs[0]["estimated_overflow"] is True
+    assert segs[0]["max_recommended_chars"] > 0
+    assert segs[1]["estimated_overflow"] is False
+
+    # Update blur box
+    blur_res = client.put(
+        f"/api/videos/{video_id}/blur-box",
+        json={"enabled": True, "x_pct": 0.1, "y_pct": 0.65, "w_pct": 0.8, "h_pct": 0.2},
+    )
+    assert blur_res.status_code == 200
+    assert blur_res.json()["blur_box"]["y_pct"] == 0.65
+
+    # GET /api/videos/{id} returns video metadata + segments + media URLs in one call
+    detail = client.get(f"/api/videos/{video_id}")
+    assert detail.status_code == 200
+    body = detail.json()
+    assert len(body["segments"]) == 2
+    assert body["segments"][0]["estimated_overflow"] is True
+    assert body["blur_box"]["y_pct"] == 0.65
+    assert body["raw_media_url"] == "/media/raw/777888.mp4"
+
+    # Media static mount serves the file
+    media = client.get("/media/raw/777888.mp4")
+    assert media.status_code == 200
+    assert media.content == b"fake-mp4-bytes"
+
+
+def test_prepare_and_render_queueing_and_validation(tmp_path: Path, monkeypatch):
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+
+    video_id = app.state.db.upsert_video(
+        DouyinVideoMeta(
+            douyin_id="999000",
+            title="Queue Test",
+            like_count=60000,
+            duration_sec=15.0,
+        )
+    )
+
+    calls: list[tuple] = []
+
+    def fake_prepare(vid: int, jid: str) -> None:
+        calls.append(("prepare", vid, jid))
+        app.state.db.update_job(jid, "completed", 100, "Done")
+
+    def fake_render(vid: int, jid: str, allow_overflow: bool = False) -> None:
+        calls.append(("render", vid, jid, allow_overflow))
+        app.state.db.update_job(jid, "completed", 100, "Done")
+
+    monkeypatch.setattr(app.state.orchestrator, "prepare_video", fake_prepare)
+    monkeypatch.setattr(app.state.orchestrator, "render_video", fake_render)
+
+    # Queue prepare in Free Mode
+    prep = client.post(f"/api/videos/{video_id}/prepare")
+    assert prep.status_code == 200
+    prep_job_id = prep.json()["job_id"]
+    assert client.get(f"/api/jobs/{prep_job_id}").json()["status"] == "completed"
+    assert calls[0] == ("prepare", video_id, prep_job_id)
+
+    # Queue render with options
+    rend = client.post(
+        f"/api/videos/{video_id}/render",
+        json={
+            "allow_overflow": True,
+            "tts_voice": "th-TH-NiwatNeural",
+            "ducking_db": -14.0,
+        },
+    )
+    assert rend.status_code == 200
+    rend_job_id = rend.json()["job_id"]
+    assert client.get(f"/api/jobs/{rend_job_id}").json()["status"] == "completed"
+    assert calls[1] == ("render", video_id, rend_job_id, True)
+    saved_settings = client.get("/api/settings").json()
+    assert saved_settings["tts_voice"] == "th-TH-NiwatNeural"
+    assert saved_settings["ducking_db"] == -14.0
+
+    # Force invalid paid provider in DB and verify /prepare and /render fail fast with 400
+    app.state.db.save_settings(
+        AppSettings(translation_provider="gemini", gemini_api_key="")
+    )
+    bad_prep = client.post(f"/api/videos/{video_id}/prepare")
+    assert bad_prep.status_code == 400
+    assert "Gemini" in bad_prep.json()["detail"]
+
+    bad_rend = client.post(f"/api/videos/{video_id}/render")
+    assert bad_rend.status_code == 400
+    assert "Gemini" in bad_rend.json()["detail"]
+
+
+def test_cors_allows_vite_dev_server(tmp_path: Path):
+    client = TestClient(create_app(root_dir=tmp_path))
+    resp = client.options(
+        "/api/channels",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
+def test_lifespan_open_output_folder_and_spa_fallback(tmp_path: Path, monkeypatch):
+    dist_dir = tmp_path / "frontend" / "dist"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>SPA</body></html>", encoding="utf-8")
+
+    app = create_app(root_dir=tmp_path)
+    popen_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        "backend.api.app.subprocess.Popen", lambda cmd: popen_calls.append(cmd)
+    )
+
+    with TestClient(app) as client:
+        # SPA fallback serves index.html for client routes, 404 for unknown /api routes
+        assert "SPA" in client.get("/editor/1").text
+        assert client.get("/api/does-not-exist").status_code == 404
+
+        video_id = app.state.db.upsert_video(
+            DouyinVideoMeta(
+                douyin_id="555",
+                title="Output Test",
+                like_count=50000,
+                duration_sec=12.0,
+            )
+        )
+        out_file = tmp_path / "data" / "outputs" / "555_thai.mp4"
+        out_file.write_bytes(b"mp4")
+        app.state.db.update_video_status(video_id, "exported", output_path=str(out_file))
+
+        res = client.post(f"/api/videos/{video_id}/open-output-folder")
+        assert res.status_code == 200
+        assert popen_calls == [["open", "-R", str(out_file)]]
+
