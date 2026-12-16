@@ -1,0 +1,144 @@
+import subprocess
+from pathlib import Path
+
+from PIL import Image
+
+from backend.config import resolve_thai_font
+from backend.models import BlurBox, Segment
+from backend.pipeline.subtitles import render_subtitle_png, wrap_thai_text, write_srt
+from backend.pipeline.video import extract_preview_frame, render_shorts_video
+
+
+def _make_test_media(tmp_path: Path) -> tuple[Path, Path]:
+    raw_vid = tmp_path / "raw.mp4"
+    audio = tmp_path / "mixed.m4a"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=540x960:rate=30:duration=2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(raw_vid),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", str(audio)],
+        check=True,
+        capture_output=True,
+    )
+    return raw_vid, audio
+
+
+def test_wrap_thai_text_breaks_on_word_boundaries():
+    text = "วันนี้เราจะมาดูคลิปยอดฮิตจากโต่วอินที่มีคนกดหัวใจเกินแสนครั้งเลยทีเดียว"
+    lines = wrap_thai_text(text, max_chars_per_line=22)
+    assert len(lines) >= 2
+    assert "".join(lines).replace(" ", "") == text.replace(" ", "")
+
+
+def test_render_subtitle_png_has_headroom_for_thai_tone_marks(tmp_path: Path):
+    png_path = tmp_path / "sub.png"
+    render_subtitle_png(
+        "กี้ปึ้ดน้ำผึ้งชั้นดี",
+        png_path,
+        frame_width=1080,
+        font_path=resolve_thai_font(),
+        font_size=52,
+    )
+    img = Image.open(png_path)
+    assert img.mode == "RGBA"
+    assert img.width <= 1080 and img.height > 60
+    # Top row should be transparent padding (tone marks never clipped at y=0)
+    top_alpha = [img.getpixel((x, 0))[3] for x in range(img.width)]
+    assert max(top_alpha) == 0
+
+
+def test_render_shorts_video_applies_blur_and_overlay(tmp_path: Path):
+    raw_vid, audio = _make_test_media(tmp_path)
+    out_mp4 = tmp_path / "final.mp4"
+    sub_png = tmp_path / "sub0.png"
+
+    w, h = extract_preview_frame(raw_vid, tmp_path / "preview.jpg", at_sec=0.5)
+    assert (w, h) == (540, 960)
+
+    render_subtitle_png(
+        "ทดสอบซับไทย",
+        sub_png,
+        frame_width=w,
+        font_path=resolve_thai_font(),
+        font_size=32,
+    )
+    segs = [Segment(index=0, start_sec=0.2, end_sec=1.8, zh_text="测试", th_text="ทดสอบซับไทย")]
+    srt_path = write_srt(segs, tmp_path / "final.srt")
+    srt_content = srt_path.read_text(encoding="utf-8")
+    assert "00:00:00,200 --> 00:00:01,800" in srt_content
+    assert "ทดสอบซับไทย" in srt_content
+
+    result = render_shorts_video(
+        raw_video=raw_vid,
+        mixed_audio=audio,
+        segments=segs,
+        subtitle_pngs=[(sub_png, 0.2, 1.8)],
+        blur_box=BlurBox(enabled=True, x_pct=0.05, y_pct=0.72, w_pct=0.90, h_pct=0.14),
+        output_mp4=out_mp4,
+    )
+    assert result.exists() and result.stat().st_size > 1000
+
+
+def test_render_shorts_video_with_blur_disabled(tmp_path: Path):
+    raw_vid, audio = _make_test_media(tmp_path)
+    out_mp4 = tmp_path / "no_blur.mp4"
+    sub_png = tmp_path / "sub0.png"
+
+    render_subtitle_png(
+        "ไม่มีเบลอ",
+        sub_png,
+        frame_width=540,
+        font_path=resolve_thai_font(),
+        font_size=32,
+    )
+    segs = [Segment(index=0, start_sec=0.2, end_sec=1.5, zh_text="无模糊", th_text="ไม่มีเบลอ")]
+
+    result = render_shorts_video(
+        raw_video=raw_vid,
+        mixed_audio=audio,
+        segments=segs,
+        subtitle_pngs=[(sub_png, 0.2, 1.5)],
+        blur_box=BlurBox(enabled=False),
+        output_mp4=out_mp4,
+    )
+    assert result.exists() and result.stat().st_size > 1000
+
+
+def test_render_shorts_video_with_empty_subtitle_pngs(tmp_path: Path):
+    raw_vid, audio = _make_test_media(tmp_path)
+
+    out_with_blur = tmp_path / "blur_only.mp4"
+    result_blur = render_shorts_video(
+        raw_video=raw_vid,
+        mixed_audio=audio,
+        segments=[],
+        subtitle_pngs=[],
+        blur_box=BlurBox(enabled=True, x_pct=0.1, y_pct=0.7, w_pct=0.8, h_pct=0.15),
+        output_mp4=out_with_blur,
+    )
+    assert result_blur.exists() and result_blur.stat().st_size > 1000
+
+    out_plain = tmp_path / "plain.mp4"
+    result_plain = render_shorts_video(
+        raw_video=raw_vid,
+        mixed_audio=audio,
+        segments=[],
+        subtitle_pngs=[],
+        blur_box=BlurBox(enabled=False),
+        output_mp4=out_plain,
+    )
+    assert result_plain.exists() and result_plain.stat().st_size > 1000
