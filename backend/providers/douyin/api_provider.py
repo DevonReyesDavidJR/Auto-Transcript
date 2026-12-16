@@ -19,6 +19,7 @@ from backend.providers.douyin.cookie_provider import (
     extract_sec_uid,
     parse_aweme_feed,
     parse_aweme_item,
+    resolve_short_url,
 )
 
 
@@ -83,9 +84,24 @@ class ApiDouyinProvider(DouyinProvider):
 
         if not isinstance(payload, dict):
             raise DouyinFetchError("Douyin API returned an unexpected payload.")
+
+        code = payload.get("code")
+        if code is not None and code not in (0, 200):
+            msg = payload.get("message") or payload.get("msg") or "API error"
+            if code in (401, 403):
+                raise DouyinAuthError(
+                    f"Douyin API rejected credentials (code={code}: {msg}). "
+                    "Check your API key in Settings."
+                )
+            raise DouyinFetchError(f"Douyin API returned error (code={code}: {msg}).")
+
         # Unwrap common {"code": 200, "data": {...}} envelope used by TikHub/proxy APIs.
-        inner = payload.get("data")
-        return inner if isinstance(inner, dict) else payload
+        if "data" in payload:
+            inner = payload["data"]
+            if not isinstance(inner, dict):
+                raise DouyinFetchError("Douyin API returned empty or invalid data.")
+            return inner
+        return payload
 
     def fetch_channel_videos(
         self,
@@ -111,7 +127,13 @@ class ApiDouyinProvider(DouyinProvider):
         )
 
     def fetch_single_video(self, video_url: str) -> DouyinVideoMeta:
-        aweme_id = extract_aweme_id(video_url)
+        with self._get_client() as client:
+            resolved_url = resolve_short_url(
+                client,
+                video_url,
+                {"User-Agent": DOUYIN_USER_AGENT, "Referer": "https://www.douyin.com/"},
+            )
+        aweme_id = extract_aweme_id(resolved_url)
         payload = self._request_json(
             "/api/v1/douyin/web/fetch_one_video",
             params={"aweme_id": aweme_id},

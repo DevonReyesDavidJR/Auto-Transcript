@@ -62,6 +62,17 @@ def strip_watermark_url(url: str) -> str:
     return url.replace("playwm", "play")
 
 
+def resolve_short_url(client: httpx.Client, url: str, headers: dict[str, str]) -> str:
+    resolved = url.strip()
+    if "v.douyin.com" not in resolved:
+        return resolved
+    try:
+        resp = client.get(resolved, headers=headers, follow_redirects=True)
+        return str(resp.url)
+    except httpx.HTTPError as exc:
+        raise DouyinFetchError(f"Failed to resolve short Douyin link: {exc}") from exc
+
+
 def parse_aweme_item(item: dict[str, Any]) -> DouyinVideoMeta | None:
     if not isinstance(item, dict):
         return None
@@ -301,14 +312,8 @@ class CookieDouyinProvider(DouyinProvider):
         )
 
     def fetch_single_video(self, video_url: str) -> DouyinVideoMeta:
-        resolved_url = video_url.strip()
-        if "v.douyin.com" in resolved_url:
-            with self._get_client() as client:
-                try:
-                    resp = client.get(resolved_url, headers=self._headers(), follow_redirects=True)
-                    resolved_url = str(resp.url)
-                except httpx.HTTPError as exc:
-                    raise DouyinFetchError(f"Failed to resolve short Douyin link: {exc}") from exc
+        with self._get_client() as client:
+            resolved_url = resolve_short_url(client, video_url, self._headers())
 
         aweme_id = extract_aweme_id(resolved_url)
         payload = self._request_json(

@@ -177,6 +177,68 @@ def test_api_provider_fetch_channel_unwraps_data_and_filters():
     assert page.videos[0].video_url == "https://v.douyin/play/99.mp4"
 
 
+def test_api_provider_fetch_single_video_resolves_short_link():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "v.douyin.com":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://www.douyin.com/video/7312345678901234567"},
+            )
+        if request.url.host == "www.douyin.com":
+            return httpx.Response(200, text="ok")
+        assert request.url.params.get("aweme_id") == "7312345678901234567"
+        return httpx.Response(
+            200,
+            json={
+                "code": 200,
+                "data": {
+                    "aweme_detail": {
+                        "aweme_id": "7312345678901234567",
+                        "aweme_type": 0,
+                        "desc": "Short link video",
+                        "statistics": {"digg_count": 90000},
+                        "video": {
+                            "duration": 30000,
+                            "play_addr": {"url_list": ["https://v.douyin/playwm/7312345678901234567.mp4"]},
+                        },
+                    }
+                },
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = ApiDouyinProvider(base_url="https://api.example.com", api_key="secret", client=client)
+    meta = provider.fetch_single_video("https://v.douyin.com/iShortLink/")
+    assert meta.douyin_id == "7312345678901234567"
+    assert meta.video_url == "https://v.douyin/play/7312345678901234567.mp4"
+
+
+def test_api_provider_raises_on_non_200_envelope_code():
+    auth_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={"code": 401, "message": "Invalid key", "data": None},
+            )
+        )
+    )
+    auth_provider = ApiDouyinProvider(base_url="https://api.example.com", api_key="bad", client=auth_client)
+    with pytest.raises(DouyinAuthError, match="API key"):
+        auth_provider.fetch_channel_videos("https://www.douyin.com/user/MS4wLjABAAAA_abc", min_likes=0)
+
+    err_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={"code": 500, "message": "Upstream error", "data": None},
+            )
+        )
+    )
+    err_provider = ApiDouyinProvider(base_url="https://api.example.com", api_key="ok", client=err_client)
+    with pytest.raises(DouyinFetchError, match="Upstream error"):
+        err_provider.fetch_single_video("https://www.douyin.com/video/7312345678901234567")
+
+
 def test_get_douyin_provider_factory():
     cookie_provider = get_douyin_provider(AppSettings(douyin_provider="cookie", douyin_cookie="a=b"))
     assert isinstance(cookie_provider, CookieDouyinProvider)
