@@ -159,6 +159,17 @@ class FreeGoogleTranslator(TranslationProvider):
         ]
 
 
+def _build_shorten_prompt(segment: Segment, limit: float) -> str:
+    max_chars = max(4, int(limit))
+    return (
+        "Rewrite this Thai dubbing line so it is shorter and fits under "
+        f"{max_chars} Thai base characters while keeping the core meaning of the Chinese original. "
+        "Return ONLY the single shortened Thai line with no quotes or explanation.\n"
+        f"Chinese: {segment.zh_text}\n"
+        f"Current Thai: {segment.th_text}"
+    )
+
+
 class GeminiTranslator(TranslationProvider):
     def __init__(self, api_key: str, model: str = "gemini-2.5-flash") -> None:
         self.api_key = api_key
@@ -173,6 +184,19 @@ class GeminiTranslator(TranslationProvider):
         prompt = f"{_LLM_SYSTEM_PROMPT}\n\nSegments:\n{_build_llm_payload(segments)}"
         response = client.models.generate_content(model=self.model, contents=prompt)
         return _parse_llm_translations(response.text or "", segments)
+
+    def shorten(self, segment: Segment, attempt: int, limit: float) -> str:
+        from google import genai
+
+        try:
+            client = genai.Client(api_key=self.api_key)
+            response = client.models.generate_content(
+                model=self.model, contents=_build_shorten_prompt(segment, limit)
+            )
+            shortened = (response.text or "").strip().splitlines()[0].strip().strip('"\'')
+            return shortened or segment.th_text
+        except Exception:
+            return segment.th_text
 
 
 class OpenAITranslator(TranslationProvider):
@@ -195,3 +219,18 @@ class OpenAITranslator(TranslationProvider):
         )
         content = response.choices[0].message.content or ""
         return _parse_llm_translations(content, segments)
+
+    def shorten(self, segment: Segment, attempt: int, limit: float) -> str:
+        from openai import OpenAI
+
+        try:
+            client = OpenAI(api_key=self.api_key)
+            response = client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": _build_shorten_prompt(segment, limit)}],
+            )
+            raw = (response.choices[0].message.content or "").strip()
+            shortened = raw.splitlines()[0].strip().strip('"\'') if raw else ""
+            return shortened or segment.th_text
+        except Exception:
+            return segment.th_text

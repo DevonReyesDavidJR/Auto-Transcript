@@ -434,3 +434,19 @@ def test_download_preview_populates_media_urls_without_changing_status(tmp_path:
     assert body["status"] == "new"
     assert body["raw_media_url"].startswith("/media/raw/")
     assert body["preview_frame_url"].startswith("/media/work/")
+
+
+def test_prepare_and_render_reject_duplicate_active_jobs_with_409(tmp_path: Path):
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+    video_id = app.state.db.upsert_video(
+        DouyinVideoMeta(douyin_id="8080", title="Busy", like_count=100, duration_sec=10.0),
+        channel_id=None,
+    )
+    app.state.db.update_video_status(video_id, "preparing")
+    assert client.post(f"/api/videos/{video_id}/prepare").status_code == 409
+    assert client.post(f"/api/videos/{video_id}/render").status_code == 409
+
+    app.state.db.update_video_status(video_id, "rendering")
+    assert client.post(f"/api/videos/{video_id}/prepare").status_code == 409
+    assert client.post(f"/api/videos/{video_id}/render").status_code == 409

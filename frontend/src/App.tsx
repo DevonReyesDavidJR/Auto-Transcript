@@ -100,7 +100,7 @@ export function App() {
         {activeTab === 'editor' && (
           <EditorPage
             videoId={selectedVideoId}
-            onSelectVideo={(id) => setSelectedVideoId(id)}
+            onSelectVideo={setSelectedVideoId}
             onBackToFeed={() => setActiveTab('feed')}
           />
         )}

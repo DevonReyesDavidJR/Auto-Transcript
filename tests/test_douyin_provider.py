@@ -136,7 +136,7 @@ def test_cookie_provider_download_video_falls_back_to_yt_dlp(tmp_path: Path):
     )
     dest = tmp_path / "video.mp4"
 
-    def fake_run(cmd, check, capture_output, text):
+    def fake_run(cmd, check, capture_output, text, **_kwargs):
         assert cmd[0] == "yt-dlp"
         dest.write_bytes(b"fake-mp4-bytes")
 

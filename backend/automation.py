@@ -153,11 +153,18 @@ class Studio:
                         raise ValueError("Thiếu tập tiếp theo. Hãy đồng bộ lại danh sách tập.")
                 if not self.allowed(channel, mix) or entry["mix_id"] != mix:
                     return
-                from backend.providers.ai.local import translate_text
+                from backend.models import Segment
+                from backend.providers.ai import get_translation_provider
 
                 output = self.process(entry)
-                playlist = translate_text(entry["title"])
-                caption = translate_text(entry["caption"].split("#")[0].strip() or entry["title"])
+                translator = get_translation_provider(self.db.get_settings())
+                raw_caption = entry["caption"].split("#")[0].strip() or entry["title"]
+                translated_meta = translator.translate_segments([
+                    Segment(index=0, start_sec=0.0, end_sec=3.0, zh_text=entry["title"]),
+                    Segment(index=1, start_sec=3.0, end_sec=6.0, zh_text=raw_caption),
+                ])
+                playlist = translated_meta[0].th_text
+                caption = translated_meta[1].th_text
                 title = f"{playlist[:40]} • ตอนที่ {entry['number']} | {caption}"[:100]
                 privacy = state["privacy"]
 

@@ -310,3 +310,14 @@ def test_openai_tts_provider_calls_tts_1(tmp_path: Path):
     kwargs = fake_client.audio.speech.create.call_args.kwargs
     assert kwargs["model"] == "tts-1"
     assert kwargs["input"] == "สวัสดี"
+
+
+def test_translators_implement_shorten_without_attribute_error():
+    seg = Segment(index=0, start_sec=0.0, end_sec=1.5, zh_text="国内没人吃的猪下水", th_text="เครื่องในหมูที่ในจีนไม่มีใครกินเลยจริงๆ")
+    assert FreeGoogleTranslator().shorten(seg, 1, 18) == seg.th_text
+
+    fake_client = MagicMock()
+    fake_client.models.generate_content.return_value = SimpleNamespace(text="เครื่องในหมูที่จีน")
+    with patch("google.genai.Client", return_value=fake_client):
+        shortened = GeminiTranslator(api_key="gm-test").shorten(seg, 1, 18)
+    assert shortened == "เครื่องในหมูที่จีน"

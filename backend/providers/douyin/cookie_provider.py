@@ -458,8 +458,8 @@ def download_with_yt_dlp(url: str, dest_path: Path, cookie: str = "") -> Path:
         cmd.extend(["--add-header", f"Cookie:{cookie}"])
     cmd.append(url)
     try:
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
-    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=300)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
         stderr = getattr(exc, "stderr", "") or str(exc)
         raise DouyinFetchError(f"yt-dlp fallback failed for {url}: {stderr.strip()}") from exc
 

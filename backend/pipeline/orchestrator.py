@@ -172,6 +172,10 @@ class PipelineOrchestrator:
                     for seg in annotated
                 ], duration_sec)
             self.db.replace_segments(video_id, annotated)
+            # Intermediate source/vocal WAVs are no longer needed once ASR finishes; keep no_vocals.wav.
+            (work_dir / "source_audio.wav").unlink(missing_ok=True)
+            if vocals_path != no_vocals_path:
+                vocals_path.unlink(missing_ok=True)
             self._ensure_thai_title(video, settings)
             self.db.update_video_status(
                 video_id,
@@ -249,7 +253,8 @@ class PipelineOrchestrator:
             if len(segments) <= 1:
                 synth_results = [_synth_one(seg) for seg in segments]
             else:
-                with ThreadPoolExecutor(max_workers=2) as pool:
+                workers = 6 if settings.tts_provider != "local" else 2
+                with ThreadPoolExecutor(max_workers=workers) as pool:
                     synth_results = list(pool.map(_synth_one, segments))
 
             clip_paths: list[Path | None] = [c for c, _ in synth_results]

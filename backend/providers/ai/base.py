@@ -19,6 +19,10 @@ class TranslationProvider(ABC):
     def translate_segments(self, segments: list[Segment]) -> list[Segment]:
         """Translate Chinese segment text into Thai while preserving timing and count."""
 
+    def shorten(self, segment: Segment, attempt: int, limit: float) -> str:
+        """Return a shorter Thai line fitting within `limit` base chars (default: unchanged)."""
+        return segment.th_text
+
 
 class TTSProvider(ABC):
     @abstractmethod

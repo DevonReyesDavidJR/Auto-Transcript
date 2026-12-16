@@ -390,8 +390,13 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
 
     @app.post("/api/videos/{video_id}/prepare")
     def prepare_video(video_id: int, background_tasks: BackgroundTasks) -> dict[str, str]:
-        if db.get_video(video_id) is None:
+        video = db.get_video(video_id)
+        if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
+        if video.status in ("preparing", "rendering"):
+            raise HTTPException(
+                status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
+            )
         validate_provider_settings(db.get_settings())
         job_id = db.create_job(video_id, "prepare")
         background_tasks.add_task(orchestrator.prepare_video, video_id, job_id)
@@ -403,8 +408,13 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         background_tasks: BackgroundTasks,
         payload: RenderRequest | None = Body(default=None),
     ) -> dict[str, str]:
-        if db.get_video(video_id) is None:
+        video = db.get_video(video_id)
+        if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
+        if video.status in ("preparing", "rendering"):
+            raise HTTPException(
+                status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
+            )
         req = payload or RenderRequest()
         settings = db.get_settings()
         updates: dict[str, Any] = {}
