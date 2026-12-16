@@ -87,6 +87,49 @@ def extract_preview_frame(
         return img.size
 
 
+def extract_remote_preview_frame(
+    video_url: str,
+    output_jpg: Path,
+    at_sec: float = 5.0,
+    user_agent: str | None = None,
+) -> tuple[int, int]:
+    """Grab a single frame from a remote video URL via HTTP range requests (~1s)."""
+    if not video_url:
+        raise ValueError("Remote video URL is empty")
+    output_jpg.parent.mkdir(parents=True, exist_ok=True)
+    timestamps = [max(0.0, at_sec)]
+    if timestamps[0] != 1.0:
+        timestamps.append(1.0)
+
+    for ts in timestamps:
+        output_jpg.unlink(missing_ok=True)
+        cmd: list[str] = ["ffmpeg", "-y"]
+        if user_agent:
+            cmd.extend(["-headers", f"User-Agent: {user_agent}\r\n"])
+        cmd.extend(
+            [
+                "-ss",
+                f"{ts:.3f}",
+                "-i",
+                video_url,
+                "-frames:v",
+                "1",
+                "-q:v",
+                "3",
+                str(output_jpg),
+            ]
+        )
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=15)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            continue
+        if output_jpg.is_file() and output_jpg.stat().st_size > 0:
+            with Image.open(output_jpg) as img:
+                return img.size
+
+    raise RuntimeError(f"Failed to extract remote preview frame from {video_url}")
+
+
 def _build_subtitle_concat_file(
     subtitle_pngs: list[tuple[Path, float, float]],
     target_w: int,

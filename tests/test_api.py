@@ -427,7 +427,25 @@ def test_download_preview_populates_media_urls_without_changing_status(tmp_path:
 
     monkeypatch.setattr("backend.api.app.get_douyin_provider", lambda _s: FakeProvider())
     monkeypatch.setattr("backend.api.app.extract_preview_frame", fake_extract)
+    # 1. Fast remote-frame path skips full MP4 download and returns preview_frame_url immediately
+    def fake_remote(video_url, output_jpg, at_sec=5.0, user_agent=None):
+        output_jpg.parent.mkdir(parents=True, exist_ok=True)
+        output_jpg.write_bytes(b"remote-jpg")
+        return 1920, 1080
 
+    monkeypatch.setattr("backend.api.app.extract_remote_preview_frame", fake_remote)
+    fast = client.post(f"/api/videos/{video_id}/download-preview")
+    assert fast.status_code == 200
+    fast_body = fast.json()
+    assert fast_body["status"] == "new"
+    assert fast_body["preview_frame_url"].startswith("/media/work/")
+    assert fast_body["raw_media_url"] is None
+
+    # 2. Fallback to full download when remote frame extraction fails
+    def fail_remote(*_a, **_kw):
+        raise RuntimeError("range blocked")
+
+    monkeypatch.setattr("backend.api.app.extract_remote_preview_frame", fail_remote)
     resp = client.post(f"/api/videos/{video_id}/download-preview")
     assert resp.status_code == 200
     body = resp.json()

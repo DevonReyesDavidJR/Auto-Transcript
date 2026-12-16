@@ -84,7 +84,7 @@ export function EditorPage({
     try {
       const detail = await api.downloadPreview(id)
       setVideo(detail)
-      setNotice('Đã tải video gốc để xem trước. Bạn có thể tua và căn vùng làm mờ ngay.')
+      setNotice('Đã tải khung hình thật từ video (đúng tỉ lệ). Bạn có thể căn vùng làm mờ ngay.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể tải video xem trước.')
     } finally {
@@ -117,6 +117,7 @@ export function EditorPage({
           // Cover thumbnails can have a different aspect ratio than the real video, so fetch the real one.
           if (
             !detail.raw_media_url &&
+            !detail.preview_frame_url &&
             detail.status !== 'preparing' &&
             detail.status !== 'rendering' &&
             autoPreviewedIdRef.current !== detail.id

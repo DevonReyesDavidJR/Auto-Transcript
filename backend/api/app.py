@@ -26,7 +26,7 @@ from backend.db import Database
 from backend.models import AppSettings, BlurBox, Channel, DouyinVideoMeta, EDGE_VOICES, JobState, Segment, THAI_VOICES, Video
 from backend.pipeline.orchestrator import PipelineOrchestrator
 from backend.pipeline.timing import annotate_estimated_overflow
-from backend.pipeline.video import extract_preview_frame
+from backend.pipeline.video import extract_preview_frame, extract_remote_preview_frame
 from backend.providers.ai import ProviderConfigError, get_tts_provider, validate_provider_settings
 from backend.providers.douyin import (
     CookieDouyinProvider,
@@ -35,6 +35,7 @@ from backend.providers.douyin import (
     get_douyin_provider,
 )
 from backend.providers.douyin.base import DouyinVerificationRequired
+from backend.providers.douyin.cookie_provider import MOBILE_USER_AGENT
 
 
 _CORS_ORIGINS = [
@@ -345,34 +346,71 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]
 
     @app.post("/api/videos/{video_id}/download-preview", response_model=VideoDetailResponse)
-    def download_preview(video_id: int) -> VideoDetailResponse:
+    def download_preview(video_id: int, at_sec: float = 5.0) -> VideoDetailResponse:
         video = db.get_video(video_id)
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
 
+        seek_sec = max(0.0, at_sec)
+        preview_path = paths.work_dir / str(video_id) / "preview.jpg"
+
+        # Fast path 1: raw video already on disk -> local frame grab (~0.1s)
         if video.raw_path and Path(video.raw_path).is_file():
             raw_path = Path(video.raw_path)
-        else:
-            meta = DouyinVideoMeta(
-                douyin_id=video.douyin_id,
-                title=video.title,
-                like_count=video.like_count,
-                duration_sec=video.duration_sec,
-                cover_url=video.cover_url,
-                video_url=video.video_url,
-            )
-            dest = paths.raw_dir / f"{video.douyin_id}.mp4"
-            downloaded = get_douyin_provider(db.get_settings()).download_video(meta, dest)
-            raw_path = downloaded if isinstance(downloaded, Path) else dest
+            if not preview_path.is_file():
+                try:
+                    extract_preview_frame(raw_path, preview_path, at_sec=seek_sec)
+                except Exception:
+                    pass
+            fields: dict[str, Any] = {"raw_path": str(raw_path)}
+            if preview_path.is_file():
+                fields["preview_frame_path"] = str(preview_path)
+            db.update_video_status(video_id, video.status, **fields)
+            updated = db.get_video(video_id)
+            assert updated is not None
+            return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]
 
-        preview_path = paths.work_dir / str(video_id) / "preview.jpg"
+        # Fast path 2: grab 1 real frame over HTTP Range (~1s) without downloading the full 100MB MP4
+        if video.video_url:
+            try:
+                extract_remote_preview_frame(
+                    video.video_url,
+                    preview_path,
+                    at_sec=seek_sec,
+                    user_agent=MOBILE_USER_AGENT,
+                )
+                if preview_path.is_file() and preview_path.stat().st_size > 0:
+                    db.update_video_status(
+                        video_id,
+                        video.status,
+                        preview_frame_path=str(preview_path),
+                    )
+                    updated = db.get_video(video_id)
+                    assert updated is not None
+                    return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]
+            except Exception:
+                pass
+
+        # Fallback: download full MP4 if remote frame grab failed or URL is missing
+        meta = DouyinVideoMeta(
+            douyin_id=video.douyin_id,
+            title=video.title,
+            like_count=video.like_count,
+            duration_sec=video.duration_sec,
+            cover_url=video.cover_url,
+            video_url=video.video_url,
+        )
+        dest = paths.raw_dir / f"{video.douyin_id}.mp4"
+        downloaded = get_douyin_provider(db.get_settings()).download_video(meta, dest)
+        raw_path = downloaded if isinstance(downloaded, Path) else dest
+
         if not preview_path.is_file():
             try:
-                extract_preview_frame(raw_path, preview_path)
+                extract_preview_frame(raw_path, preview_path, at_sec=seek_sec)
             except Exception:
                 pass  # The video itself still loads without a poster frame.
 
-        fields: dict[str, Any] = {"raw_path": str(raw_path)}
+        fields = {"raw_path": str(raw_path)}
         if preview_path.is_file():
             fields["preview_frame_path"] = str(preview_path)
         db.update_video_status(video_id, video.status, **fields)
