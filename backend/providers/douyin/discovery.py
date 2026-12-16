@@ -4,14 +4,17 @@ import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
+from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout
 
 from backend.models import AppSettings, DouyinVideoMeta
 from ._dtk5 import parser
+from ._dtk5.errors import UpstreamChanged, UpstreamRiskControl
 from .base import DouyinFetchError, DouyinVerificationRequired
 from .cookie_provider import (
+    MOBILE_USER_AGENT, _IESDOUYIN_SHARE_VIDEO_URL, parse_iesdouyin_router_data,
     DOUYIN_USER_AGENT, _find_playwright_chromium, _parse_cookie_header,
     download_direct_stream, normalize_cookie_input,
 )
@@ -66,6 +69,63 @@ def cards_to_posts(mix_id, cards):
                        raw=dict(mix_info=mix))
 
 
+def verified_cards(mix_id, posts, batches):
+    """The page path establishes ownership. Cross-check feed metadata when present."""
+    rows = numbered(mix_id, posts)
+    labels = {r["douyin_id"]: r["number"] for r in rows}
+    for batch in batches:
+        if parser.detect_risk_control(batch):
+            raise DouyinVerificationRequired("Mở quét thủ công để xác minh Douyin")
+        for item in batch.get("aweme_list") or []:
+            video = str(item.get("aweme_id") or "")
+            info = item.get("mix_info") or {}
+            label = (info.get("statis") or {}).get("current_episode")
+            if info.get("mix_id") and str(info["mix_id"]) != mix_id:
+                raise DouyinFetchError("Danh sách tập không khớp bộ đã chọn")
+            if video in labels and label and str(label) != str(labels[video]):
+                raise DouyinFetchError(f"Số tập không khớp video {video}")
+    return rows
+
+
+def clean_url(url):
+    parsed = urlsplit(url)
+    return (parsed.scheme == "https" and bool(parsed.hostname)
+            and not re.search(r"playwm|watermark=(?:1|true)|(?:^|[?&])wm=1", unquote(url), re.I))
+
+
+def share_post(video_id, detail):
+    """Mobile shares can offer playwm only. Never guess a clean variant."""
+    if (not detail or str(detail.get("aweme_id")) != video_id or detail.get("images")
+            or detail.get("aweme_type") == 68):
+        raise DouyinFetchError("Trang chia sẻ không khớp video Douyin")
+    video = detail.get("video") or {}
+    streams = []
+    for gear in [video, *(video.get("bit_rate") or [])]:
+        addr = gear.get("play_addr") or {}
+        if addr.get("watermark") or gear.get("watermark"):
+            continue
+        urls = [url for url in addr.get("url_list") or [] if url and clean_url(url)]
+        if urls:
+            streams.append(dict(url=urls[0], urls=urls, width=addr.get("width") or video.get("width"),
+                                height=addr.get("height") or video.get("height"),
+                                bitrate=gear.get("bit_rate") if gear is not video else 0))
+    if not streams:
+        raise DouyinFetchError("Trang chia sẻ không có luồng video sạch")
+    status = detail.get("status") or {}
+    return dict(content_id=video_id, title=detail.get("desc") or "", stats=detail.get("statistics") or {},
+                duration_ms=video.get("duration") or detail.get("duration"), media=dict(streams=streams),
+                is_deleted=status.get("is_delete"), is_private=status.get("private_status"))
+
+
+def public_video(video_id):
+    response = httpx.get(_IESDOUYIN_SHARE_VIDEO_URL.format(aweme_id=video_id),
+                         headers={"User-Agent": MOBILE_USER_AGENT}, follow_redirects=True, timeout=15)
+    response.raise_for_status()
+    if "验证码" in response.text[:1500] or "captcha" in response.url.path:
+        raise DouyinVerificationRequired("Douyin yêu cầu xác minh")
+    return share_post(video_id, parse_iesdouyin_router_data(response.text))
+
+
 class Browser:
     def __init__(self, page, interactive):
         self.page = page
@@ -74,8 +134,12 @@ class Browser:
         page.on("response", self._observe)
 
     def _observe(self, response):
-        path = urlsplit(response.url).path
+        url = urlsplit(response.url)
+        path = url.path
         if path not in self.batches or response.status != 200:
+            return
+        key, value = self.expected
+        if url.hostname != "www.douyin.com" or parse_qs(url.query).get(key) != [value]:
             return
         batch = self.batches[path]
         try:
@@ -85,26 +149,42 @@ class Browser:
         if isinstance(payload, dict):
             batch.append(payload)
 
+    def _check_page(self, kind, identifier):
+        url = urlsplit(self.page.url)
+        path = unquote(url.path).strip("/").split("/")
+        if (url.hostname != "www.douyin.com" or path[:2] != [kind, identifier]
+                or (len(path) > 2 and kind != "collection")):
+            raise DouyinFetchError("Douyin đã chuyển hướng sang nguồn khác. Hãy quét lại.")
+
     def _open(self, path, feed):
+        kind, identifier, *_ = path.split("/")
+        self.expected = ({"user": "sec_user_id", "video": "aweme_id", "collection": "mix_id"}[kind],
+                         unquote(identifier))
         self.batches = {f"/aweme/v1/web/{feed}/": []}
         if feed == "mix/list":
             self.batches["/aweme/v1/web/aweme/post/"] = []
         self.page.goto("https://www.douyin.com/" + path, wait_until="domcontentloaded", timeout=35000)
         self.page.wait_for_timeout(1800)
         self._verify()
+        self._check_page(kind, unquote(identifier))
         return next(iter(self.batches.values()))
 
     def _verify(self):
         deadline = time.monotonic() + 180
-        while "验证码" in self.page.title() or self.page.locator("#captcha_container").is_visible():
+        while (any(word in self.page.title() for word in ("验证码", "安全验证"))
+               or self.page.locator('#captcha_container, iframe[src*="captcha"]').first.is_visible()):
             if not self.interactive or time.monotonic() > deadline:
                 raise DouyinVerificationRequired("Mở quét thủ công để xác minh Douyin")
             self.page.wait_for_timeout(800)
         self.page.wait_for_timeout(400)
 
     def _wait(self, batches, index):
-        for _ in range(20):
+        for _ in range(35):
+            kind = {"aweme_id": "video", "sec_user_id": "user", "mix_id": "collection"}[self.expected[0]]
+            self._check_page(kind, self.expected[1])
             if len(batches) > index:
+                if parser.detect_risk_control(batches[index]):
+                    raise DouyinVerificationRequired("Mở quét thủ công để xác minh Douyin")
                 return batches[index]
             self._verify()
         raise DouyinFetchError("Douyin chưa trả dữ liệu. Hãy kiểm tra cookie hoặc xác minh.")
@@ -112,27 +192,41 @@ class Browser:
     def get(self, endpoint, **params):
         if endpoint in ("video", "video/related"):
             related = endpoint.endswith("/related")
-            batches = self._open("video/" + params["aweme_id"], "aweme/related" if related else "aweme/detail")
+            video = params["aweme_id"]
+            try:
+                batches = self._open("video/" + video, "aweme/related" if related else "aweme/detail")
+                batch = self._wait(batches, 0)
+            except (DouyinFetchError, BrowserTimeout):
+                if related:
+                    raise
+                self._verify()
+                return public_video(video)
+            self._check_page("video", video)
             parse = parser.parse_related_posts if related else parser.parse_content
-            return parse(self._wait(batches, 0), fetched_at=datetime.now(UTC)).model_dump()
+            return parse(batch, fetched_at=datetime.now(UTC)).model_dump()
         raise ValueError(endpoint)
 
     def mixes(self, user):
         batches = self._open("user/" + quote(user, safe=""), "mix/list")
         tab = self.page.get_by_text("合集", exact=True).first
-        if not batches and tab.is_visible():
-            tab.click(timeout=3000)
-        if not batches:
+        for _ in range(25):
             self._verify()
-            if not batches and not tab.is_visible():
-                return []
-        seen, items = set(), []
+            self._check_page("user", user)
+            if batches:
+                break
+            if tab.is_visible():
+                tab.click(timeout=4000)
+                break
+        else:
+            return []
+        seen = set()
         while True:
             batch = self._wait(batches, len(seen))
+            self._check_page("user", user)
             page = parser.parse_author_mixes(batch)
-            items.extend(m.model_dump() for m in page.items)
+            yield from (m.model_dump() for m in page.items)
             if not page.has_more:
-                return items
+                return
             if not page.cursor or page.cursor in seen:
                 raise DouyinFetchError("Danh sách bộ chưa đủ, cursor bị thiếu hoặc lặp")
             seen.add(page.cursor)
@@ -149,26 +243,28 @@ class Browser:
                 yield dict(raw=item, title=item.get("desc") or "")
 
     def episodes(self, mix_id):
-        self._open(f"collection/{mix_id}/1", "mix/aweme")
+        batches = self._open(f"collection/{mix_id}/1", "mix/aweme")
         links = self.page.locator('a[href*="/video/"]')
         more = self.page.get_by_text("点击加载更多", exact=True).last
         links.first.wait_for(state="attached", timeout=12000)
         posts = []
         while True:
             self._verify()
+            self._check_page("collection", mix_id)
             cards = links.evaluate_all("els => els.map(e => [e.pathname, e.innerText])")
             current = list(cards_to_posts(mix_id, cards))
             if posts and not {p["content_id"] for p in current}.difference(p["content_id"] for p in posts):
                 raise DouyinFetchError("Danh sách tập chưa đủ, trang bị lặp")
             posts.extend(current)
             if not more.is_visible():
-                return numbered(mix_id, posts)
+                return verified_cards(mix_id, posts, batches)
             more.click(timeout=5000)
             self.page.wait_for_timeout(1300)
 
 
 class Discovery:
     def __init__(self, settings: AppSettings, work_dir: Path, interactive: bool = False):
+        self.warning = ""
         self.settings = settings
         self.work_dir = work_dir
         self.interactive = interactive
@@ -196,6 +292,7 @@ class Discovery:
     def discover(self, seed_id: str) -> list[dict]:
         if not seed_id.isdecimal():
             raise ValueError("Mã video Douyin không hợp lệ")
+        self.warning = ""
         found = {}
         with self._source() as source:
             related = source.get("video/related", aweme_id=seed_id, include_raw=True)["items"]
@@ -211,31 +308,52 @@ class Discovery:
                         mid = str(mix["mix_id"])
                         found[mid] = dict(mix_id=mid, author_id=user, author=author["nickname"],
                                           title=mix["mix_name"], total=int((mix.get("statis") or {}).get("updated_to_episode") or 0))
+            failures = []
             for user, name in authors.items():
-                if isinstance(source, Browser):
-                    mixes = source.mixes(user)
-                else:
-                    mixes = paginate(lambda cursor: source.get("user/mixes", sec_user_id=user,
-                                                               **({"cursor": cursor} if cursor else {})))
-                mixes = list(mixes)
-                matches = set(found)
-                for mix in mixes:
-                    if FOOD.search(" ".join([mix.get("name") or "", mix.get("description") or ""])):
-                        matches.add(str(mix["mix_id"]))
-                if any(str(m["mix_id"]) not in matches for m in mixes):
-                    samples = (source.author_samples() if isinstance(source, Browser)
-                               else source.get("user/posts", sec_user_id=user, include_raw=True)["items"])
-                    for sample in samples:
-                        if FOOD.search(sample["title"] + (sample.get("description") or "")):
-                            info = (sample.get("raw") or {}).get("mix_info") or {}
-                            matches.add(str(info.get("mix_id")))
-                for mix in mixes:
-                    mid = str(mix.get("mix_id") or "")
-                    title = mix.get("name") or ""
-                    if mid.isdecimal() and title and mid in matches:
-                        found[mid] = dict(mix_id=mid, author_id=user, author=name, title=title,
-                                          total=int(mix.get("item_count") or 0))
+                try:
+                    self._add_mixes(source, user, name, found)
+                except (DouyinFetchError, BrowserError, UpstreamChanged, httpx.HTTPError) as exc:
+                    failures.append(exc)
+                    if any(code in str(exc) for code in ("RATE_LIMITED", "UPSTREAM_RISK_CONTROL")):
+                        break
+                except (DouyinVerificationRequired, UpstreamRiskControl) as exc:
+                    failures.append(exc)
+                    break
+            if failures:
+                self.warning = str(failures[-1])
+                if not found:
+                    raise failures[-1]
         return sorted(found.values(), key=lambda row: (-row["total"], row["mix_id"]))
+
+    @staticmethod
+    def _add_mixes(source, user, name, found):
+        if isinstance(source, Browser):
+            mixes = source.mixes(user)
+        else:
+            mixes = paginate(lambda cursor: source.get("user/mixes", sec_user_id=user,
+                                                       **({"cursor": cursor} if cursor else {})))
+        def register(mix):
+            mid = str(mix["mix_id"])
+            found[mid] = dict(mix_id=mid, author_id=user, author=name, title=mix["name"],
+                              total=int(mix.get("item_count") or found.get(mid, {}).get("total") or 0))
+
+        pending = {}
+        for mix in mixes:
+            mid = str(mix.get("mix_id") or "")
+            if not mid.isdecimal() or not mix.get("name") or mix.get("owner_id") not in (None, user):
+                continue
+            if mid in found or FOOD.search(mix["name"] + (mix.get("description") or "")):
+                register(mix)
+            else:
+                pending[mid] = mix
+        if pending:
+            samples = (source.author_samples() if isinstance(source, Browser)
+                       else source.get("user/posts", sec_user_id=user, include_raw=True)["items"])
+            for sample in samples:
+                info = (sample.get("raw") or {}).get("mix_info") or {}
+                mid = str(info.get("mix_id"))
+                if mid in pending and FOOD.search(sample["title"] + (sample.get("description") or "")):
+                    register(pending[mid])
 
     def episodes(self, mix_id: str) -> list[dict]:
         if not mix_id.isdecimal():
@@ -258,7 +376,8 @@ class Discovery:
                     raise DouyinFetchError("Video không còn khả dụng")
                 media = post["media"]
                 streams = [s for s in [media.get("video"), *media.get("streams", [])] if s]
-                clean = [s for s in streams if not s.get("watermark") and s.get("url")]
+                clean = [s for s in streams if not s.get("watermark") and s.get("url")
+                         and clean_url(s["url"])]
                 if not clean:
                     raise DouyinFetchError("Không có luồng video sạch")
                 clean.sort(key=lambda s: ((s.get("width") or 0) * (s.get("height") or 0),
@@ -275,7 +394,7 @@ class Discovery:
                 with httpx.Client(timeout=90) as client:
                     for stream in clean:
                         for url in dict.fromkeys([stream["url"], *stream.get("urls", [])]):
-                            if download_direct_stream(client, url, headers, temp):
+                            if clean_url(url) and download_direct_stream(client, url, headers, temp):
                                 temp.replace(dest)
                                 return meta.model_copy(update={"video_url": url})
                 raise DouyinFetchError("Không tải được luồng video sạch")

@@ -68,12 +68,12 @@ def test_clean_download(tmp_path, monkeypatch):
     class Source:
         def get(self, endpoint, **params):
             return dict(content_id="71", title="汤", duration_ms=5000, stats={}, media=dict(
-                video=dict(url="original", width=240, height=360),
-                streams=[dict(url="dirty", width=4000, height=3000, watermark=True),
-                         dict(url="clean", width=1080, height=1920)]))
+                video=dict(url="https://example.org/original", width=240, height=360),
+                streams=[dict(url="https://example.org/dirty", width=4000, height=3000, watermark=True),
+                         dict(url="https://example.org/clean", width=1080, height=1920)]))
 
     def save(client, url, headers, dest):
-        assert url == "clean"
+        assert url == "https://example.org/clean"
         dest.write_bytes(b"saved")
         return True
 
@@ -122,3 +122,109 @@ def test_ambiguous_mix_uses_author_samples(tmp_path, monkeypatch):
     monkeypatch.setattr(source, "_source", lambda: nullcontext(Source()))
     assert source.discover("100") == [
         dict(mix_id="123", title="精选", author="刘", author_id="chef", total=20)]
+
+
+def test_response_must_match_request():
+    from types import SimpleNamespace
+    from backend.providers.douyin.discovery import Browser
+
+    page = SimpleNamespace(on=lambda *_: None, url="https://www.douyin.com/video/99")
+    browser = Browser(page, False)
+    path = "/aweme/v1/web/aweme/related/"
+    browser.batches = {path: []}
+    browser.expected = ("aweme_id", "71")
+    for video in ("99", "71"):
+        browser._observe(SimpleNamespace(url=f"https://www.douyin.com{path}?aweme_id={video}",
+                                         status=200, json=lambda: {"video": video}))
+    assert browser.batches[path] == [{"video": "71"}]
+    with pytest.raises(DouyinFetchError):
+        browser._check_page("video", "71")
+    with pytest.raises(DouyinFetchError):
+        browser._check_page("collection", "123")
+    page.url = "https://www.douyin.com/collection/123/1"
+    browser._check_page("collection", "123")
+
+
+def test_one_failed_author_does_not_erase_results(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from backend.models import AppSettings
+    from backend.providers.douyin.discovery import Discovery
+
+    class Source:
+        def get(self, endpoint, **params):
+            if endpoint == "video/related":
+                return dict(items=[dict(title="炒饭", author=dict(uid=user, nickname=user))
+                                   for user in ["chef", "unavailable"]])
+            if params["sec_user_id"] == "chef":
+                return dict(items=[dict(mix_id="123", name="家常菜", item_count=64)], has_more=False)
+            raise DouyinFetchError("missing author")
+
+    source = Discovery(AppSettings(), tmp_path)
+    monkeypatch.setattr(source, "_source", lambda: nullcontext(Source()))
+    assert source.discover("100")[0]["mix_id"] == "123"
+
+
+def test_share_does_not_rewrite_watermark_or_accept_redirect():
+    from backend.providers.douyin.discovery import share_post
+
+    detail = {"aweme_id": "71", "video": {"duration": 1234, "play_addr": {
+        "url_list": ["https://www.iesdouyin.com/aweme/v1/playwm/?video_id=x"]}}}
+    with pytest.raises(DouyinFetchError):
+        share_post("71", detail)
+    detail["video"]["play_addr"]["url_list"] = ["https://www.iesdouyin.com/aweme/v1/play/?video_id=x"]
+    with pytest.raises(DouyinFetchError):
+        share_post("72", detail)
+    assert share_post("71", detail)["content_id"] == "71"
+
+
+def test_partial_author_page_and_verification(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from backend.models import AppSettings
+    from backend.providers.douyin.discovery import Browser, Discovery, DouyinVerificationRequired
+
+    class Source:
+        def get(self, endpoint, **params):
+            if endpoint == "video/related":
+                return dict(items=[dict(title="炒饭", author=dict(uid="chef", nickname="刘"))])
+            if params.get("cursor"):
+                raise DouyinVerificationRequired("verify")
+            return dict(items=[dict(mix_id="123", name="家常菜", item_count=64)], has_more=True, cursor="x")
+
+    source = Discovery(AppSettings(), tmp_path)
+    monkeypatch.setattr(source, "_source", lambda: nullcontext(Source()))
+    assert source.discover("100")[0]["mix_id"] == "123"
+    assert source.warning == "verify"
+    browser = Browser.__new__(Browser)
+    def refused(*args):
+        raise DouyinVerificationRequired("captcha")
+    monkeypatch.setattr(browser, "_open", refused)
+    with pytest.raises(DouyinVerificationRequired):
+        browser.get("video", aweme_id="71")
+
+
+def test_mix_cards_agree_with_feed():
+    from backend.providers.douyin.discovery import cards_to_posts, verified_cards
+
+    items = list(cards_to_posts("123", [("/video/71", "第1集 汤")]))
+    for mix, number in [("123", 5), ("124", 1)]:
+        batch = {"aweme_list": [{"aweme_id": "71", "mix_info": {
+            "mix_id": mix, "statis": {"current_episode": number}}}]}
+        with pytest.raises(DouyinFetchError):
+            verified_cards("123", items, [batch])
+
+
+def test_slow_mix_tab(monkeypatch):
+    from types import SimpleNamespace
+    from backend.providers.douyin.discovery import Browser
+
+    batches, ticks = [], []
+    def click(**kwargs):
+        batches.append(dict(has_more=0, mix_infos=[dict(mix_id="123", mix_name="家常菜")]))
+    tab = SimpleNamespace(is_visible=lambda: len(ticks) > 8, click=click)
+    page = SimpleNamespace(on=lambda *_: None, url="https://www.douyin.com/user/chef",
+                           get_by_text=lambda *args, **kwargs: SimpleNamespace(first=tab))
+    browser = Browser(page, False)
+    browser.expected = ("sec_user_id", "chef")
+    monkeypatch.setattr(browser, "_open", lambda *args: batches)
+    monkeypatch.setattr(browser, "_verify", lambda: ticks.append(1))
+    assert list(browser.mixes("chef"))[0]["mix_id"] == "123"
