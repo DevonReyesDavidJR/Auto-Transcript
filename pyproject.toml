@@ -12,6 +12,7 @@ dependencies = [
     "deep-translator",
     "Pillow",
     "faster-whisper",
+    "av>=11,<17",
     "demucs",
     "torch",
     "torchaudio",
