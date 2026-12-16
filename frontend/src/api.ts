@@ -287,26 +287,26 @@ export const STATUS_META: Record<
 > = {
   new: {
     label: 'Mới',
-    badgeClass: 'bg-slate-800 text-slate-200 border-slate-700',
+    badgeClass: 'bg-white/[0.06] text-zinc-300 border-white/[0.12]',
   },
   preparing: {
-    label: 'Đang chuẩn bị',
-    badgeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
+    label: 'Đang nhận dạng & dịch',
+    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
   },
   review_ready: {
     label: 'Sẵn sàng duyệt',
-    badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
   },
   rendering: {
-    label: 'Đang xuất',
-    badgeClass: 'bg-violet-500/20 text-violet-300 border-violet-500/40',
+    label: 'Đang xuất video',
+    badgeClass: 'bg-amber-500/20 text-amber-200 border-amber-400/40',
   },
   exported: {
     label: 'Đã xuất',
-    badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
   },
   error: {
     label: 'Lỗi',
-    badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+    badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
   },
 }

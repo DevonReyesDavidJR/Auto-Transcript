@@ -88,7 +88,7 @@ function Controls({ playing, time, duration, muted, onToggle, onSeek, onMute, cl
         type="button"
         onClick={onToggle}
         aria-label={playing ? 'Tạm dừng video' : 'Phát video'}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white transition hover:bg-indigo-500"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-zinc-950 transition-colors hover:bg-amber-400"
       >
         {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
       </button>
@@ -395,7 +395,7 @@ export function BlurBoxPreview({
       >
         {!seeThrough && (
           <div className="pointer-events-none flex h-full w-full items-center justify-center px-2">
-            <span className="rounded bg-indigo-600/90 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white shadow">
+            <span className="rounded bg-amber-500/95 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-zinc-950">
               VÙNG LÀM MỜ
             </span>
           </div>
@@ -433,7 +433,7 @@ export function BlurBoxPreview({
 
   function renderPlaceholder() {
     return (
-      <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-slate-900 p-6 text-center text-sm text-slate-300">
+      <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-[#121216] p-6 text-center text-sm text-zinc-300">
         {coverUrl && (
           <img
             src={coverUrl}
@@ -457,7 +457,7 @@ export function BlurBoxPreview({
                 <button
                   type="button"
                   onClick={onDownloadPreview}
-                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500"
+                  className="inline-flex items-center gap-2 rounded-lg bg-zinc-50 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>Tải video xem trước</span>
@@ -520,7 +520,7 @@ export function BlurBoxPreview({
   return (
     <div className="flex flex-col gap-3">
       {/* Top toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#121216] px-3 py-2.5">
         <label className="flex items-center gap-2.5 text-sm font-medium text-slate-200">
           <input
             type="checkbox"
@@ -584,7 +584,7 @@ export function BlurBoxPreview({
       <div
         ref={stageRef}
         style={{ aspectRatio: dims ? `${dims.w} / ${dims.h}` : '16 / 9' }}
-        className={`relative mx-auto w-full ${hasRealMedia ? stageMaxW : 'max-w-full'} overflow-hidden rounded-2xl border border-slate-800 bg-black shadow-2xl select-none touch-none`}
+        className={`relative mx-auto w-full ${hasRealMedia ? stageMaxW : 'max-w-full'} overflow-hidden rounded-xl border border-white/[0.1] bg-black select-none touch-none`}
       >
         {renderMedia(false)}
 
@@ -605,7 +605,7 @@ export function BlurBoxPreview({
       {/* External Video Playback Bar (avoids pointer conflict with blur box) */}
       {rawMediaUrl && !modalOpen && (
         <Controls
-          className={`mx-auto flex w-full ${stageMaxW} items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2`}
+          className={`mx-auto flex w-full ${stageMaxW} items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#121216] px-3 py-2`}
           playing={isPlaying}
           time={currentTime}
           duration={duration}
@@ -691,7 +691,7 @@ export function BlurBoxPreview({
 
             {rawMediaUrl && (
               <Controls
-                className="mx-auto flex w-full max-w-2xl items-center gap-2.5 rounded-xl border border-slate-700 bg-slate-900/90 px-3 py-2"
+                className="mx-auto flex w-full max-w-2xl items-center gap-2.5 rounded-xl border border-white/[0.12] bg-[#121216] px-3 py-2"
                 playing={modalPlaying}
                 time={modalTime}
                 duration={modalDuration}

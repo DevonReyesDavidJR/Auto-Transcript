@@ -12,12 +12,12 @@ const NAV_ITEMS: { key: TabKey; label: string; icon: typeof Tv }[] = [
   { key: 'series', label: 'Series', icon: ListVideo },
   { key: 'channels', label: 'Kênh Douyin', icon: Tv },
   { key: 'feed', label: 'Kho Video', icon: Film },
-  { key: 'editor', label: 'Biên tập Shorts', icon: SlidersHorizontal },
+  { key: 'editor', label: 'Biên tập Sub', icon: SlidersHorizontal },
   { key: 'settings', label: 'Cài đặt', icon: Settings },
 ]
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<TabKey>('series')
+  const [activeTab, setActiveTab] = useState<TabKey>('channels')
   const [feedChannelId, setFeedChannelId] = useState<number | null>(null)
   const [selectedVideoId, setSelectedVideoId] = useState<number | null>(null)
 
@@ -32,27 +32,29 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen w-full overflow-x-hidden bg-slate-950 text-slate-100">
-      {/* Top Studio Header */}
-      <header className="sticky top-0 z-40 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-3 sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8">
+    <div className="min-h-screen w-full overflow-x-hidden bg-[#0A0A0C] text-zinc-100">
+      {/* Studio Workstation Top Bar */}
+      <header className="sticky top-0 z-40 border-b border-white/[0.08] bg-[#0A0A0C]/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-[1440px] flex-col gap-2.5 px-4 py-2.5 sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8">
           <button
             type="button"
             onClick={() => setActiveTab('channels')}
-            className="flex items-center gap-2.5 text-left"
+            className="flex items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded-lg"
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
-              <Clapperboard className="h-5 w-5" aria-hidden="true" />
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-zinc-950">
+              <Clapperboard className="h-4 w-4" aria-hidden="true" />
             </div>
-            <div>
-              <div className="text-sm font-bold tracking-tight text-white">
-                Douyin → Thai Subtitles
-              </div>
-              <div className="text-[11px] text-slate-400">Local Subtitle Studio</div>
+            <div className="flex items-baseline gap-2.5">
+              <span className="text-sm font-semibold tracking-tight text-zinc-50">
+                Douyin → Thai Sub
+              </span>
+              <span className="studio-mono hidden text-[11px] text-zinc-500 sm:inline">
+                STUDIO
+              </span>
             </div>
           </button>
 
-          <nav aria-label="Điều hướng chính" className="flex flex-wrap items-center gap-1.5">
+          <nav aria-label="Điều hướng chính" className="flex flex-wrap items-center gap-1">
             {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
               const active = activeTab === key
               return (
@@ -64,14 +66,23 @@ export function App() {
                     setActiveTab(key)
                   }}
                   aria-current={active ? 'page' : undefined}
-                  className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition sm:text-sm ${
+                  className={`relative inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 sm:text-[13px] ${
                     active
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                      ? 'bg-white/[0.09] text-zinc-50'
+                      : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <Icon
+                    className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-amber-400' : 'text-zinc-500'}`}
+                    aria-hidden="true"
+                  />
                   <span>{label}</span>
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-3 -bottom-[11px] hidden h-[2px] rounded-full bg-amber-400 md:block"
+                    />
+                  )}
                 </button>
               )
             })}
@@ -80,7 +91,7 @@ export function App() {
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+      <main className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
         {activeTab === 'series' && <SeriesPage />}
         {activeTab === 'channels' && (
           <ChannelsPage

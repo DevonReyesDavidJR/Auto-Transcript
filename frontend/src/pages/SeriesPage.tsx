@@ -31,10 +31,10 @@ interface Studio {
   published: number
   mixes: Mix[]
 }
-const link = 'font-medium text-indigo-300 underline hover:text-white'
-const panel = 'rounded-2xl border border-slate-800 bg-slate-900/80 p-5'
-const button = 'inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 px-3 py-2 text-sm font-medium hover:bg-slate-800 disabled:opacity-50'
-const primary = 'inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50'
+const link = 'font-medium text-amber-300 underline hover:text-amber-200'
+const panel = 'rounded-xl border border-white/[0.08] bg-[#121216] p-5'
+const button = 'inline-flex items-center justify-center gap-2 rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm font-medium text-zinc-100 transition-colors hover:bg-white/[0.08] disabled:opacity-45'
+const primary = 'inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-50 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white disabled:opacity-45'
 
 export function SeriesPage() {
   const [studio, setStudio] = useState<Studio>()

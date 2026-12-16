@@ -3,6 +3,14 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --bg-canvas: #0a0a0c;
+    --bg-surface: #121216;
+    --bg-elevated: #1a1a20;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --text-primary: #f4f4f5;
+    --text-secondary: #a1a1aa;
+    --accent-studio: #f59e0b;
   }
 
   html,
@@ -10,6 +18,8 @@
     margin: 0;
     padding: 0;
     overflow-x: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     font-family:
       -apple-system,
       BlinkMacSystemFont,
@@ -27,9 +37,30 @@
   input[type='range']:not(:disabled) {
     cursor: pointer;
   }
+
+  /* Subtle dark scrollbars matching studio surfaces */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0a0a0c;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #27272e;
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3a3a45;
+  }
 }
 
 .tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-mono {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 

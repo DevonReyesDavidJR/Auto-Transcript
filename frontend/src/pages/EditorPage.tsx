@@ -400,34 +400,33 @@ export function EditorPage({
 
   return (
     <div className="space-y-5">
-      {/* Top Bar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+      {/* Studio Top Bar */}
+      <div className="flex flex-col gap-3 rounded-xl border border-white/[0.08] bg-[#121216] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={onBackToFeed}
             aria-label="Quay lại Kho Video"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-300 transition hover:border-slate-600 hover:text-white"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04] text-zinc-300 transition-colors hover:border-white/20 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
 
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-base font-bold text-white sm:text-lg">
+              <h1 className="truncate text-[15px] font-semibold tracking-tight text-zinc-50 sm:text-base">
                 {video.title || `Douyin #${video.douyin_id}`}
               </h1>
               {statusMeta && (
                 <span
-                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${statusMeta.badgeClass}`}
+                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${statusMeta.badgeClass}`}
                 >
                   {statusMeta.label}
                 </span>
               )}
             </div>
-            <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
-              ID: {video.douyin_id} · Thời lượng: {formatDuration(video.duration_sec)} ·{' '}
-              {segments.length} câu thoại
+            <p className="studio-mono mt-0.5 text-[11px] text-zinc-500">
+              ID {video.douyin_id} · {formatDuration(video.duration_sec)} · {segments.length} câu thoại
             </p>
           </div>
         </div>
@@ -438,7 +437,7 @@ export function EditorPage({
             aria-label="Chuyển video đang biên tập"
             value={String(video.id)}
             onChange={(e) => onSelectVideo(Number(e.target.value))}
-            className="max-w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none sm:max-w-[240px]"
+            className="max-w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-1.5 text-xs text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none sm:max-w-[240px]"
           >
             {allVideos.map((v) => (
               <option key={v.id} value={String(v.id)}>
@@ -449,7 +448,7 @@ export function EditorPage({
         )}
       </div>
 
-      <label className="block rounded-2xl border border-slate-800 bg-slate-900/80 p-4 text-xs text-slate-400">
+      <label className="block rounded-xl border border-white/[0.08] bg-[#121216] px-4 py-3 text-xs text-zinc-400">
         Tên tiếng Thái (tự đặt khi dịch, dùng làm tên file xuất, tối đa 100 ký tự)
         <input
           key={`${video.id}-${video.th_title}`}
@@ -459,30 +458,28 @@ export function EditorPage({
           defaultValue={video.th_title}
           placeholder="Để trống, app sẽ tự đặt khi dịch hoặc xuất"
           onBlur={(e) => void handleTitleSave(e.target.value)}
-          className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+          className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
         />
       </label>
 
       {/* Banners & Job Progress */}
       {activeJob && (
-        <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/10 p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-indigo-200">
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-4 py-3.5">
+          <div className="flex items-center justify-between text-xs font-medium text-amber-200">
             <span className="inline-flex items-center gap-2">
-              {isJobRunning && <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />}
+              {isJobRunning && <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none text-amber-400" />}
               <span>{activeJob.step || 'Đang xử lý...'}</span>
             </span>
-            <span className="tabular-nums">{activeJob.progress}%</span>
+            <span className="studio-mono text-amber-300">{activeJob.progress}%</span>
           </div>
-          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-900">
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
             <div
               className={`h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none ${
                 activeJob.status === 'failed'
                   ? 'bg-rose-500'
-                  : activeJob.status === 'blocked'
-                    ? 'bg-amber-500'
-                    : activeJob.status === 'completed'
-                      ? 'bg-emerald-500'
-                      : 'bg-indigo-500'
+                  : activeJob.status === 'completed'
+                    ? 'bg-emerald-500'
+                    : 'bg-amber-400'
               }`}
               style={{ width: `${Math.max(5, activeJob.progress)}%` }}
             />
@@ -576,10 +573,10 @@ export function EditorPage({
         {/* Right: Render Controls + Editable Segment Table */}
         <div className="min-w-0 space-y-4">
           {/* Render Controls Card */}
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="rounded-xl border border-white/[0.08] bg-[#121216] p-4">
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
               <div className="md:col-span-2">
-                <label htmlFor="editor-whisper" className="mb-1.5 block text-xs font-medium text-slate-300">
+                <label htmlFor="editor-whisper" className="mb-1.5 block text-xs font-medium text-zinc-300">
                   Model nhận dạng lời thoại tiếng Trung (ASR)
                 </label>
                 <div className="flex gap-2">
@@ -587,7 +584,7 @@ export function EditorPage({
                     id="editor-whisper"
                     value={whisperModel}
                     onChange={(e) => setWhisperModel(e.target.value)}
-                    className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                    className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                   >
                     <option value="paraformer-zh">FunASR Paraformer-zh — Chuẩn tiếng Trung nhất (Alibaba, khuyên dùng)</option>
                     <option value="large-v3">Whisper large-v3 (MLX GPU) — Hợp nhiều phương ngữ / nhạc nền lớn</option>
@@ -601,20 +598,20 @@ export function EditorPage({
                       type="button"
                       onClick={() => void handlePrepare()}
                       disabled={isJobRunning}
-                      className="shrink-0 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700 disabled:opacity-50"
+                      className="shrink-0 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-2 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:opacity-45"
                     >
                       {segments.length > 0 ? 'Nhận dạng & dịch lại' : 'Nhận dạng & dịch'}
                     </button>
                   )}
                 </div>
-                <p className="mt-1 text-[11px] text-slate-500">
+                <p className="mt-1 text-[11px] text-zinc-500">
                   Nhận dạng trực tiếp từ âm thanh gốc (không tách vocal). Lựa chọn này thành mặc định cho video sau.
                 </p>
               </div>
 
               {segments.length > 0 && (
                 <div className="md:col-span-2">
-                  <label htmlFor="editor-translator" className="mb-1.5 block text-xs font-medium text-slate-300">
+                  <label htmlFor="editor-translator" className="mb-1.5 block text-xs font-medium text-zinc-300">
                     Bộ dịch phụ đề Trung – Thái
                   </label>
                   <div className="flex gap-2">
@@ -622,7 +619,7 @@ export function EditorPage({
                       id="editor-translator"
                       value={translator}
                       onChange={(e) => setTranslator(e.target.value)}
-                      className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                      className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                     >
                       <option value="local">Hy-MT3 1.8B · MLX (chạy trên Mac, miễn phí)</option>
                       <option value="gemini">Google Gemini (cần API key)</option>
@@ -633,12 +630,12 @@ export function EditorPage({
                       type="button"
                       onClick={() => void handleRetranslate()}
                       disabled={isJobRunning}
-                      className="shrink-0 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700 disabled:opacity-50"
+                      className="shrink-0 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-2 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:opacity-45"
                     >
                       Dịch lại phụ đề
                     </button>
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-500">
+                  <p className="mt-1 text-[11px] text-zinc-500">
                     Dịch lại trực tiếp từ lời thoại tiếng Trung bên dưới, giữ trọn ý nghĩa (không cắt ngắn).
                   </p>
                 </div>
@@ -647,7 +644,7 @@ export function EditorPage({
               <div className="md:col-span-2">
                 <label
                   htmlFor="editor-resolution"
-                  className="mb-1.5 block text-xs font-medium text-slate-300"
+                  className="mb-1.5 block text-xs font-medium text-zinc-300"
                 >
                   Độ phân giải xuất video (Giữ nguyên âm thanh gốc · Chỉ gắn sub Thái)
                 </label>
@@ -655,7 +652,7 @@ export function EditorPage({
                   id="editor-resolution"
                   value={outputResolution}
                   onChange={(e) => setOutputResolution(e.target.value)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                 >
                   <option value="1080p">FHD 1080p — Nét, nhanh (Khuyên dùng)</option>
                   <option value="2160p">4K 2160p — Siêu nét, ưu tiên codec YouTube</option>
@@ -664,14 +661,14 @@ export function EditorPage({
               </div>
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-800 pt-4">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] pt-4">
               <div className="flex flex-wrap items-center gap-2">
                 {!video.raw_media_url && (
                   <button
                     type="button"
                     onClick={handlePrepare}
                     disabled={isJobRunning}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400 disabled:opacity-45"
                   >
                     <Download className="h-3.5 w-3.5" />
                     <span>Tải &amp; Dịch video này</span>
@@ -683,10 +680,10 @@ export function EditorPage({
                     type="button"
                     onClick={() => void handleDownloadPreview(video.id)}
                     disabled={downloadingPreview || isJobRunning}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 py-2 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:opacity-45"
                   >
                     {downloadingPreview ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
                     ) : (
                       <Film className="h-3.5 w-3.5" />
                     )}
@@ -698,10 +695,10 @@ export function EditorPage({
                   type="button"
                   onClick={() => void handleSaveSegments()}
                   disabled={savingSegments || !segmentsDirty || segments.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 py-2 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {savingSegments ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
                   ) : (
                     <Save className="h-3.5 w-3.5" />
                   )}
@@ -712,7 +709,7 @@ export function EditorPage({
                   <button
                     type="button"
                     onClick={handleOpenOutputFolder}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-3.5 py-2 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/25"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
                     <span>Mở thư mục xuất</span>
@@ -724,7 +721,7 @@ export function EditorPage({
                 type="button"
                 onClick={() => void handleRender()}
                 disabled={isJobRunning || !video.raw_media_url || segments.length === 0}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-lg bg-zinc-50 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
               >
                 {isJobRunning ? (
                   <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
@@ -736,23 +733,23 @@ export function EditorPage({
             </div>
           </div>
 
-          {/* Segment Editor Table */}
-          <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
-              <h2 className="text-sm font-semibold text-white">
+          {/* Subtitle Timecode Cue Sheet */}
+          <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#121216]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
+              <h2 className="text-sm font-semibold text-zinc-100">
                 Bảng thoại &amp; Phụ đề tiếng Thái ({segments.length})
               </h2>
-              <span className="text-xs text-slate-400">
+              <span className="text-xs text-zinc-500">
                 Sửa phụ đề tiếng Thái trực tiếp · Bấm Play để nghe lại đoạn gốc
               </span>
             </div>
 
             {segments.length === 0 ? (
-              <div className="px-5 py-12 text-center text-sm text-slate-400">
+              <div className="px-5 py-12 text-center text-sm text-zinc-500">
                 Chưa có phụ đề. Hãy nhấn &ldquo;Tải &amp; Dịch video này&rdquo; để nhận diện lời thoại tiếng Trung và dịch sang tiếng Thái.
               </div>
             ) : (
-              <div className="max-h-[620px] divide-y divide-slate-800/80 overflow-y-auto">
+              <div className="max-h-[620px] divide-y divide-white/[0.06] overflow-y-auto">
                 {segments.map((seg) => {
                   const isPlayingThis = playingSegmentIdx === seg.index
                   const isSelected = activeSegmentIdx === seg.index
@@ -760,8 +757,10 @@ export function EditorPage({
                   return (
                     <div
                       key={seg.index}
-                      className={`grid grid-cols-1 gap-3 p-4 transition-colors md:grid-cols-[128px_1fr_1.35fr] ${
-                        isSelected ? 'bg-slate-800/40' : 'hover:bg-slate-800/20'
+                      className={`grid grid-cols-1 gap-3 border-l-2 p-3.5 transition-colors md:grid-cols-[124px_1fr_1.35fr] ${
+                        isSelected
+                          ? 'border-l-amber-400 bg-white/[0.04]'
+                          : 'border-l-transparent hover:bg-white/[0.02]'
                       }`}
                     >
                       {/* Time + Play Original Segment */}
@@ -776,42 +775,42 @@ export function EditorPage({
                             disabled={!video.raw_media_url}
                             title="Phát đoạn video gốc"
                             aria-label={`Phát câu ${seg.index + 1}`}
-                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition disabled:opacity-40 ${
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${
                               isPlayingThis
-                                ? 'bg-indigo-500 text-white'
-                                : 'border border-slate-700 bg-slate-800 text-slate-200 hover:border-indigo-500 hover:text-white'
+                                ? 'bg-amber-500 text-zinc-950'
+                                : 'border border-white/[0.12] bg-white/[0.04] text-zinc-200 hover:border-amber-400/60 hover:text-white'
                             }`}
                           >
                             {isPlayingThis ? (
-                              <Pause className="h-3.5 w-3.5" />
+                              <Pause className="h-3 w-3" />
                             ) : (
-                              <Play className="h-3.5 w-3.5" />
+                              <Play className="h-3 w-3" />
                             )}
                           </button>
-                          <span className="text-xs font-semibold text-slate-300 tabular-nums">
-                            #{seg.index + 1}
+                          <span className="studio-mono text-xs font-medium text-zinc-400">
+                            #{String(seg.index + 1).padStart(2, '0')}
                           </span>
                         </div>
 
-                        <div className="text-[11px] text-slate-400 tabular-nums">
+                        <div className={`studio-mono text-[11px] ${isSelected ? 'text-amber-300' : 'text-zinc-500'}`}>
                           {formatTimestamp(seg.start_sec)} – {formatTimestamp(seg.end_sec)}
                         </div>
                       </div>
 
                       {/* Chinese Source */}
                       <div className="min-w-0">
-                        <p className="mb-1 text-xs font-medium text-slate-400 md:hidden">
+                        <p className="mb-1 text-xs font-medium text-zinc-500 md:hidden">
                           Tiếng Trung
                         </p>
-                        <p className="text-sm leading-relaxed text-slate-300 break-words">
-                          {seg.zh_text || <span className="italic text-slate-500">(Trống)</span>}
+                        <p className="text-sm leading-relaxed text-zinc-300 break-words">
+                          {seg.zh_text || <span className="italic text-zinc-600">(Trống)</span>}
                         </p>
                       </div>
 
                       {/* Editable Thai */}
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-1.5 md:hidden">
-                          <span className="text-xs font-medium text-slate-400">
+                          <span className="text-xs font-medium text-zinc-500">
                             Tiếng Thái
                           </span>
                         </div>
@@ -822,7 +821,7 @@ export function EditorPage({
                           onChange={(e) => handleSegmentTextChange(seg.index, e.target.value)}
                           onFocus={() => setActiveSegmentIdx(seg.index)}
                           aria-label={`Phụ đề tiếng Thái câu ${seg.index + 1}`}
-                          className="w-full resize-y rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm leading-relaxed text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                          className="w-full resize-y rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm leading-relaxed text-zinc-50 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400/40"
                         />
                       </div>
                     </div>

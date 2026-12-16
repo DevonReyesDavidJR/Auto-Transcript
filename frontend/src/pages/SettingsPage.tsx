@@ -131,8 +131,8 @@ export function SettingsPage() {
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Cài đặt hệ thống</h1>
-          <p className="mt-1 text-sm text-slate-400">
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-50 sm:text-2xl">Cài đặt hệ thống</h1>
+          <p className="mt-1 text-sm text-zinc-400">
             Nhận dạng và dịch phụ đề tiếng Thái chạy cục bộ trên máy. Giữ nguyên âm thanh gốc từ Douyin.
           </p>
         </div>
@@ -140,9 +140,9 @@ export function SettingsPage() {
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:opacity-50"
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-50 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white disabled:opacity-50"
         >
-          {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+          {saving ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Save className="h-4 w-4" />}
           <span>{saving ? 'Đang lưu...' : 'Lưu cài đặt'}</span>
         </button>
       </div>
@@ -162,22 +162,22 @@ export function SettingsPage() {
       )}
 
       {/* 1. Douyin Source */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
         <div className="flex items-center gap-2">
-          <Wifi className="h-4 w-4 text-indigo-400" />
-          <h2 className="text-base font-semibold text-white">1. Nguồn dữ liệu Douyin</h2>
+          <Wifi className="h-4 w-4 text-amber-400" />
+          <h2 className="text-sm font-semibold text-zinc-100">1. Nguồn dữ liệu Douyin</h2>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
-            <label htmlFor="douyin-provider" className="mb-1.5 block text-xs font-medium text-slate-300">
+            <label htmlFor="douyin-provider" className="mb-1.5 block text-xs font-medium text-zinc-300">
               Phương thức quét kênh
             </label>
             <select
               id="douyin-provider"
               value={settings.douyin_provider}
               onChange={(e) => updateField('douyin_provider', e.target.value)}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
             >
               <option value="cookie">Cookie Scraper (Miễn phí - dùng Cookie trình duyệt)</option>
               <option value="api">Third-party API (TikHub / RapidAPI)</option>
@@ -185,14 +185,14 @@ export function SettingsPage() {
           </div>
 
           <div>
-            <label htmlFor="auto-scan" className="mb-1.5 block text-xs font-medium text-slate-300">
+            <label htmlFor="auto-scan" className="mb-1.5 block text-xs font-medium text-zinc-300">
               Tự động quét kênh định kỳ
             </label>
             <select
               id="auto-scan"
               value={String(settings.auto_scan_interval_hours)}
               onChange={(e) => updateField('auto_scan_interval_hours', Number(e.target.value))}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
             >
               <option value="0">Tắt (chỉ quét thủ công)</option>
               <option value="1">Mỗi 1 giờ</option>
@@ -277,13 +277,13 @@ export function SettingsPage() {
         </div>
       </section>
 
-      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-        <h2 className="flex items-center gap-2 font-semibold"><Cpu size={18} className="text-indigo-400" /> 2. Xử lý AI &amp; Dịch thuật</h2>
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100"><Cpu size={16} className="text-amber-400" /> 2. Xử lý AI &amp; Dịch thuật</h2>
         <div className="grid gap-4 md:grid-cols-2">
           <label className="block text-sm">
-            <span className="mb-1.5 block text-xs font-medium text-slate-300">Nhận dạng giọng Trung (ASR)</span>
+            <span className="mb-1.5 block text-xs font-medium text-zinc-300">Nhận dạng giọng Trung (ASR)</span>
             <select
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
               value={settings.whisper_model}
               onChange={(e) => updateField('whisper_model', e.target.value)}
             >
@@ -297,9 +297,9 @@ export function SettingsPage() {
           </label>
 
           <label className="block text-sm">
-            <span className="mb-1.5 block text-xs font-medium text-slate-300">Bộ dịch Trung – Thái</span>
+            <span className="mb-1.5 block text-xs font-medium text-zinc-300">Bộ dịch Trung – Thái</span>
             <select
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
               value={settings.translation_provider || 'local'}
               onChange={(e) => updateField('translation_provider', e.target.value)}
             >
@@ -361,22 +361,22 @@ export function SettingsPage() {
       </section>
 
       {/* 3. Output Resolution & Default Blur Box */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
         <div className="flex items-center gap-2">
-          <Sliders className="h-4 w-4 text-indigo-400" />
-          <h2 className="text-base font-semibold text-white">3. Xuất video &amp; Vùng làm mờ mặc định</h2>
+          <Sliders className="h-4 w-4 text-amber-400" />
+          <h2 className="text-sm font-semibold text-zinc-100">3. Xuất video &amp; Vùng làm mờ mặc định</h2>
         </div>
 
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
           <div>
-            <label htmlFor="default-resolution" className="mb-1.5 block text-xs font-medium text-slate-300">
+            <label htmlFor="default-resolution" className="mb-1.5 block text-xs font-medium text-zinc-300">
               Độ phân giải xuất mặc định
             </label>
             <select
               id="default-resolution"
               value={settings.output_resolution || '1080p'}
               onChange={(e) => updateField('output_resolution', e.target.value)}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-xs text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
             >
               <option value="1080p">FHD 1080p (Khuyên dùng)</option>
               <option value="2160p">4K 2160p (Siêu nét cho YouTube)</option>

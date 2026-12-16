@@ -152,7 +152,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
             aria-label="Lọc theo kênh"
             value={channelFilter}
             onChange={(e) => setChannelFilter(e.target.value)}
-            className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+            className="rounded-lg border border-white/[0.1] bg-[#121216] px-3 py-2 text-sm text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none"
           >
             <option value="">Tất cả kênh</option>
             {channels.map((ch) => (
@@ -166,7 +166,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
             aria-label="Lọc theo trạng thái"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-200 focus:border-indigo-500 focus:outline-none"
+            className="rounded-lg border border-white/[0.1] bg-[#121216] px-3 py-2 text-sm text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none"
           >
             <option value="">Tất cả trạng thái</option>
             <option value="new">Mới</option>
@@ -177,7 +177,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
             <option value="error">Lỗi</option>
           </select>
 
-          <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1.5">
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#121216] px-2.5 py-1.5">
             <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" />
             <select
               aria-label="Sắp xếp"
@@ -195,7 +195,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
             type="button"
             onClick={() => void loadData()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-200 transition hover:border-slate-600 hover:text-white"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#121216] px-3 py-2 text-sm text-zinc-200 transition-colors hover:bg-white/[0.06] hover:text-white"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             <span>Làm mới</span>
@@ -217,7 +217,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
           <span>Đang tải kho video...</span>
         </div>
       ) : sortedVideos.length === 0 ? (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/60 px-6 py-16 text-center">
+        <div className="rounded-xl border border-white/[0.08] bg-[#121216] px-6 py-16 text-center">
           <Film className="mx-auto h-10 w-10 text-slate-600" />
           <p className="mt-3 text-sm font-medium text-slate-300">Chưa có video nào phù hợp bộ lọc</p>
           <p className="mt-1 text-xs text-slate-500">
@@ -244,7 +244,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
             return (
               <article
                 key={video.id}
-                className="flex flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80 shadow-sm transition hover:border-slate-700"
+                className="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#121216] transition-colors hover:border-white/[0.16]"
               >
                 {/* Thumbnail */}
                 <div className="relative aspect-[4/5] w-full overflow-hidden bg-slate-950">
@@ -320,7 +320,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
                         type="button"
                         onClick={() => handlePrepare(video)}
                         disabled={isBusy}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white disabled:opacity-45"
                       >
                         {isBusy ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -337,7 +337,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
                       className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
                         video.status === 'new' || video.status === 'error'
                           ? 'border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-                          : 'flex-1 bg-indigo-600 text-white hover:bg-indigo-500'
+                          : 'flex-1 bg-zinc-50 text-zinc-950 hover:bg-white'
                       }`}
                     >
                       <Edit3 className="h-3.5 w-3.5" />
