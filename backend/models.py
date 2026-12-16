@@ -33,7 +33,7 @@ class Channel(BaseModel):
     name: str
     profile_url: str
     min_likes: int = 50000
-    max_duration_sec: int = 180
+    max_duration_sec: int = 0
     next_cursor: str | None = None
     last_scanned_at: str | None = None
 

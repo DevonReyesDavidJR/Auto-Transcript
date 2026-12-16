@@ -151,7 +151,7 @@ def parse_aweme_item(item: dict[str, Any]) -> DouyinVideoMeta | None:
 def parse_aweme_feed(
     payload: Any,
     min_likes: int,
-    max_duration_sec: int = 180,
+    max_duration_sec: int = 0,
 ) -> ChannelFeedPage:
     if not isinstance(payload, dict):
         raise DouyinAuthError(
@@ -181,7 +181,7 @@ def parse_aweme_feed(
             continue
         if meta.like_count < min_likes:
             continue
-        if meta.duration_sec > max_duration_sec:
+        if max_duration_sec > 0 and meta.duration_sec > max_duration_sec:
             continue
         videos.append(meta)
 
@@ -320,7 +320,7 @@ class CookieDouyinProvider(DouyinProvider):
         self,
         profile_url: str,
         min_likes: int,
-        max_duration_sec: int = 180,
+        max_duration_sec: int = 0,
         limit: int = 30,
         cursor: str | None = None,
     ) -> ChannelFeedPage:

@@ -41,7 +41,7 @@ export function ChannelsPage({
   const [name, setName] = useState('')
   const [profileUrl, setProfileUrl] = useState('')
   const [minLikes, setMinLikes] = useState(50000)
-  const [maxDuration, setMaxDuration] = useState(180)
+  const [maxDuration, setMaxDuration] = useState(0)
   const [addingChannel, setAddingChannel] = useState(false)
 
   // Single video fallback
@@ -109,7 +109,7 @@ export function ChannelsPage({
         name: name.trim(),
         profile_url: profileUrl.trim(),
         min_likes: Math.max(0, Number(minLikes) || 0),
-        max_duration_sec: Math.max(10, Number(maxDuration) || 180),
+        max_duration_sec: Math.max(0, Number(maxDuration) || 0),
       })
       setChannels((prev) => {
         const idx = prev.findIndex((c) => c.id === created.id)
@@ -376,13 +376,12 @@ export function ChannelsPage({
 
             <div>
               <label htmlFor="ch-dur" className="mb-1.5 block text-xs font-medium text-slate-300">
-                Thời lượng tối đa (giây)
+                Thời lượng tối đa (giây, 0 = không giới hạn)
               </label>
               <input
                 id="ch-dur"
                 type="number"
-                min={10}
-                max={600}
+                min={0}
                 value={maxDuration}
                 onChange={(e) => setMaxDuration(Number(e.target.value))}
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white tabular-nums focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
@@ -481,7 +480,7 @@ export function ChannelsPage({
                         ≥ {formatLikes(ch.min_likes)} thích
                       </span>
                       <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 tabular-nums">
-                        ≤ {formatDuration(ch.max_duration_sec)}
+                        {ch.max_duration_sec > 0 ? `≤ ${formatDuration(ch.max_duration_sec)}` : 'Không giới hạn thời lượng'}
                       </span>
                     </div>
 

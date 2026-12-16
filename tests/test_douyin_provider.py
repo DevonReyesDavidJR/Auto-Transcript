@@ -74,6 +74,10 @@ def test_parse_aweme_feed_filters_slideshows_likes_and_duration():
     assert page.has_more is True
     assert page.next_cursor == "1700000000000"
 
+    # Default max_duration_sec=0 disables duration filtering (keeps >180s videos)
+    unlimited_page = parse_aweme_feed(payload, min_likes=50000)
+    assert [v.douyin_id for v in unlimited_page.videos] == ["2", "4"]
+
 
 def test_parse_aweme_feed_handles_missing_optional_fields():
     payload = {

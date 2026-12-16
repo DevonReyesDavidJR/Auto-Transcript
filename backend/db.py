@@ -62,7 +62,7 @@ class Database:
                     name TEXT NOT NULL,
                     profile_url TEXT NOT NULL UNIQUE,
                     min_likes INTEGER NOT NULL DEFAULT 50000,
-                    max_duration_sec INTEGER NOT NULL DEFAULT 180,
+                    max_duration_sec INTEGER NOT NULL DEFAULT 0,
                     next_cursor TEXT,
                     last_scanned_at TEXT
                 );
@@ -125,7 +125,7 @@ class Database:
         name: str,
         profile_url: str,
         min_likes: int = 50000,
-        max_duration_sec: int = 180,
+        max_duration_sec: int = 0,
         next_cursor: str | None = None,
         last_scanned_at: str | None = None,
     ) -> int:

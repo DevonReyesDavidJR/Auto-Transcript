@@ -107,7 +107,7 @@ class ApiDouyinProvider(DouyinProvider):
         self,
         profile_url: str,
         min_likes: int,
-        max_duration_sec: int = 180,
+        max_duration_sec: int = 0,
         limit: int = 30,
         cursor: str | None = None,
     ) -> ChannelFeedPage:
