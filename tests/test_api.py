@@ -301,7 +301,9 @@ def test_lifespan_open_output_folder_and_spa_fallback(tmp_path: Path, monkeypatc
 
     with TestClient(app) as client:
         # SPA fallback serves index.html for client routes, 404 for unknown /api routes
-        assert "SPA" in client.get("/editor/1").text
+        spa_resp = client.get("/editor/1")
+        assert "SPA" in spa_resp.text
+        assert spa_resp.headers.get("cache-control") == "no-store"
         assert client.get("/api/does-not-exist").status_code == 404
 
         video_id = app.state.db.upsert_video(

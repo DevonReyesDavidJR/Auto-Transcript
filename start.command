@@ -19,4 +19,4 @@ URL="http://127.0.0.1:8000"
 echo "Starting Douyin -> Thai Shorts Studio at ${URL} ..."
 (sleep 2 && open "${URL}") &
 
-exec uv run uvicorn backend.api.app:app --host 127.0.0.1 --port 8000
+exec uv run uvicorn backend.api.app:app --host 127.0.0.1 --port 8000 --reload --reload-dir backend

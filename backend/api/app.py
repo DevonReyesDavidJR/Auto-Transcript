@@ -489,7 +489,7 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
                     return FileResponse(candidate)
             index_file = dist_dir / "index.html"
             if index_file.is_file():
-                return FileResponse(index_file)
+                return FileResponse(index_file, headers={"Cache-Control": "no-store"})
             raise HTTPException(status_code=404, detail="Frontend build not found")
 
     return app
