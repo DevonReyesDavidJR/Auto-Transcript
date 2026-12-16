@@ -1,0 +1,33 @@
+[project]
+name = "douyin-thai-shorts"
+version = "0.1.0"
+description = "Local macOS web app for converting Douyin videos into Thai-dubbed YouTube Shorts"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic>=2.0",
+    "httpx",
+    "edge-tts",
+    "deep-translator",
+    "Pillow",
+    "faster-whisper",
+    "demucs",
+    "torch",
+    "torchaudio",
+    "openai",
+    "google-genai",
+    "pythainlp",
+    "python-multipart",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"

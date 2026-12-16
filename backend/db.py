@@ -1,0 +1,385 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any
+import uuid
+
+from backend.models import (
+    AppSettings,
+    BlurBox,
+    Channel,
+    DouyinVideoMeta,
+    JobState,
+    Segment,
+    Video,
+)
+
+_VIDEO_UPDATE_COLUMNS = {
+    "raw_path": "raw_path",
+    "no_vocals_path": "no_vocals_path",
+    "preview_frame_path": "preview_frame_path",
+    "output_path": "output_path",
+    "blur_box": "blur_box_json",
+    "overflow_segment_ids": "overflow_segment_ids_json",
+    "video_url": "video_url",
+    "cover_url": "cover_url",
+    "title": "title",
+    "like_count": "like_count",
+    "duration_sec": "duration_sec",
+}
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Database:
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def init_db(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS channels (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    profile_url TEXT NOT NULL UNIQUE,
+                    min_likes INTEGER NOT NULL DEFAULT 50000,
+                    max_duration_sec INTEGER NOT NULL DEFAULT 180,
+                    next_cursor TEXT,
+                    last_scanned_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS videos (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    channel_id INTEGER REFERENCES channels(id) ON DELETE SET NULL,
+                    douyin_id TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    like_count INTEGER NOT NULL DEFAULT 0,
+                    duration_sec REAL NOT NULL DEFAULT 0.0,
+                    cover_url TEXT NOT NULL DEFAULT '',
+                    video_url TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'new',
+                    raw_path TEXT,
+                    no_vocals_path TEXT,
+                    preview_frame_path TEXT,
+                    output_path TEXT,
+                    blur_box_json TEXT NOT NULL,
+                    overflow_segment_ids_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS segments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+                    idx INTEGER NOT NULL,
+                    start_sec REAL NOT NULL,
+                    end_sec REAL NOT NULL,
+                    zh_text TEXT NOT NULL,
+                    th_text TEXT NOT NULL DEFAULT '',
+                    estimated_overflow INTEGER NOT NULL DEFAULT 0,
+                    max_recommended_chars INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(video_id, idx)
+                );
+
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY,
+                    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+                    stage TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    progress INTEGER NOT NULL DEFAULT 0,
+                    step TEXT NOT NULL DEFAULT '',
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+
+    def upsert_channel(
+        self,
+        name: str,
+        profile_url: str,
+        min_likes: int = 50000,
+        max_duration_sec: int = 180,
+        next_cursor: str | None = None,
+        last_scanned_at: str | None = None,
+    ) -> int:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO channels (name, profile_url, min_likes, max_duration_sec, next_cursor, last_scanned_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(profile_url) DO UPDATE SET
+                    name = excluded.name,
+                    min_likes = excluded.min_likes,
+                    max_duration_sec = excluded.max_duration_sec,
+                    next_cursor = COALESCE(excluded.next_cursor, channels.next_cursor),
+                    last_scanned_at = COALESCE(excluded.last_scanned_at, channels.last_scanned_at)
+                """,
+                (name, profile_url, min_likes, max_duration_sec, next_cursor, last_scanned_at),
+            )
+            row = conn.execute(
+                "SELECT id FROM channels WHERE profile_url = ?",
+                (profile_url,),
+            ).fetchone()
+            return int(row["id"])
+
+    def list_channels(self) -> list[Channel]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM channels ORDER BY id ASC").fetchall()
+        return [Channel(**dict(row)) for row in rows]
+
+    def get_channel(self, channel_id: int) -> Channel | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM channels WHERE id = ?",
+                (channel_id,),
+            ).fetchone()
+        return Channel(**dict(row)) if row else None
+
+    def delete_channel(self, channel_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
+
+    def upsert_video(self, video: DouyinVideoMeta, channel_id: int | None = None) -> int:
+        now = _utc_now()
+        default_blur_json = BlurBox().model_dump_json()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO videos (
+                    channel_id, douyin_id, title, like_count, duration_sec,
+                    cover_url, video_url, status, blur_box_json,
+                    overflow_segment_ids_json, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, '[]', ?, ?)
+                ON CONFLICT(douyin_id) DO UPDATE SET
+                    channel_id = COALESCE(videos.channel_id, excluded.channel_id),
+                    title = excluded.title,
+                    like_count = excluded.like_count,
+                    duration_sec = excluded.duration_sec,
+                    cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE videos.cover_url END,
+                    video_url = CASE WHEN excluded.video_url != '' THEN excluded.video_url ELSE videos.video_url END,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    channel_id,
+                    video.douyin_id,
+                    video.title,
+                    video.like_count,
+                    video.duration_sec,
+                    video.cover_url,
+                    video.video_url,
+                    default_blur_json,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT id FROM videos WHERE douyin_id = ?",
+                (video.douyin_id,),
+            ).fetchone()
+            return int(row["id"])
+
+    def _row_to_video(self, row: sqlite3.Row) -> Video:
+        return Video(
+            id=row["id"],
+            channel_id=row["channel_id"],
+            douyin_id=row["douyin_id"],
+            title=row["title"],
+            like_count=row["like_count"],
+            duration_sec=row["duration_sec"],
+            cover_url=row["cover_url"],
+            video_url=row["video_url"],
+            status=row["status"],
+            raw_path=row["raw_path"],
+            no_vocals_path=row["no_vocals_path"],
+            preview_frame_path=row["preview_frame_path"],
+            output_path=row["output_path"],
+            blur_box=BlurBox.model_validate_json(row["blur_box_json"]),
+            overflow_segment_ids=json.loads(row["overflow_segment_ids_json"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def list_videos(
+        self,
+        channel_id: int | None = None,
+        status: str | None = None,
+    ) -> list[Video]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if channel_id is not None:
+            clauses.append("channel_id = ?")
+            params.append(channel_id)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+
+        query = "SELECT * FROM videos"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY like_count DESC, id DESC"
+
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [self._row_to_video(row) for row in rows]
+
+    def get_video(self, video_id: int) -> Video | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM videos WHERE id = ?",
+                (video_id,),
+            ).fetchone()
+        return self._row_to_video(row) if row else None
+
+    def update_video_status(self, video_id: int, status: str, **fields: Any) -> None:
+        assignments = ["status = ?", "updated_at = ?"]
+        params: list[Any] = [status, _utc_now()]
+
+        for key, value in fields.items():
+            column = _VIDEO_UPDATE_COLUMNS.get(key)
+            if column is None:
+                raise ValueError(f"Unsupported video update field: {key}")
+            if key == "blur_box":
+                blur = value if isinstance(value, BlurBox) else BlurBox.model_validate(value)
+                serialized = blur.model_dump_json()
+            elif key == "overflow_segment_ids":
+                serialized = json.dumps([int(i) for i in value])
+            else:
+                serialized = value
+            assignments.append(f"{column} = ?")
+            params.append(serialized)
+
+        params.append(video_id)
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE videos SET {', '.join(assignments)} WHERE id = ?",
+                params,
+            )
+
+    def replace_segments(self, video_id: int, segments: list[Segment]) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM segments WHERE video_id = ?", (video_id,))
+            conn.executemany(
+                """
+                INSERT INTO segments (
+                    video_id, idx, start_sec, end_sec, zh_text, th_text,
+                    estimated_overflow, max_recommended_chars
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        video_id,
+                        seg.index,
+                        seg.start_sec,
+                        seg.end_sec,
+                        seg.zh_text,
+                        seg.th_text,
+                        int(seg.estimated_overflow),
+                        seg.max_recommended_chars,
+                    )
+                    for seg in segments
+                ],
+            )
+
+    def get_segments(self, video_id: int) -> list[Segment]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM segments WHERE video_id = ? ORDER BY idx ASC",
+                (video_id,),
+            ).fetchall()
+        return [
+            Segment(
+                index=row["idx"],
+                start_sec=row["start_sec"],
+                end_sec=row["end_sec"],
+                zh_text=row["zh_text"],
+                th_text=row["th_text"],
+                estimated_overflow=bool(row["estimated_overflow"]),
+                max_recommended_chars=row["max_recommended_chars"],
+            )
+            for row in rows
+        ]
+
+    def create_job(self, video_id: int, stage: str) -> str:
+        job_id = str(uuid.uuid4())
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO jobs (id, video_id, stage, status, progress, step, error, created_at, updated_at)
+                VALUES (?, ?, ?, 'queued', 0, '', NULL, ?, ?)
+                """,
+                (job_id, video_id, stage, now, now),
+            )
+        return job_id
+
+    def update_job(
+        self,
+        job_id: str,
+        status: str,
+        progress: int,
+        step: str,
+        error: str | None = None,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET status = ?, progress = ?, step = ?, error = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (status, progress, step, error, _utc_now(), job_id),
+            )
+
+    def get_job(self, job_id: str) -> JobState | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return JobState(**dict(row)) if row else None
+
+    def get_settings(self) -> AppSettings:
+        with self._connect() as conn:
+            row = conn.execute("SELECT payload_json FROM settings WHERE id = 1").fetchone()
+        if row is None:
+            return AppSettings()
+        return AppSettings.model_validate_json(row["payload_json"])
+
+    def save_settings(self, settings: AppSettings) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO settings (id, payload_json, updated_at)
+                VALUES (1, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (settings.model_dump_json(), _utc_now()),
+            )
