@@ -254,3 +254,30 @@ def test_get_douyin_provider_factory():
 
     with pytest.raises(ValueError):
         get_douyin_provider(AppSettings(douyin_provider="unknown"))
+
+
+def test_cookie_provider_fetch_single_video_via_iesdouyin_router_data():
+    html = (
+        '<script>window._ROUTER_DATA = {"loaderData": {"video_(id)/page": {"videoInfoRes": {"item_list": ['
+        '{"aweme_id": "7713915416690707766", "aweme_type": 0, "desc": "BBQ clip", '
+        '"statistics": {"digg_count": 3518}, "video": {"duration": 180267, '
+        '"cover": {"url_list": ["https://img.douyin/cover.jpg"]}, '
+        '"play_addr": {"url_list": ["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=abc"]}}}'
+        ']}}}}</script>'
+    )
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, text=html))
+    provider = CookieDouyinProvider(cookie="", client=httpx.Client(transport=transport))
+    meta = provider.fetch_single_video("https://www.douyin.com/jingxuan?modal_id=7713915416690707766")
+    assert meta.douyin_id == "7713915416690707766"
+    assert meta.title == "BBQ clip"
+    assert meta.like_count == 3518
+    assert "playwm" not in meta.video_url
+    assert meta.video_url == "https://aweme.snssdk.com/aweme/v1/play/?video_id=abc"
+
+
+def test_cookie_provider_test_connection_via_self_web_page():
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(200, text='<html>"isLogin":true,"secUid":"MS4w"</html>')
+    )
+    provider = CookieDouyinProvider(cookie="ttwid=ok; sessionid=ok", client=httpx.Client(transport=transport))
+    assert provider.test_connection() is True

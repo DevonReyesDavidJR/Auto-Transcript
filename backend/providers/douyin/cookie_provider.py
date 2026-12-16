@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -20,9 +21,17 @@ DOUYIN_USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/131.0.0.0 Safari/537.36"
 )
+MOBILE_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "Version/17.0 Mobile/15E148 Safari/604.1"
+)
 _USER_POST_URL = "https://www.douyin.com/aweme/v1/web/aweme/post/"
 _VIDEO_DETAIL_URL = "https://www.douyin.com/aweme/v1/web/aweme/detail/"
 _SELF_PROFILE_URL = "https://www.douyin.com/aweme/v1/web/user/profile/self/"
+_SELF_WEB_URL = "https://www.douyin.com/user/self"
+_IESDOUYIN_SHARE_VIDEO_URL = "https://www.iesdouyin.com/share/video/{aweme_id}/"
+_ROUTER_DATA_RE = re.compile(r"window\._ROUTER_DATA\s*=\s*(\{.*?\})\s*</script>", re.S)
 
 _SEC_UID_RE = re.compile(r"/user/([^/?#]+)")
 _AWEME_ID_RE = re.compile(r"/(?:video|note)/(\d+)")
@@ -56,6 +65,25 @@ def extract_aweme_id(video_url: str) -> str:
     if modal_id and modal_id.isdigit():
         return modal_id
     raise DouyinFetchError(f"Could not extract aweme_id from URL: {video_url}")
+
+
+def parse_iesdouyin_router_data(html: str) -> dict[str, Any] | None:
+    match = _ROUTER_DATA_RE.search(html)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(1))
+    except ValueError:
+        return None
+    loader = data.get("loaderData")
+    if not isinstance(loader, dict):
+        return None
+    for value in loader.values():
+        if isinstance(value, dict) and isinstance(value.get("videoInfoRes"), dict):
+            items = value["videoInfoRes"].get("item_list")
+            if isinstance(items, list) and items and isinstance(items[0], dict):
+                return items[0]
+    return None
 
 
 def strip_watermark_url(url: str) -> str:
@@ -311,11 +339,29 @@ class CookieDouyinProvider(DouyinProvider):
             max_duration_sec=max_duration_sec,
         )
 
+    def _fetch_single_via_share_page(self, aweme_id: str) -> DouyinVideoMeta | None:
+        url = _IESDOUYIN_SHARE_VIDEO_URL.format(aweme_id=aweme_id)
+        with self._get_client() as client:
+            try:
+                resp = client.get(url, headers={"User-Agent": MOBILE_USER_AGENT}, follow_redirects=True)
+            except httpx.HTTPError:
+                return None
+        if resp.status_code != 200:
+            return None
+        detail = parse_iesdouyin_router_data(resp.text)
+        if detail is None:
+            return None
+        return parse_aweme_item(detail)
+
     def fetch_single_video(self, video_url: str) -> DouyinVideoMeta:
         with self._get_client() as client:
             resolved_url = resolve_short_url(client, video_url, self._headers())
 
         aweme_id = extract_aweme_id(resolved_url)
+        share_meta = self._fetch_single_via_share_page(aweme_id)
+        if share_meta is not None:
+            return share_meta
+
         payload = self._request_json(
             _VIDEO_DETAIL_URL,
             params={"aweme_id": aweme_id, "device_platform": "webapp", "aid": "6383"},
@@ -338,6 +384,8 @@ class CookieDouyinProvider(DouyinProvider):
     def download_video(self, meta: DouyinVideoMeta, dest_path: Path) -> Path:
         if meta.video_url:
             with self._get_client() as client:
+                if download_direct_stream(client, meta.video_url, {"User-Agent": MOBILE_USER_AGENT}, dest_path):
+                    return dest_path
                 if download_direct_stream(client, meta.video_url, self._headers(), dest_path):
                     return dest_path
 
@@ -353,6 +401,17 @@ class CookieDouyinProvider(DouyinProvider):
     def test_connection(self) -> bool:
         if not self.cookie:
             return False
+        with self._get_client() as client:
+            try:
+                resp = client.get(_SELF_WEB_URL, headers=self._headers(), follow_redirects=True)
+                if resp.status_code == 200 and (
+                    "isLogin%22%3Atrue" in resp.text
+                    or '"isLogin":true' in resp.text
+                    or "secUid" in resp.text
+                ):
+                    return True
+            except httpx.HTTPError:
+                pass
         try:
             payload = self._request_json(
                 _SELF_PROFILE_URL,
