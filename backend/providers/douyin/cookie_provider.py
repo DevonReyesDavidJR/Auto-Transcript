@@ -1,0 +1,358 @@
+from contextlib import contextmanager
+from pathlib import Path
+import re
+import subprocess
+from typing import Any, Iterator
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+
+from backend.models import DouyinVideoMeta
+from backend.providers.douyin.base import (
+    ChannelFeedPage,
+    DouyinAuthError,
+    DouyinFetchError,
+    DouyinProvider,
+)
+
+DOUYIN_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+_USER_POST_URL = "https://www.douyin.com/aweme/v1/web/aweme/post/"
+_VIDEO_DETAIL_URL = "https://www.douyin.com/aweme/v1/web/aweme/detail/"
+_SELF_PROFILE_URL = "https://www.douyin.com/aweme/v1/web/user/profile/self/"
+
+_SEC_UID_RE = re.compile(r"/user/([^/?#]+)")
+_AWEME_ID_RE = re.compile(r"/(?:video|note)/(\d+)")
+
+
+def extract_sec_uid(profile_url: str) -> str:
+    raw = profile_url.strip()
+    if not raw:
+        raise DouyinFetchError("Douyin profile URL is empty.")
+    match = _SEC_UID_RE.search(raw)
+    if match:
+        return match.group(1)
+    if raw.startswith("MS4wLjAB"):
+        return raw.split("?", 1)[0].strip("/")
+    raise DouyinFetchError(
+        f"Could not extract sec_uid from Douyin profile URL: {profile_url}"
+    )
+
+
+def extract_aweme_id(video_url: str) -> str:
+    raw = video_url.strip()
+    if not raw:
+        raise DouyinFetchError("Douyin video URL is empty.")
+    if raw.isdigit():
+        return raw
+    match = _AWEME_ID_RE.search(raw)
+    if match:
+        return match.group(1)
+    parsed = urlparse(raw)
+    modal_id = parse_qs(parsed.query).get("modal_id", [None])[0]
+    if modal_id and modal_id.isdigit():
+        return modal_id
+    raise DouyinFetchError(f"Could not extract aweme_id from URL: {video_url}")
+
+
+def strip_watermark_url(url: str) -> str:
+    return url.replace("playwm", "play")
+
+
+def parse_aweme_item(item: dict[str, Any]) -> DouyinVideoMeta | None:
+    if not isinstance(item, dict):
+        return None
+    # Skip Douyin photo slideshows (aweme_type == 68 or image gallery posts).
+    if item.get("aweme_type") == 68 or item.get("images"):
+        return None
+
+    douyin_id = str(item.get("aweme_id") or "").strip()
+    if not douyin_id:
+        return None
+
+    video = item.get("video")
+    if not isinstance(video, dict):
+        return None
+
+    duration_ms = video.get("duration") or item.get("duration") or 0
+    try:
+        duration_sec = float(duration_ms) / 1000.0
+    except (TypeError, ValueError):
+        return None
+    if duration_sec <= 0:
+        return None
+
+    stats = item.get("statistics") or {}
+    like_count = int(stats.get("digg_count") or 0) if isinstance(stats, dict) else 0
+
+    play_addr = video.get("play_addr") or {}
+    url_list = play_addr.get("url_list") if isinstance(play_addr, dict) else None
+    raw_video_url = str(url_list[0]) if isinstance(url_list, list) and url_list else ""
+    video_url = strip_watermark_url(raw_video_url) if raw_video_url else ""
+
+    cover = video.get("cover") or video.get("origin_cover") or {}
+    cover_list = cover.get("url_list") if isinstance(cover, dict) else None
+    cover_url = str(cover_list[0]) if isinstance(cover_list, list) and cover_list else ""
+
+    title = str(item.get("desc") or "").strip()
+
+    return DouyinVideoMeta(
+        douyin_id=douyin_id,
+        title=title,
+        like_count=like_count,
+        duration_sec=duration_sec,
+        cover_url=cover_url,
+        video_url=video_url,
+    )
+
+
+def parse_aweme_feed(
+    payload: Any,
+    min_likes: int,
+    max_duration_sec: int = 180,
+) -> ChannelFeedPage:
+    if not isinstance(payload, dict):
+        raise DouyinAuthError(
+            "Douyin returned a non-JSON or captcha response. "
+            "Please refresh your Douyin cookie in Settings."
+        )
+
+    status_code = payload.get("status_code")
+    if status_code not in (0, None):
+        status_msg = payload.get("status_msg") or "authentication required"
+        raise DouyinAuthError(
+            f"Douyin rejected the request (status_code={status_code}: {status_msg}). "
+            "Please refresh your Douyin cookie in Settings."
+        )
+
+    aweme_list = payload.get("aweme_list")
+    if not isinstance(aweme_list, list):
+        raise DouyinAuthError(
+            "Douyin returned an empty or blocked feed (aweme_list missing). "
+            "Your cookie may have expired or hit a captcha — please update it in Settings."
+        )
+
+    videos: list[DouyinVideoMeta] = []
+    for item in aweme_list:
+        meta = parse_aweme_item(item)
+        if meta is None:
+            continue
+        if meta.like_count < min_likes:
+            continue
+        if meta.duration_sec > max_duration_sec:
+            continue
+        videos.append(meta)
+
+    has_more = bool(payload.get("has_more"))
+    raw_cursor = payload.get("max_cursor")
+    next_cursor = str(raw_cursor) if raw_cursor not in (None, "", 0, "0") else None
+
+    return ChannelFeedPage(
+        videos=videos,
+        next_cursor=next_cursor,
+        has_more=has_more,
+    )
+
+
+def download_direct_stream(
+    client: httpx.Client,
+    url: str,
+    headers: dict[str, str],
+    dest_path: Path,
+) -> bool:
+    if not url:
+        return False
+    try:
+        with client.stream("GET", url, headers=headers, follow_redirects=True) as resp:
+            if resp.status_code >= 400:
+                return False
+            content_type = resp.headers.get("content-type", "").lower()
+            if "text/html" in content_type or "application/json" in content_type:
+                return False
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            total = 0
+            with dest_path.open("wb") as fh:
+                for chunk in resp.iter_bytes(chunk_size=65536):
+                    if chunk:
+                        fh.write(chunk)
+                        total += len(chunk)
+            if total == 0:
+                dest_path.unlink(missing_ok=True)
+                return False
+            return True
+    except httpx.HTTPError:
+        dest_path.unlink(missing_ok=True)
+        return False
+
+
+def download_with_yt_dlp(url: str, dest_path: Path, cookie: str = "") -> Path:
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "yt-dlp",
+        "--no-playlist",
+        "--merge-output-format",
+        "mp4",
+        "-o",
+        str(dest_path),
+    ]
+    if cookie:
+        cmd.extend(["--add-header", f"Cookie:{cookie}"])
+    cmd.append(url)
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        stderr = getattr(exc, "stderr", "") or str(exc)
+        raise DouyinFetchError(f"yt-dlp fallback failed for {url}: {stderr.strip()}") from exc
+
+    if not dest_path.exists() or dest_path.stat().st_size == 0:
+        raise DouyinFetchError(f"yt-dlp finished but output file is missing: {dest_path}")
+    return dest_path
+
+
+class CookieDouyinProvider(DouyinProvider):
+    def __init__(
+        self,
+        cookie: str = "",
+        timeout: float = 20.0,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self.cookie = cookie.strip()
+        self.timeout = timeout
+        self._client = client
+
+    def _headers(self) -> dict[str, str]:
+        headers = {
+            "User-Agent": DOUYIN_USER_AGENT,
+            "Referer": "https://www.douyin.com/",
+            "Accept": "application/json, text/plain, */*",
+        }
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        return headers
+
+    @contextmanager
+    def _get_client(self) -> Iterator[httpx.Client]:
+        if self._client is not None:
+            yield self._client
+            return
+        with httpx.Client(timeout=self.timeout, follow_redirects=True) as client:
+            yield client
+
+    def _request_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
+        with self._get_client() as client:
+            try:
+                resp = client.get(url, params=params, headers=self._headers())
+            except httpx.HTTPError as exc:
+                raise DouyinFetchError(f"Network error contacting Douyin: {exc}") from exc
+
+        if resp.status_code in (401, 403):
+            raise DouyinAuthError(
+                f"Douyin returned HTTP {resp.status_code}. "
+                "Please refresh your Douyin cookie in Settings."
+            )
+        if resp.status_code >= 400:
+            raise DouyinFetchError(f"Douyin request failed with HTTP {resp.status_code}.")
+
+        text = resp.text.strip()
+        if not text or text.startswith("<"):
+            raise DouyinAuthError(
+                "Douyin returned HTML or an empty body (likely captcha or expired cookie). "
+                "Please refresh your Douyin cookie in Settings."
+            )
+
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise DouyinAuthError(
+                "Douyin returned invalid JSON (likely captcha or expired cookie). "
+                "Please refresh your Douyin cookie in Settings."
+            ) from exc
+
+        if not isinstance(data, dict):
+            raise DouyinAuthError(
+                "Douyin returned an unexpected payload. Please refresh your Douyin cookie in Settings."
+            )
+        return data
+
+    def fetch_channel_videos(
+        self,
+        profile_url: str,
+        min_likes: int,
+        max_duration_sec: int = 180,
+        limit: int = 30,
+        cursor: str | None = None,
+    ) -> ChannelFeedPage:
+        sec_uid = extract_sec_uid(profile_url)
+        params = {
+            "sec_user_id": sec_uid,
+            "count": limit,
+            "max_cursor": cursor or "0",
+            "device_platform": "webapp",
+            "aid": "6383",
+        }
+        payload = self._request_json(_USER_POST_URL, params=params)
+        return parse_aweme_feed(
+            payload,
+            min_likes=min_likes,
+            max_duration_sec=max_duration_sec,
+        )
+
+    def fetch_single_video(self, video_url: str) -> DouyinVideoMeta:
+        resolved_url = video_url.strip()
+        if "v.douyin.com" in resolved_url:
+            with self._get_client() as client:
+                try:
+                    resp = client.get(resolved_url, headers=self._headers(), follow_redirects=True)
+                    resolved_url = str(resp.url)
+                except httpx.HTTPError as exc:
+                    raise DouyinFetchError(f"Failed to resolve short Douyin link: {exc}") from exc
+
+        aweme_id = extract_aweme_id(resolved_url)
+        payload = self._request_json(
+            _VIDEO_DETAIL_URL,
+            params={"aweme_id": aweme_id, "device_platform": "webapp", "aid": "6383"},
+        )
+        if payload.get("status_code") not in (0, None):
+            raise DouyinAuthError(
+                f"Douyin rejected video detail request (status_code={payload.get('status_code')}). "
+                "Please refresh your Douyin cookie in Settings."
+            )
+        detail = payload.get("aweme_detail")
+        if not isinstance(detail, dict):
+            raise DouyinFetchError(f"Douyin video {aweme_id} was not found or is unavailable.")
+        meta = parse_aweme_item(detail)
+        if meta is None:
+            raise DouyinFetchError(
+                f"Douyin item {aweme_id} is a photo slideshow or has no playable video."
+            )
+        return meta
+
+    def download_video(self, meta: DouyinVideoMeta, dest_path: Path) -> Path:
+        if meta.video_url:
+            with self._get_client() as client:
+                if download_direct_stream(client, meta.video_url, self._headers(), dest_path):
+                    return dest_path
+
+        fallback_url = (
+            f"https://www.douyin.com/video/{meta.douyin_id}"
+            if meta.douyin_id
+            else meta.video_url
+        )
+        if not fallback_url:
+            raise DouyinFetchError("Cannot download video: missing both video_url and douyin_id.")
+        return download_with_yt_dlp(fallback_url, dest_path, cookie=self.cookie)
+
+    def test_connection(self) -> bool:
+        if not self.cookie:
+            return False
+        try:
+            payload = self._request_json(
+                _SELF_PROFILE_URL,
+                params={"device_platform": "webapp", "aid": "6383"},
+            )
+            return payload.get("status_code") == 0
+        except (DouyinAuthError, DouyinFetchError):
+            return False

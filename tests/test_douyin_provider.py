@@ -1,0 +1,194 @@
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+import pytest
+
+from backend.models import AppSettings, DouyinVideoMeta
+from backend.providers.douyin import get_douyin_provider
+from backend.providers.douyin.api_provider import ApiDouyinProvider
+from backend.providers.douyin.base import DouyinAuthError, DouyinFetchError
+from backend.providers.douyin.cookie_provider import (
+    CookieDouyinProvider,
+    extract_sec_uid,
+    parse_aweme_feed,
+)
+
+
+def test_extract_sec_uid_from_profile_url():
+    url = "https://www.douyin.com/user/MS4wLjABAAAA_abc123?vid=123"
+    assert extract_sec_uid(url) == "MS4wLjABAAAA_abc123"
+    assert extract_sec_uid("https://www.douyin.com/user/MS4wLjABAAAA_xyz/") == "MS4wLjABAAAA_xyz"
+
+
+def test_extract_sec_uid_invalid_url_raises():
+    with pytest.raises(DouyinFetchError):
+        extract_sec_uid("https://www.douyin.com/video/123456789")
+
+
+def test_parse_aweme_feed_filters_slideshows_likes_and_duration():
+    payload = {
+        "status_code": 0,
+        "has_more": 1,
+        "max_cursor": "1700000000000",
+        "aweme_list": [
+            {  # Photo slideshow -> must skip
+                "aweme_id": "1",
+                "aweme_type": 68,
+                "desc": "Photo post",
+                "statistics": {"digg_count": 999999},
+            },
+            {  # Too long (>180s) -> must skip
+                "aweme_id": "2",
+                "aweme_type": 0,
+                "desc": "Long video",
+                "statistics": {"digg_count": 100000},
+                "video": {"duration": 240000, "play_addr": {"url_list": ["https://v.douyin/2"]}},
+            },
+            {  # Below min_likes -> must skip
+                "aweme_id": "3",
+                "aweme_type": 0,
+                "desc": "Low likes",
+                "statistics": {"digg_count": 500},
+                "video": {"duration": 30000, "play_addr": {"url_list": ["https://v.douyin/3"]}},
+            },
+            {  # Valid short video -> keep
+                "aweme_id": "4",
+                "aweme_type": 0,
+                "desc": "Viral short",
+                "statistics": {"digg_count": 120000},
+                "video": {
+                    "duration": 42000,
+                    "cover": {"url_list": ["https://img.douyin/4.jpg"]},
+                    "play_addr": {"url_list": ["https://v.douyin/playwm/4.mp4"]},
+                },
+            },
+        ],
+    }
+    page = parse_aweme_feed(payload, min_likes=50000, max_duration_sec=180)
+    assert [v.douyin_id for v in page.videos] == ["4"]
+    assert "playwm" not in page.videos[0].video_url
+    assert page.videos[0].video_url == "https://v.douyin/play/4.mp4"
+    assert page.videos[0].duration_sec == 42.0
+    assert page.videos[0].cover_url == "https://img.douyin/4.jpg"
+    assert page.has_more is True
+    assert page.next_cursor == "1700000000000"
+
+
+def test_parse_aweme_feed_handles_missing_optional_fields():
+    payload = {
+        "status_code": 0,
+        "has_more": 0,
+        "max_cursor": 0,
+        "aweme_list": [
+            {"aweme_id": "10", "aweme_type": 0},  # Missing video & statistics -> skip safely
+            {
+                "aweme_id": "11",
+                "aweme_type": 0,
+                "desc": "No cover",
+                "statistics": {"digg_count": 80000},
+                "video": {"duration": 15000},
+            },
+        ],
+    }
+    page = parse_aweme_feed(payload, min_likes=50000, max_duration_sec=180)
+    assert [v.douyin_id for v in page.videos] == ["11"]
+    assert page.videos[0].cover_url == ""
+    assert page.videos[0].video_url == ""
+    assert page.has_more is False
+    assert page.next_cursor is None
+
+
+def test_parse_aweme_feed_raises_auth_error_on_captcha_or_empty_html():
+    with pytest.raises(DouyinAuthError):
+        parse_aweme_feed("<html><body>verify captcha</body></html>", min_likes=0, max_duration_sec=180)
+    with pytest.raises(DouyinAuthError):
+        parse_aweme_feed({"status_code": 0, "aweme_list": None}, min_likes=0, max_duration_sec=180)
+    with pytest.raises(DouyinAuthError):
+        parse_aweme_feed({"status_code": 2154, "status_msg": "login required"}, min_likes=0, max_duration_sec=180)
+
+
+def test_cookie_provider_fetch_channel_raises_auth_error_on_http_200_html():
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, text="<html><body>captcha</body></html>")
+    )
+    client = httpx.Client(transport=transport)
+    provider = CookieDouyinProvider(cookie="sessionid=expired", client=client)
+
+    with pytest.raises(DouyinAuthError):
+        provider.fetch_channel_videos("https://www.douyin.com/user/MS4wLjABAAAA_abc", min_likes=1000)
+
+
+def test_cookie_provider_download_video_falls_back_to_yt_dlp(tmp_path: Path):
+    transport = httpx.MockTransport(lambda request: httpx.Response(403, text="Forbidden"))
+    client = httpx.Client(transport=transport)
+    provider = CookieDouyinProvider(cookie="sessionid=abc", client=client)
+    meta = DouyinVideoMeta(
+        douyin_id="73123456789",
+        title="Test",
+        like_count=60000,
+        duration_sec=20.0,
+        video_url="https://v.douyin/play/73123456789.mp4",
+    )
+    dest = tmp_path / "video.mp4"
+
+    def fake_run(cmd, check, capture_output, text):
+        assert cmd[0] == "yt-dlp"
+        dest.write_bytes(b"fake-mp4-bytes")
+
+    with patch("backend.providers.douyin.cookie_provider.subprocess.run", side_effect=fake_run) as mock_run:
+        result = provider.download_video(meta, dest)
+        assert result == dest
+        assert dest.read_bytes() == b"fake-mp4-bytes"
+        assert mock_run.called
+
+
+def test_api_provider_fetch_channel_unwraps_data_and_filters():
+    payload = {
+        "code": 200,
+        "data": {
+            "status_code": 0,
+            "has_more": 0,
+            "max_cursor": "0",
+            "aweme_list": [
+                {
+                    "aweme_id": "99",
+                    "aweme_type": 0,
+                    "desc": "API video",
+                    "statistics": {"digg_count": 75000},
+                    "video": {
+                        "duration": 25000,
+                        "play_addr": {"url_list": ["https://v.douyin/playwm/99.mp4"]},
+                    },
+                }
+            ],
+        },
+    }
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    client = httpx.Client(transport=transport)
+    provider = ApiDouyinProvider(
+        base_url="https://api.example.com",
+        api_key="secret-key",
+        client=client,
+    )
+
+    page = provider.fetch_channel_videos("https://www.douyin.com/user/MS4wLjABAAAA_abc", min_likes=50000)
+    assert [v.douyin_id for v in page.videos] == ["99"]
+    assert page.videos[0].video_url == "https://v.douyin/play/99.mp4"
+
+
+def test_get_douyin_provider_factory():
+    cookie_provider = get_douyin_provider(AppSettings(douyin_provider="cookie", douyin_cookie="a=b"))
+    assert isinstance(cookie_provider, CookieDouyinProvider)
+
+    api_provider = get_douyin_provider(
+        AppSettings(
+            douyin_provider="api",
+            douyin_api_base_url="https://api.example.com",
+            douyin_api_key="key123",
+        )
+    )
+    assert isinstance(api_provider, ApiDouyinProvider)
+
+    with pytest.raises(ValueError):
+        get_douyin_provider(AppSettings(douyin_provider="unknown"))
