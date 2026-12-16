@@ -170,3 +170,31 @@ def test_render_shorts_video_boxblur_small_and_multiple_of_four_boxes(tmp_path: 
         output_mp4=out_tiny,
     )
     assert result_tiny.exists() and result_tiny.stat().st_size > 1000
+
+
+def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
+    raw_vid = tmp_path / "landscape.mp4"
+    audio = tmp_path / "mixed.m4a"
+    out_mp4 = tmp_path / "landscape_out.mp4"
+    sub_png = tmp_path / "sub0.png"
+
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=size=960x540:rate=30:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(raw_vid)],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", str(audio)], check=True, capture_output=True)
+    render_subtitle_png("ซับไทยสำหรับวิดีโอแนวนอน 16:9", sub_png, frame_width=960, font_path=resolve_thai_font(), font_size=28)
+    segs = [Segment(index=0, start_sec=0.1, end_sec=0.9, zh_text="横屏测试", th_text="ซับไทยสำหรับวิดีโอแนวนอน 16:9")]
+
+    result = render_shorts_video(
+        raw_video=raw_vid,
+        mixed_audio=audio,
+        segments=segs,
+        subtitle_pngs=[(sub_png, 0.1, 0.9)],
+        blur_box=BlurBox(enabled=True, x_pct=0.10, y_pct=0.80, w_pct=0.80, h_pct=0.14),
+        output_mp4=out_mp4,
+    )
+    assert result.exists() and result.stat().st_size > 1000
+    w, h = extract_preview_frame(result, tmp_path / "out_frame.jpg", at_sec=0.5)
+    assert (w, h) == (960, 540)

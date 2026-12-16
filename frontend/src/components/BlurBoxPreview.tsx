@@ -70,6 +70,10 @@ export function BlurBoxPreview({
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [showSubPreview, setShowSubPreview] = useState(true)
+  const [mediaDims, setMediaDims] = useState<{ w: number; h: number }>({ w: 9, h: 16 })
+
+  const isLandscape = mediaDims.w > mediaDims.h
+  const stageMaxW = isLandscape ? 'max-w-full' : 'max-w-[340px]'
 
   useEffect(() => {
     const vid = videoRef.current
@@ -244,10 +248,11 @@ export function BlurBoxPreview({
         </div>
       </div>
 
-      {/* 9:16 Stage */}
+      {/* Adaptive Aspect-Ratio Stage (9:16, 16:9, or native video dimensions) */}
       <div
         ref={stageRef}
-        className="relative mx-auto w-full max-w-[340px] aspect-[9/16] overflow-hidden rounded-2xl border border-slate-800 bg-black shadow-2xl select-none touch-none"
+        style={{ aspectRatio: `${mediaDims.w} / ${mediaDims.h}` }}
+        className={`relative mx-auto w-full ${stageMaxW} overflow-hidden rounded-2xl border border-slate-800 bg-black shadow-2xl select-none touch-none`}
       >
         {rawMediaUrl ? (
           <video
@@ -256,12 +261,24 @@ export function BlurBoxPreview({
             poster={poster}
             playsInline
             preload="metadata"
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget
+              if (v.videoWidth > 0 && v.videoHeight > 0) {
+                setMediaDims({ w: v.videoWidth, h: v.videoHeight })
+              }
+            }}
             className="h-full w-full object-contain bg-black"
           />
         ) : poster ? (
           <img
             src={poster}
             alt="Khung hình xem trước"
+            onLoad={(e) => {
+              const img = e.currentTarget
+              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                setMediaDims({ w: img.naturalWidth, h: img.naturalHeight })
+              }
+            }}
             className="h-full w-full object-contain bg-black"
           />
         ) : (
@@ -360,7 +377,10 @@ export function BlurBoxPreview({
 
         {/* Live Thai Subtitle Preview */}
         {showSubPreview && (
-          <div className="pointer-events-none absolute inset-x-3 bottom-[12%] z-30 flex justify-center">
+          <div
+            style={{ top: isLandscape ? '86%' : '75%' }}
+            className="pointer-events-none absolute inset-x-3 z-30 flex -translate-y-1/2 justify-center"
+          >
             <div
               className="max-w-[92%] rounded-lg bg-black/60 px-3 py-1.5 text-center text-sm font-bold leading-snug text-amber-300 shadow-lg"
               style={{
@@ -375,7 +395,7 @@ export function BlurBoxPreview({
 
       {/* External Video Playback Bar (avoids pointer conflict with blur box) */}
       {rawMediaUrl && (
-        <div className="mx-auto flex w-full max-w-[340px] items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2">
+        <div className={`mx-auto flex w-full ${stageMaxW} items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2`}>
           <button
             type="button"
             onClick={togglePlay}

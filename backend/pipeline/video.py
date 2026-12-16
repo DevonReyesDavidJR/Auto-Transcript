@@ -77,7 +77,7 @@ def render_shorts_video(
     subtitle_pngs: list[tuple[Path, float, float]],
     blur_box: BlurBox,
     output_mp4: Path,
-    sub_y_pct: float = 0.75,
+    sub_y_pct: float | None = None,
 ) -> Path:
     """Composite optional region boxblur, timed Thai PNG subtitles, and mixed audio into H.264 MP4."""
     if not raw_video.is_file():
@@ -91,6 +91,7 @@ def render_shorts_video(
 
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     vid_w, vid_h = _probe_video_dimensions(raw_video)
+    resolved_sub_y = sub_y_pct if sub_y_pct is not None else (0.86 if vid_w > vid_h else 0.75)
 
     cmd: list[str] = ["ffmpeg", "-y", "-i", str(raw_video), "-i", str(mixed_audio)]
     for png_path, _, _ in subtitle_pngs:
@@ -118,7 +119,7 @@ def render_shorts_video(
         end = max(start, end_sec)
         next_v = f"v{idx + 1}"
         filter_parts.append(
-            f"[{current_v}][{idx + 2}:v]overlay=(W-w)/2:H*{sub_y_pct:.4f}-h/2:"
+            f"[{current_v}][{idx + 2}:v]overlay=(W-w)/2:H*{resolved_sub_y:.4f}-h/2:"
             f"enable='between(t,{start:.3f},{end:.3f})'[{next_v}]"
         )
         current_v = next_v

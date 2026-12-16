@@ -30,20 +30,19 @@ from backend.providers.ai import (
 from backend.providers.douyin import get_douyin_provider
 
 
-def _resolve_frame_width(video: Video, raw_path: Path) -> int:
+def _resolve_frame_dimensions(video: Video, raw_path: Path) -> tuple[int, int]:
     if video.preview_frame_path:
         preview = Path(video.preview_frame_path)
         if preview.is_file():
             try:
                 with Image.open(preview) as img:
-                    return img.width
+                    return img.width, img.height
             except OSError:
                 pass
     try:
-        width, _ = _probe_video_dimensions(raw_path)
-        return width
+        return _probe_video_dimensions(raw_path)
     except (OSError, ValueError, subprocess.CalledProcessError):
-        return 1080
+        return 1080, 1920
 
 
 class PipelineOrchestrator:
@@ -222,7 +221,8 @@ class PipelineOrchestrator:
             step = "Rendering Thai subtitles and final video"
             self.db.update_job(job_id, "running", progress, step)
 
-            frame_width = _resolve_frame_width(video, raw_path)
+            frame_width, frame_height = _resolve_frame_dimensions(video, raw_path)
+            sub_font_size = max(28, min(64, round(min(frame_width, frame_height) * 0.044)))
             font_path = resolve_thai_font()
             subs_dir = work_dir / "subtitles"
             subs_dir.mkdir(parents=True, exist_ok=True)
@@ -237,6 +237,7 @@ class PipelineOrchestrator:
                     png_path,
                     frame_width=frame_width,
                     font_path=font_path,
+                    font_size=sub_font_size,
                 )
                 start_sec = placement.target_start_sec
                 end_sec = max(seg.end_sec, placement.target_end_sec)

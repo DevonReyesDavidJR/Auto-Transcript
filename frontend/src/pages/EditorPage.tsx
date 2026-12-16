@@ -481,8 +481,8 @@ export function EditorPage({
       )}
 
       {/* Main 2-Column Workspace */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[360px_1fr] xl:grid-cols-[380px_1fr]">
-        {/* Left: 9:16 Blur Box & Output Video Player */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(360px,460px)_1fr] xl:grid-cols-[minmax(380px,500px)_1fr]">
+        {/* Left: Adaptive Blur Box & Output Video Player */}
         <div className="space-y-4">
           {video.output_media_url && (
             <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-1">
@@ -506,26 +506,26 @@ export function EditorPage({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Shorts đã xuất
+                Video đã xuất
               </button>
             </div>
           )}
 
           {previewMode === 'exported' && video.output_media_url ? (
             <div className="flex flex-col items-center gap-3">
-              <div className="w-full max-w-[340px] aspect-[9/16] overflow-hidden rounded-2xl border border-emerald-500/40 bg-black shadow-2xl">
+              <div className="w-full overflow-hidden rounded-2xl border border-emerald-500/40 bg-black shadow-2xl">
                 <video
                   key={video.updated_at}
                   src={`${video.output_media_url}?v=${encodeURIComponent(video.updated_at)}`}
                   controls
                   playsInline
-                  className="h-full w-full object-contain"
+                  className="mx-auto max-h-[600px] w-full object-contain"
                 />
               </div>
               <button
                 type="button"
                 onClick={handleOpenOutputFolder}
-                className="inline-flex w-full max-w-[340px] items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-500"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-500"
               >
                 <FolderOpen className="h-4 w-4" />
                 <span>Mở thư mục xuất</span>
