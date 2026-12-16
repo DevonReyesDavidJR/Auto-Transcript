@@ -21,6 +21,8 @@ class AppSettings(BaseModel):
     translation_provider: str = "local"
     openai_api_key: str = ""
     gemini_api_key: str = ""
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen2.5:7b"
     output_resolution: str = "1080p"  # "original" | "1080p" | "2160p"
     default_blur_box: BlurBox = Field(default_factory=BlurBox)
     auto_scan_interval_hours: int = 0

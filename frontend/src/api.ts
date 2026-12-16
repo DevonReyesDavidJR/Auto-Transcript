@@ -18,6 +18,8 @@ export interface AppSettings {
   translation_provider: string
   openai_api_key: string
   gemini_api_key: string
+  ollama_base_url: string
+  ollama_model: string
   output_resolution: string
   default_blur_box: BlurBox
   auto_scan_interval_hours: number

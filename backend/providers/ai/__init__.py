@@ -1,5 +1,10 @@
 from backend.models import AppSettings
-from backend.providers.ai.asr import FasterWhisperASR, FunASRParaformer, OpenAIWhisperASR
+from backend.providers.ai.asr import (
+    FasterWhisperASR,
+    FunASRParaformer,
+    OpenAIWhisperASR,
+    SherpaSenseVoiceASR,
+)
 from backend.providers.ai.base import (
     ASRProvider,
     ProviderConfigError,
@@ -9,6 +14,7 @@ from backend.providers.ai.local import LocalTranslator
 from backend.providers.ai.translate import (
     FreeGoogleTranslator,
     GeminiTranslator,
+    OllamaTranslator,
     OpenAITranslator,
 )
 
@@ -32,7 +38,7 @@ def _validate_asr(settings: AppSettings) -> None:
 
 
 def _validate_translation(settings: AppSettings) -> None:
-    if settings.translation_provider in ("local", "google_free"):
+    if settings.translation_provider in ("local", "google_free", "ollama"):
         return
     if settings.translation_provider == "gemini":
         _require_key(settings.gemini_api_key, "Gemini")
@@ -55,6 +61,8 @@ def get_asr_provider(settings: AppSettings) -> ASRProvider:
     if settings.asr_provider == "faster_whisper":
         if settings.whisper_model == "paraformer-zh":
             return FunASRParaformer()
+        if settings.whisper_model == "sensevoice-onnx":
+            return SherpaSenseVoiceASR()
         return FasterWhisperASR(model_size=settings.whisper_model)
     return OpenAIWhisperASR(api_key=settings.openai_api_key.strip())
 
@@ -65,6 +73,11 @@ def get_translation_provider(settings: AppSettings) -> TranslationProvider:
         return LocalTranslator()
     if settings.translation_provider == "google_free":
         return FreeGoogleTranslator()
+    if settings.translation_provider == "ollama":
+        return OllamaTranslator(
+            base_url=settings.ollama_base_url,
+            model=settings.ollama_model,
+        )
     if settings.translation_provider == "gemini":
         return GeminiTranslator(api_key=settings.gemini_api_key.strip())
     return OpenAITranslator(api_key=settings.openai_api_key.strip())
@@ -77,9 +90,11 @@ __all__ = [
     "FunASRParaformer",
     "GeminiTranslator",
     "LocalTranslator",
+    "OllamaTranslator",
     "OpenAITranslator",
     "OpenAIWhisperASR",
     "ProviderConfigError",
+    "SherpaSenseVoiceASR",
     "TranslationProvider",
     "get_asr_provider",
     "get_translation_provider",

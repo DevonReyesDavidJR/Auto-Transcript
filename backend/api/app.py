@@ -83,11 +83,13 @@ class TitleUpdateRequest(BaseModel):
 
 
 class PrepareRequest(BaseModel):
-    whisper_model: Literal["paraformer-zh", "base", "small", "medium", "large-v3", "large-v3-turbo"] | None = None
+    whisper_model: Literal[
+        "paraformer-zh", "sensevoice-onnx", "base", "small", "medium", "large-v3", "large-v3-turbo"
+    ] | None = None
 
 
 class RetranslateRequest(BaseModel):
-    translation_provider: Literal["local", "gemini", "openai", "google_free"]
+    translation_provider: Literal["local", "ollama", "gemini", "openai", "google_free"]
 
 
 class RenderRequest(BaseModel):

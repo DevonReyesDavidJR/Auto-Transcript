@@ -587,8 +587,9 @@ export function EditorPage({
                     className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                   >
                     <option value="paraformer-zh">FunASR Paraformer-zh — Chuẩn tiếng Trung nhất (Alibaba, khuyên dùng)</option>
-                    <option value="large-v3">Whisper large-v3 (MLX GPU) — Hợp nhiều phương ngữ / nhạc nền lớn</option>
-                    <option value="large-v3-turbo">Whisper large-v3-turbo (MLX GPU) — Nhanh &amp; chuẩn</option>
+                    <option value="sensevoice-onnx">SenseVoice ONNX (sherpa-onnx) — Siêu nhẹ &amp; nhanh cho Windows</option>
+                    <option value="large-v3">Whisper large-v3 — Hợp nhiều phương ngữ / nhạc nền lớn</option>
+                    <option value="large-v3-turbo">Whisper large-v3-turbo — Nhanh &amp; chuẩn</option>
                     <option value="medium">Whisper medium — Cân bằng</option>
                     <option value="small">Whisper small — Nhẹ</option>
                     <option value="base">Whisper base — Rất nhẹ</option>
@@ -622,6 +623,7 @@ export function EditorPage({
                       className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                     >
                       <option value="local">Hy-MT3 1.8B · MLX (chạy trên Mac, miễn phí)</option>
+                      <option value="ollama">Ollama GGUF · Qwen2.5 / Hunyuan-MT (Offline Windows &amp; Mac)</option>
                       <option value="gemini">Google Gemini (cần API key)</option>
                       <option value="openai">OpenAI (cần API key, trả phí)</option>
                       <option value="google_free">Google Translate (miễn phí)</option>

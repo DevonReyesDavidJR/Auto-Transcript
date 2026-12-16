@@ -228,3 +228,48 @@ class OpenAITranslator(TranslationProvider):
             return response.choices[0].message.content or ""
 
         return _translate_in_llm_batches(segments, _call)
+
+
+class OllamaTranslator(TranslationProvider):
+    """Offline Chinese -> Thai translation via local Ollama (Qwen2.5 / Hunyuan-MT GGUF) on Windows & macOS."""
+
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:11434",
+        model: str = "qwen2.5:7b",
+        timeout: float = 120.0,
+    ) -> None:
+        self.base_url = (base_url or "http://127.0.0.1:11434").rstrip("/")
+        self.model = (model or "qwen2.5:7b").strip()
+        self.timeout = timeout
+
+    def translate_segments(self, segments: list[Segment]) -> list[Segment]:
+        if not segments:
+            return []
+
+        def _call(batch: list[Segment]) -> str:
+            try:
+                resp = httpx.post(
+                    f"{self.base_url}/api/chat",
+                    json={
+                        "model": self.model,
+                        "stream": False,
+                        "options": {"temperature": 0.1},
+                        "messages": [
+                            {"role": "system", "content": _LLM_SYSTEM_PROMPT},
+                            {"role": "user", "content": _build_llm_payload(batch)},
+                        ],
+                    },
+                    timeout=self.timeout,
+                )
+                resp.raise_for_status()
+            except httpx.HTTPError as exc:
+                raise RuntimeError(
+                    f"Không kết nối được Ollama ({self.base_url}, model {self.model}). "
+                    f"Hãy mở Ollama và chạy: ollama pull {self.model}"
+                ) from exc
+            data = resp.json()
+            message = data.get("message") if isinstance(data, dict) else None
+            return str((message or {}).get("content") or "")
+
+        return _translate_in_llm_batches(segments, _call, batch_size=20)

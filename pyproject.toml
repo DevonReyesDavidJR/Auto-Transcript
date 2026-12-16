@@ -25,6 +25,7 @@ dependencies = [
     "funasr>=1.4.29",
     "modelscope>=1.40.3",
     "setuptools>=70,<81",
+    "sherpa-onnx>=2.0.4",
 ]
 
 [dependency-groups]

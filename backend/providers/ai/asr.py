@@ -1,4 +1,5 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 import platform
 import re
@@ -11,6 +12,8 @@ from backend.providers.ai.base import ASRProvider
 
 _WHISPER_MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
 _FUNASR_MODEL_CACHE: dict[str, Any] = {}
+_SHERPA_MODEL_CACHE: dict[str, Any] = {}
+_SHERPA_SENSEVOICE_REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 
 
 @lru_cache(maxsize=1)
@@ -215,6 +218,144 @@ class FunASRParaformer(ASRProvider):
                     segments.append(
                         Segment(index=len(segments), start_sec=s_sec, end_sec=e_sec, zh_text=chunk)
                     )
+        return segments
+
+
+def _detect_speech_windows(wav_path: Path, total_sec: float) -> list[tuple[float, float]]:
+    """Split audio into speech windows via FFmpeg silencedetect (2-10s chunks)."""
+    proc = subprocess.run(
+        [
+            "ffmpeg",
+            "-i",
+            str(wav_path),
+            "-af",
+            "silencedetect=noise=-35dB:d=0.35",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    silences: list[tuple[float, float]] = []
+    cur_start: float | None = None
+    for line in (proc.stderr or "").splitlines():
+        m_start = re.search(r"silence_start:\s*([0-9.]+)", line)
+        if m_start:
+            cur_start = float(m_start.group(1))
+            continue
+        m_end = re.search(r"silence_end:\s*([0-9.]+)", line)
+        if m_end and cur_start is not None:
+            silences.append((cur_start, float(m_end.group(1))))
+            cur_start = None
+    if cur_start is not None and total_sec > cur_start:
+        silences.append((cur_start, total_sec))
+
+    raw_windows: list[tuple[float, float]] = []
+    cursor = 0.0
+    for s_start, s_end in silences:
+        if s_start - cursor >= 0.25:
+            raw_windows.append((cursor, s_start))
+        cursor = max(cursor, s_end)
+    if total_sec - cursor >= 0.25:
+        raw_windows.append((cursor, total_sec))
+    if not raw_windows and total_sec > 0:
+        raw_windows = [(0.0, total_sec)]
+
+    # Cap each window to <= 12s so SenseVoice stays crisp and responsive
+    windows: list[tuple[float, float]] = []
+    for w_start, w_end in raw_windows:
+        pos = w_start
+        while w_end - pos > 12.0:
+            windows.append((pos, pos + 10.0))
+            pos += 10.0
+        if w_end - pos >= 0.2:
+            windows.append((pos, w_end))
+    return windows
+
+
+class SherpaSenseVoiceASR(ASRProvider):
+    """Lightweight ONNX SenseVoice ASR (Alibaba) via sherpa-onnx — fast on Windows CPU & GPU."""
+
+    def __init__(self, repo_id: str = _SHERPA_SENSEVOICE_REPO) -> None:
+        self.repo_id = repo_id
+        self._recognizer: Any = None
+
+    def _get_recognizer(self) -> Any:
+        if self._recognizer is None:
+            import sherpa_onnx
+            from huggingface_hub import snapshot_download
+
+            if self.repo_id in _SHERPA_MODEL_CACHE:
+                self._recognizer = _SHERPA_MODEL_CACHE[self.repo_id]
+            else:
+                model_dir = Path(
+                    snapshot_download(
+                        self.repo_id,
+                        allow_patterns=["model.int8.onnx", "model.onnx", "tokens.txt"],
+                    )
+                )
+                model_file = model_dir / "model.int8.onnx"
+                if not model_file.is_file():
+                    model_file = model_dir / "model.onnx"
+                tokens_file = model_dir / "tokens.txt"
+                self._recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                    model=str(model_file),
+                    tokens=str(tokens_file),
+                    language="zh",
+                    use_itn=True,
+                    num_threads=max(2, min(8, (os.cpu_count() or 4))),
+                )
+                _SHERPA_MODEL_CACHE[self.repo_id] = self._recognizer
+        return self._recognizer
+
+    def transcribe(self, audio_path: Path) -> list[Segment]:
+        import wave
+        import numpy as np
+
+        recognizer = self._get_recognizer()
+        with tempfile.TemporaryDirectory(prefix="sherpa_") as tmp_dir:
+            wav_path = Path(tmp_dir) / "audio_16k.wav"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(audio_path),
+                    "-vn",
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    "-acodec",
+                    "pcm_s16le",
+                    str(wav_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            with wave.open(str(wav_path), "rb") as wf:
+                sr = wf.getframerate()
+                pcm = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+            total_sec = len(pcm) / float(sr) if sr > 0 else 0.0
+            windows = _detect_speech_windows(wav_path, total_sec)
+
+        segments: list[Segment] = []
+        for w_start, w_end in windows:
+            i0 = max(0, int(w_start * sr))
+            i1 = min(len(pcm), int(w_end * sr))
+            if i1 - i0 < int(sr * 0.15):
+                continue
+            stream = recognizer.create_stream()
+            stream.accept_waveform(sr, pcm[i0:i1])
+            recognizer.decode_stream(stream)
+            raw_text = str(getattr(stream.result, "text", "")).strip()
+            for s_sec, e_sec, chunk in _split_punctuated_chinese(raw_text, w_start, w_end):
+                segments.append(
+                    Segment(index=len(segments), start_sec=s_sec, end_sec=e_sec, zh_text=chunk)
+                )
         return segments
 
 

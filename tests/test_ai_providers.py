@@ -285,3 +285,23 @@ def test_funasr_paraformer_parses_sentence_info_and_normalizes_chinese(tmp_path:
     assert len(segs) == 2
     assert segs[0] == Segment(index=0, start_sec=0.5, end_sec=2.3, zh_text="欢迎来到这里。")
     assert segs[1] == Segment(index=1, start_sec=2.5, end_sec=4.1, zh_text="今天做鸡蛋面！")
+
+
+def test_sherpa_sensevoice_and_ollama_provider_resolution_and_translation():
+    from backend.providers.ai import OllamaTranslator, SherpaSenseVoiceASR
+
+    s_asr = AppSettings(whisper_model="sensevoice-onnx")
+    assert isinstance(get_asr_provider(s_asr), SherpaSenseVoiceASR)
+
+    s_mt = AppSettings(translation_provider="ollama", ollama_model="qwen2.5:7b")
+    translator = get_translation_provider(s_mt)
+    assert isinstance(translator, OllamaTranslator)
+
+    segs = [Segment(index=0, start_sec=0.0, end_sec=2.0, zh_text="你好")]
+    fake_resp = MagicMock()
+    fake_resp.json.return_value = {"message": {"content": '[{"index": 0, "th_text": "สวัสดี"}]'}}
+    fake_resp.raise_for_status = MagicMock()
+    with patch("backend.providers.ai.translate.httpx.post", return_value=fake_resp) as mock_post:
+        out = translator.translate_segments(segs)
+    assert out[0].th_text == "สวัสดี"
+    assert mock_post.call_args.kwargs["json"]["model"] == "qwen2.5:7b"

@@ -288,8 +288,9 @@ export function SettingsPage() {
               onChange={(e) => updateField('whisper_model', e.target.value)}
             >
               <option value="paraformer-zh">FunASR Paraformer-zh (Alibaba — Chuẩn tiếng Trung nhất)</option>
-              <option value="large-v3">Whisper large-v3 · MLX GPU</option>
-              <option value="large-v3-turbo">Whisper large-v3-turbo · MLX GPU</option>
+              <option value="sensevoice-onnx">SenseVoice ONNX (sherpa-onnx — Siêu nhẹ &amp; nhanh cho Windows)</option>
+              <option value="large-v3">Whisper large-v3</option>
+              <option value="large-v3-turbo">Whisper large-v3-turbo</option>
               <option value="medium">Whisper medium</option>
               <option value="small">Whisper small</option>
               <option value="base">Whisper base</option>
@@ -304,12 +305,45 @@ export function SettingsPage() {
               onChange={(e) => updateField('translation_provider', e.target.value)}
             >
               <option value="local">Hy-MT3 1.8B · MLX (chạy trên Mac, miễn phí)</option>
+              <option value="ollama">Ollama GGUF · Qwen2.5 / Hunyuan-MT (Offline Windows &amp; Mac)</option>
               <option value="gemini">Google Gemini (dịch ngữ cảnh tự nhiên — khuyên dùng)</option>
               <option value="openai">OpenAI GPT-4o-mini (trả phí)</option>
               <option value="google_free">Google Translate (miễn phí, dịch sát chữ)</option>
             </select>
           </label>
         </div>
+
+        {settings.translation_provider === 'ollama' && (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label htmlFor="ollama-model" className="mb-1.5 block text-xs font-medium text-zinc-300">
+                Tên model Ollama (VD: qwen2.5:7b, hunyuan-mt, qwen3:8b)
+              </label>
+              <input
+                id="ollama-model"
+                type="text"
+                value={settings.ollama_model}
+                onChange={(e) => updateField('ollama_model', e.target.value.trim())}
+                placeholder="qwen2.5:7b"
+                className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="ollama-url" className="mb-1.5 block text-xs font-medium text-zinc-300">
+                Địa chỉ Ollama cục bộ
+              </label>
+              <input
+                id="ollama-url"
+                type="url"
+                value={settings.ollama_base_url}
+                onChange={(e) => updateField('ollama_base_url', e.target.value.trim())}
+                placeholder="http://127.0.0.1:11434"
+                className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
+              />
+            </div>
+          </div>
+        )}
 
         {settings.translation_provider === 'gemini' && (
           <div>

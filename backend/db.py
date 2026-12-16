@@ -459,7 +459,7 @@ class Database:
             tp = fallback_tp
         elif tp == "local" and platform.system() != "Darwin":
             tp = "google_free"
-        elif tp not in ("local", "gemini", "openai", "google_free"):
+        elif tp not in ("local", "gemini", "openai", "google_free", "ollama"):
             tp = fallback_tp
         return settings.model_copy(update={
             "asr_provider": "faster_whisper",
