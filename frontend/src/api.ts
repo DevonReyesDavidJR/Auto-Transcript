@@ -217,6 +217,10 @@ export const api = {
     request<{ job_id: string }>(`/api/videos/${videoId}/prepare`, {
       method: 'POST',
     }),
+  downloadPreview: (videoId: number) =>
+    request<VideoDetail>(`/api/videos/${videoId}/download-preview`, {
+      method: 'POST',
+    }),
   renderVideo: (
     videoId: number,
     payload: {

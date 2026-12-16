@@ -396,9 +396,17 @@ class Database:
         if row is None:
             return AppSettings()
         settings = AppSettings.model_validate_json(row["payload_json"])
+        # Keep a hosted translator only while its API key is present; otherwise fall back to the local model.
+        tp = settings.translation_provider
+        if tp == "gemini" and not settings.gemini_api_key.strip():
+            tp = "local"
+        elif tp == "openai" and not settings.openai_api_key.strip():
+            tp = "local"
+        elif tp not in ("local", "gemini", "openai", "google_free"):
+            tp = "local"
         # Older databases can point to hosted providers. Only an explicitly chosen Edge voice is online.
         return settings.model_copy(update={
-            "asr_provider": "faster_whisper", "translation_provider": "local",
+            "asr_provider": "faster_whisper", "translation_provider": tp,
             "tts_provider": "edge_tts" if settings.tts_voice in EDGE_VOICES else "local",
             "tts_voice": settings.tts_voice if settings.tts_voice in (*THAI_VOICES, *EDGE_VOICES) else "Kanya",
         })

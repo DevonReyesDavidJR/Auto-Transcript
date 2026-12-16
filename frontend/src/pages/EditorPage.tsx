@@ -45,6 +45,8 @@ export function EditorPage({
   const [savingSegments, setSavingSegments] = useState(false)
   const [savingBlur, setSavingBlur] = useState(false)
   const [blurSavedAt, setBlurSavedAt] = useState<number | null>(null)
+  const [downloadingPreview, setDownloadingPreview] = useState(false)
+  const autoPreviewedIdRef = useRef<number | null>(null)
 
   const [activeJob, setActiveJob] = useState<JobState | null>(null)
   const pollTimerRef = useRef<number | null>(null)
@@ -76,6 +78,20 @@ export function EditorPage({
     return detail
   }, [])
 
+  const handleDownloadPreview = useCallback(async (id: number) => {
+    setDownloadingPreview(true)
+    setError(null)
+    try {
+      const detail = await api.downloadPreview(id)
+      setVideo(detail)
+      setNotice('Đã tải video gốc để xem trước. Bạn có thể tua và căn vùng làm mờ ngay.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể tải video xem trước.')
+    } finally {
+      setDownloadingPreview(false)
+    }
+  }, [])
+
   useEffect(() => {
     let cancelled = false
     async function init() {
@@ -98,6 +114,16 @@ export function EditorPage({
           const detail = await loadVideoDetail(targetId)
           if (cancelled) return
           setPreviewMode(detail.output_media_url && detail.status === 'exported' ? 'exported' : 'original')
+          // Cover thumbnails can have a different aspect ratio than the real video, so fetch the real one.
+          if (
+            !detail.raw_media_url &&
+            detail.status !== 'preparing' &&
+            detail.status !== 'rendering' &&
+            autoPreviewedIdRef.current !== detail.id
+          ) {
+            autoPreviewedIdRef.current = detail.id
+            void handleDownloadPreview(detail.id)
+          }
         } else {
           setVideo(null)
           setSegments([])
@@ -114,7 +140,7 @@ export function EditorPage({
     return () => {
       cancelled = true
     }
-  }, [videoId, loadVideoDetail, onSelectVideo, stopPolling])
+  }, [videoId, loadVideoDetail, onSelectVideo, stopPolling, handleDownloadPreview])
 
   // Auto-pause video when segment playback reaches end_sec
   useEffect(() => {
@@ -573,6 +599,8 @@ export function EditorPage({
               subtitleText={activeSegment?.th_text ?? ''}
               saving={savingBlur}
               savedAt={blurSavedAt}
+              downloadingPreview={downloadingPreview}
+              onDownloadPreview={() => void handleDownloadPreview(video.id)}
               onChange={handleBlurChange}
               onCommit={handleBlurCommit}
             />
@@ -677,6 +705,22 @@ export function EditorPage({
                   >
                     <Download className="h-3.5 w-3.5" />
                     <span>Tải &amp; Dịch video này</span>
+                  </button>
+                )}
+
+                {!video.raw_media_url && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadPreview(video.id)}
+                    disabled={downloadingPreview || isJobRunning}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700 disabled:opacity-50"
+                  >
+                    {downloadingPreview ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Film className="h-3.5 w-3.5" />
+                    )}
+                    <span>Xem trước video</span>
                   </button>
                 )}
 

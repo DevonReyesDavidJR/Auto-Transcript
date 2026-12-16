@@ -23,9 +23,10 @@ from backend.config import (
     PROJECT_ROOT,
 )
 from backend.db import Database
-from backend.models import AppSettings, BlurBox, Channel, EDGE_VOICES, JobState, Segment, THAI_VOICES, Video
+from backend.models import AppSettings, BlurBox, Channel, DouyinVideoMeta, EDGE_VOICES, JobState, Segment, THAI_VOICES, Video
 from backend.pipeline.orchestrator import PipelineOrchestrator
 from backend.pipeline.timing import annotate_estimated_overflow
+from backend.pipeline.video import extract_preview_frame
 from backend.providers.ai import ProviderConfigError, get_tts_provider, validate_provider_settings
 from backend.providers.douyin import (
     CookieDouyinProvider,
@@ -339,6 +340,42 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
         db.update_video_status(video_id, video.status, blur_box=blur_box)
+        updated = db.get_video(video_id)
+        assert updated is not None
+        return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]
+
+    @app.post("/api/videos/{video_id}/download-preview", response_model=VideoDetailResponse)
+    def download_preview(video_id: int) -> VideoDetailResponse:
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+
+        if video.raw_path and Path(video.raw_path).is_file():
+            raw_path = Path(video.raw_path)
+        else:
+            meta = DouyinVideoMeta(
+                douyin_id=video.douyin_id,
+                title=video.title,
+                like_count=video.like_count,
+                duration_sec=video.duration_sec,
+                cover_url=video.cover_url,
+                video_url=video.video_url,
+            )
+            dest = paths.raw_dir / f"{video.douyin_id}.mp4"
+            downloaded = get_douyin_provider(db.get_settings()).download_video(meta, dest)
+            raw_path = downloaded if isinstance(downloaded, Path) else dest
+
+        preview_path = paths.work_dir / str(video_id) / "preview.jpg"
+        if not preview_path.is_file():
+            try:
+                extract_preview_frame(raw_path, preview_path)
+            except Exception:
+                pass  # The video itself still loads without a poster frame.
+
+        fields: dict[str, Any] = {"raw_path": str(raw_path)}
+        if preview_path.is_file():
+            fields["preview_frame_path"] = str(preview_path)
+        db.update_video_status(video_id, video.status, **fields)
         updated = db.get_video(video_id)
         assert updated is not None
         return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]

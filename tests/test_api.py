@@ -379,3 +379,58 @@ def test_voice_choice_is_saved_and_previewed(tmp_path, monkeypatch):
     assert spoken == [(KanyaTTS, "ไข่", "Kanya cao"), (EdgeTTSProvider, "ไข่", edge)]
     assert client.get("/api/tts/preview", params={"text": "ไข่", "voice": "x"}).status_code == 422
     assert client.get("/api/tts/preview", params={"text": " ", "voice": "Kanya"}).status_code == 422
+
+
+def test_gemini_translator_setting_persists_when_key_is_present(tmp_path: Path):
+    from backend.providers.ai import get_translation_provider
+    from backend.providers.ai.translate import GeminiTranslator
+
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+
+    resp = client.put(
+        "/api/settings",
+        json={"translation_provider": "gemini", "gemini_api_key": "AIza-test-key"},
+    )
+    assert resp.status_code == 200
+
+    saved = client.get("/api/settings").json()
+    assert saved["translation_provider"] == "gemini"
+    assert saved["gemini_api_key"] == "AIza-test-key"
+    assert isinstance(get_translation_provider(app.state.db.get_settings()), GeminiTranslator)
+
+
+def test_download_preview_populates_media_urls_without_changing_status(tmp_path: Path, monkeypatch):
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+    video_id = app.state.db.upsert_video(
+        DouyinVideoMeta(
+            douyin_id="7001",
+            title="Preview clip",
+            like_count=1000,
+            duration_sec=20.0,
+            video_url="https://example.com/v.mp4",
+        ),
+        channel_id=None,
+    )
+
+    class FakeProvider:
+        def download_video(self, meta, dest_path):
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dest_path.write_bytes(b"fake-mp4")
+            return dest_path
+
+    def fake_extract(video_path, output_jpg, at_sec=1.0):
+        output_jpg.parent.mkdir(parents=True, exist_ok=True)
+        output_jpg.write_bytes(b"jpg")
+        return 1920, 1080
+
+    monkeypatch.setattr("backend.api.app.get_douyin_provider", lambda _s: FakeProvider())
+    monkeypatch.setattr("backend.api.app.extract_preview_frame", fake_extract)
+
+    resp = client.post(f"/api/videos/{video_id}/download-preview")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "new"
+    assert body["raw_media_url"].startswith("/media/raw/")
+    assert body["preview_frame_url"].startswith("/media/work/")
