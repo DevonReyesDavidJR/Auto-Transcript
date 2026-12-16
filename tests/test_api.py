@@ -468,3 +468,28 @@ def test_prepare_and_render_reject_duplicate_active_jobs_with_409(tmp_path: Path
     app.state.db.update_video_status(video_id, "rendering")
     assert client.post(f"/api/videos/{video_id}/prepare").status_code == 409
     assert client.post(f"/api/videos/{video_id}/render").status_code == 409
+
+
+def test_video_detail_includes_active_job_and_recovers_stale_jobs(tmp_path: Path):
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+    vid = app.state.db.upsert_video(
+        DouyinVideoMeta(douyin_id="9090", title="Running", like_count=500, duration_sec=60.0),
+        channel_id=None,
+    )
+    app.state.db.update_video_status(vid, "preparing")
+    job_id = app.state.db.create_job(vid, "prepare")
+    app.state.db.update_job(job_id, "running", 22, "Đang tải video: 65% (20.0/30.0 MB · 5.0 MB/s)")
+
+    detail = client.get(f"/api/videos/{vid}").json()
+    assert detail["active_job"] is not None
+    assert detail["active_job"]["id"] == job_id
+    assert detail["active_job"]["progress"] == 22
+    assert "65%" in detail["active_job"]["step"]
+
+    # Startup recovery resets orphaned running jobs and preparing videos
+    recovered = app.state.db.recover_stale_jobs()
+    assert recovered >= 2
+    assert app.state.db.get_video(vid).status == "new"
+    assert app.state.db.get_job(job_id).status == "failed"
+    assert client.get(f"/api/videos/{vid}").json()["active_job"] is None

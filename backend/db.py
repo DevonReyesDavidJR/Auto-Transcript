@@ -398,6 +398,52 @@ class Database:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return JobState(**dict(row)) if row else None
 
+    def get_latest_active_job(self, video_id: int) -> JobState | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE video_id = ? AND status IN ('queued', 'running')
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (video_id,),
+            ).fetchone()
+        return JobState(**dict(row)) if row else None
+
+    def recover_stale_jobs(self) -> int:
+        """Reset jobs/videos orphaned by a server restart so they are never stuck forever."""
+        now = _utc_now()
+        with self._connect() as conn:
+            stale_rows = conn.execute(
+                "SELECT id, video_id FROM jobs WHERE status IN ('queued', 'running')"
+            ).fetchall()
+            if stale_rows:
+                conn.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'failed',
+                        error = 'Server restarted while job was running',
+                        updated_at = ?
+                    WHERE status IN ('queued', 'running')
+                    """,
+                    (now,),
+                )
+            stuck_videos = conn.execute(
+                "SELECT id FROM videos WHERE status IN ('preparing', 'rendering')"
+            ).fetchall()
+            for vrow in stuck_videos:
+                vid = int(vrow["id"])
+                has_segs = conn.execute(
+                    "SELECT 1 FROM segments WHERE video_id = ? LIMIT 1", (vid,)
+                ).fetchone()
+                next_status = "review_ready" if has_segs else "new"
+                conn.execute(
+                    "UPDATE videos SET status = ?, updated_at = ? WHERE id = ?",
+                    (next_status, now, vid),
+                )
+            return len(stale_rows) + len(stuck_videos)
+
     def get_settings(self) -> AppSettings:
         with self._connect() as conn:
             row = conn.execute("SELECT payload_json FROM settings WHERE id = 1").fetchone()

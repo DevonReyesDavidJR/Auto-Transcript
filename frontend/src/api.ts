@@ -84,6 +84,7 @@ export interface Segment {
 
 export interface VideoDetail extends Video {
   segments: Segment[]
+  active_job?: JobState | null
 }
 
 export interface JobState {

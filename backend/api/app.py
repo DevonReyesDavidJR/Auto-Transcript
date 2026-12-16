@@ -104,12 +104,14 @@ class VideoResponse(Video):
 
 class VideoDetailResponse(VideoResponse):
     segments: list[Segment] = Field(default_factory=list)
+    active_job: JobState | None = None
 
 
 def _serialize_video(
     video: Video,
     paths: AppPaths,
     segments: list[Segment] | None = None,
+    active_job: JobState | None = None,
 ) -> VideoResponse | VideoDetailResponse:
     media = {
         "raw_media_url": _to_media_url(video.raw_path, paths.raw_dir, "/media/raw"),
@@ -123,7 +125,7 @@ def _serialize_video(
     base = {**video.model_dump(), **media}
     if segments is None:
         return VideoResponse(**base)
-    return VideoDetailResponse(**base, segments=segments)
+    return VideoDetailResponse(**base, segments=segments, active_job=active_job)
 
 
 def _scan_channel_sync(
@@ -165,6 +167,7 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        db.recover_stale_jobs()
         stop_event = asyncio.Event()
 
         async def _auto_scan_loop() -> None:
@@ -315,7 +318,12 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         video = db.get_video(video_id)
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
-        return _serialize_video(video, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]
+        return _serialize_video(
+            video,
+            paths,
+            segments=db.get_segments(video_id),
+            active_job=db.get_latest_active_job(video_id),
+        )  # type: ignore[return-value]
 
     @app.put("/api/videos/{video_id}/segments")
     def update_segments(

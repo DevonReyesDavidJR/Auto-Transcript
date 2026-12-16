@@ -114,6 +114,15 @@ export function EditorPage({
           const detail = await loadVideoDetail(targetId)
           if (cancelled) return
           setPreviewMode(detail.output_media_url && detail.status === 'exported' ? 'exported' : 'original')
+          // Resume live progress bar if a background job is already running (e.g. after Cmd+R or tab switch)
+          if (detail.active_job && (detail.active_job.status === 'queued' || detail.active_job.status === 'running')) {
+            setActiveJob(detail.active_job)
+            startJobPolling(
+              detail.active_job.id,
+              detail.id,
+              detail.active_job.stage === 'render' ? 'render' : 'prepare',
+            )
+          }
           // Cover thumbnails can have a different aspect ratio than the real video, so fetch the real one.
           if (
             !detail.raw_media_url &&
