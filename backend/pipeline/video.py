@@ -99,13 +99,13 @@ def render_shorts_video(
     filter_parts: list[str] = []
     current_v = "0:v"
 
-    if blur_box.enabled:
-        bx = max(0, min(vid_w - 2, round(blur_box.x_pct * vid_w)))
-        by = max(0, min(vid_h - 2, round(blur_box.y_pct * vid_h)))
-        bw = max(2, min(vid_w - bx, round(blur_box.w_pct * vid_w)))
-        bh = max(2, min(vid_h - by, round(blur_box.h_pct * vid_h)))
-        # Clamp boxblur radius to yuv420p chroma plane limit (min(bw, bh) // 4)
-        radius = max(1, min(18, bw // 4, bh // 4))
+    if blur_box.enabled and vid_w >= 6 and vid_h >= 6:
+        bx = max(0, min(vid_w - 6, round(blur_box.x_pct * vid_w)))
+        by = max(0, min(vid_h - 6, round(blur_box.y_pct * vid_h)))
+        bw = max(6, min(vid_w - bx, round(blur_box.w_pct * vid_w)))
+        bh = max(6, min(vid_h - by, round(blur_box.h_pct * vid_h)))
+        # Keep boxblur radius strictly below half the truncated yuv420p chroma plane
+        radius = max(1, min(18, (bw // 2 - 1) // 2, (bh // 2 - 1) // 2))
         filter_parts.append(
             f"[0:v]split[base][blursrc];"
             f"[blursrc]crop={bw}:{bh}:{bx}:{by},boxblur={radius}:2[blurred];"

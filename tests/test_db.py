@@ -189,3 +189,41 @@ def test_app_settings_defaults():
     assert s.ducking_db == -12.0
     assert s.default_blur_box == BlurBox()
     assert s.auto_scan_interval_hours == 0
+
+
+def test_upsert_video_uses_saved_default_blur_box_and_preserves_existing_edits(tmp_path: Path):
+    db = Database(tmp_path / "app.db")
+    db.init_db()
+
+    custom_default = BlurBox(enabled=False, x_pct=0.15, y_pct=0.6, w_pct=0.7, h_pct=0.2)
+    settings = db.get_settings()
+    settings.default_blur_box = custom_default
+    db.save_settings(settings)
+
+    meta = DouyinVideoMeta(
+        douyin_id="740000000099",
+        title="New clip",
+        like_count=60000,
+        duration_sec=25.0,
+    )
+    vid = db.upsert_video(meta)
+    video = db.get_video(vid)
+    assert video is not None
+    assert video.blur_box == custom_default
+
+    # Per-video edit must survive subsequent re-upserts (e.g. channel rescan)
+    edited_blur = BlurBox(enabled=True, x_pct=0.02, y_pct=0.8, w_pct=0.95, h_pct=0.1)
+    db.update_video_status(vid, "ready_for_review", blur_box=edited_blur)
+
+    meta_updated = DouyinVideoMeta(
+        douyin_id="740000000099",
+        title="New clip updated",
+        like_count=90000,
+        duration_sec=25.0,
+    )
+    vid_again = db.upsert_video(meta_updated)
+    assert vid_again == vid
+    video_after = db.get_video(vid)
+    assert video_after is not None
+    assert video_after.blur_box == edited_blur
+    assert video_after.like_count == 90000

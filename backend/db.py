@@ -168,8 +168,14 @@ class Database:
 
     def upsert_video(self, video: DouyinVideoMeta, channel_id: int | None = None) -> int:
         now = _utc_now()
-        default_blur_json = BlurBox().model_dump_json()
         with self._connect() as conn:
+            settings_row = conn.execute("SELECT payload_json FROM settings WHERE id = 1").fetchone()
+            default_blur = (
+                AppSettings.model_validate_json(settings_row["payload_json"]).default_blur_box
+                if settings_row is not None
+                else BlurBox()
+            )
+            default_blur_json = default_blur.model_dump_json()
             conn.execute(
                 """
                 INSERT INTO videos (

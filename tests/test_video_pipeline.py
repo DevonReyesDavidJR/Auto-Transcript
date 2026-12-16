@@ -142,3 +142,31 @@ def test_render_shorts_video_with_empty_subtitle_pngs(tmp_path: Path):
         output_mp4=out_plain,
     )
     assert result_plain.exists() and result_plain.stat().st_size > 1000
+
+
+def test_render_shorts_video_boxblur_small_and_multiple_of_four_boxes(tmp_path: Path):
+    raw_vid, audio = _make_test_media(tmp_path)
+
+    # h_pct=0.05 on 540x960 -> bh=48 (multiple of 4 <= 72), previously crashed yuv420p boxblur
+    out_48 = tmp_path / "blur_bh48.mp4"
+    result_48 = render_shorts_video(
+        raw_video=raw_vid,
+        mixed_audio=audio,
+        segments=[],
+        subtitle_pngs=[],
+        blur_box=BlurBox(enabled=True, x_pct=0.1, y_pct=0.8, w_pct=0.8, h_pct=0.05),
+        output_mp4=out_48,
+    )
+    assert result_48.exists() and result_48.stat().st_size > 1000
+
+    # Tiny box (w_pct=0.01, h_pct=0.01) -> clamped to 6x6 with radius=1
+    out_tiny = tmp_path / "blur_tiny.mp4"
+    result_tiny = render_shorts_video(
+        raw_video=raw_vid,
+        mixed_audio=audio,
+        segments=[],
+        subtitle_pngs=[],
+        blur_box=BlurBox(enabled=True, x_pct=0.5, y_pct=0.5, w_pct=0.01, h_pct=0.01),
+        output_mp4=out_tiny,
+    )
+    assert result_tiny.exists() and result_tiny.stat().st_size > 1000

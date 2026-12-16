@@ -53,9 +53,27 @@ export function SettingsPage() {
   }
 
   function updateDefaultBlur(patch: Partial<AppSettings['default_blur_box']>) {
-    setSettings((prev) =>
-      prev ? { ...prev, default_blur_box: { ...prev.default_blur_box, ...patch } } : prev,
-    )
+    setSettings((prev) => {
+      if (!prev) return prev
+      const minSize = 0.04
+      const round4 = (v: number) => Math.round(v * 10000) / 10000
+      const next = { ...prev.default_blur_box, ...patch }
+      if (patch.x_pct !== undefined) {
+        next.x_pct = round4(Math.min(1 - minSize, Math.max(0, patch.x_pct)))
+        next.w_pct = round4(Math.max(minSize, Math.min(next.w_pct, 1 - next.x_pct)))
+      } else if (patch.w_pct !== undefined) {
+        next.w_pct = round4(Math.min(1, Math.max(minSize, patch.w_pct)))
+        next.x_pct = round4(Math.max(0, Math.min(next.x_pct, 1 - next.w_pct)))
+      }
+      if (patch.y_pct !== undefined) {
+        next.y_pct = round4(Math.min(1 - minSize, Math.max(0, patch.y_pct)))
+        next.h_pct = round4(Math.max(minSize, Math.min(next.h_pct, 1 - next.y_pct)))
+      } else if (patch.h_pct !== undefined) {
+        next.h_pct = round4(Math.min(1, Math.max(minSize, patch.h_pct)))
+        next.y_pct = round4(Math.max(0, Math.min(next.y_pct, 1 - next.h_pct)))
+      }
+      return { ...prev, default_blur_box: next }
+    })
   }
 
   async function handleTestConnection() {
@@ -501,15 +519,15 @@ export function SettingsPage() {
                   <input
                     id={`blur-${field}`}
                     type="number"
-                    min={0}
-                    max={100}
+                    min={field === 'w_pct' || field === 'h_pct' ? 4 : 0}
+                    max={field === 'x_pct' || field === 'y_pct' ? 96 : 100}
                     step={1}
                     value={Math.round(settings.default_blur_box[field] * 100)}
-                    onChange={(e) =>
-                      updateDefaultBlur({
-                        [field]: Math.min(1, Math.max(0, Number(e.target.value) / 100)),
-                      })
-                    }
+                    onChange={(e) => {
+                      const raw = Number(e.target.value)
+                      if (Number.isNaN(raw)) return
+                      updateDefaultBlur({ [field]: raw / 100 })
+                    }}
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white tabular-nums focus:border-indigo-500 focus:outline-none"
                   />
                 </div>
