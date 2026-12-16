@@ -329,3 +329,40 @@ def test_cookie_provider_accepts_netscape_cookies_txt_format():
     )
     provider = CookieDouyinProvider(cookie=netscape)
     assert provider.cookie == "ttwid=abc123; sessionid=xyz789"
+
+
+def test_parse_aweme_item_picks_highest_resolution_bit_rate_and_upgrades_ratio():
+    from backend.providers.douyin.cookie_provider import parse_aweme_item, strip_watermark_url
+
+    assert (
+        strip_watermark_url("https://aweme.snssdk.com/aweme/v1/playwm/?ratio=720p&video_id=abc")
+        == "https://aweme.snssdk.com/aweme/v1/play/?ratio=1080p&video_id=abc"
+    )
+
+    item = {
+        "aweme_id": "7713915416690707766",
+        "aweme_type": 0,
+        "desc": "4K clip",
+        "statistics": {"digg_count": 50000},
+        "video": {
+            "duration": 30000,
+            "play_addr": {"url_list": ["https://v.douyin/playwm/720p.mp4"]},
+            "bit_rate": [
+                {
+                    "bit_rate": 1500000,
+                    "play_addr": {"width": 1280, "height": 720, "data_size": 5000000, "url_list": ["https://v.douyin/720.mp4"]},
+                },
+                {
+                    "bit_rate": 12000000,
+                    "play_addr": {"width": 3840, "height": 2160, "data_size": 45000000, "url_list": ["https://v.douyin/4k.mp4"]},
+                },
+                {
+                    "bit_rate": 4500000,
+                    "play_addr": {"width": 1920, "height": 1080, "data_size": 15000000, "url_list": ["https://v.douyin/1080.mp4"]},
+                },
+            ],
+        },
+    }
+    meta = parse_aweme_item(item)
+    assert meta is not None
+    assert meta.video_url == "https://v.douyin/4k.mp4"

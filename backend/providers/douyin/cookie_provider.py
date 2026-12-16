@@ -236,7 +236,50 @@ def fetch_channel_payload_via_playwright(
 
 
 def strip_watermark_url(url: str) -> str:
-    return url.replace("playwm", "play")
+    cleaned = url.replace("playwm", "play")
+    # Upgrade iesdouyin/snssdk mobile share ratio caps (540p/720p) to highest available (1080p+)
+    cleaned = re.sub(r"([?&])ratio=(?:480p|540p|720p)\b", r"\1ratio=1080p", cleaned)
+    return cleaned
+
+
+def _select_highest_quality_url(video: dict[str, Any]) -> str:
+    """Pick the highest-resolution, highest-bitrate stream from Douyin's video metadata."""
+    bit_rates = video.get("bit_rate")
+    if isinstance(bit_rates, list) and bit_rates:
+        best_url = ""
+        best_score: tuple[int, int, int] = (-1, -1, -1)
+        for entry in bit_rates:
+            if not isinstance(entry, dict):
+                continue
+            pa = entry.get("play_addr")
+            if not isinstance(pa, dict):
+                continue
+            urls = pa.get("url_list")
+            if not isinstance(urls, list) or not urls:
+                continue
+            url = str(urls[0]).strip()
+            if not url:
+                continue
+            w = int(pa.get("width") or 0)
+            h = int(pa.get("height") or 0)
+            br = int(entry.get("bit_rate") or 0)
+            size = int(pa.get("data_size") or 0)
+            score = (w * h, br, size)
+            if score > best_score:
+                best_score = score
+                best_url = url
+        if best_url:
+            return strip_watermark_url(best_url)
+
+    for key in ("play_addr", "play_addr_h264", "play_addr_265"):
+        pa = video.get(key)
+        if isinstance(pa, dict):
+            url_list = pa.get("url_list")
+            if isinstance(url_list, list) and url_list:
+                raw_url = str(url_list[0]).strip()
+                if raw_url:
+                    return strip_watermark_url(raw_url)
+    return ""
 
 
 def resolve_short_url(client: httpx.Client, url: str, headers: dict[str, str]) -> str:
@@ -276,10 +319,7 @@ def parse_aweme_item(item: dict[str, Any]) -> DouyinVideoMeta | None:
     stats = item.get("statistics") or {}
     like_count = int(stats.get("digg_count") or 0) if isinstance(stats, dict) else 0
 
-    play_addr = video.get("play_addr") or {}
-    url_list = play_addr.get("url_list") if isinstance(play_addr, dict) else None
-    raw_video_url = str(url_list[0]) if isinstance(url_list, list) and url_list else ""
-    video_url = strip_watermark_url(raw_video_url) if raw_video_url else ""
+    video_url = _select_highest_quality_url(video)
 
     cover = video.get("cover") or video.get("origin_cover") or {}
     cover_list = cover.get("url_list") if isinstance(cover, dict) else None
