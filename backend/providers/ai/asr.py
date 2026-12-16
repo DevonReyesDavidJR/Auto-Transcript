@@ -105,6 +105,7 @@ class FunASRParaformer(ASRProvider):
                     model=self.model_name,
                     vad_model="fsmn-vad",
                     punc_model="ct-punc",
+                    hub="hf",
                     disable_update=True,
                 )
                 if isinstance(AutoModel, type):
