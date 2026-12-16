@@ -10,7 +10,6 @@ import {
   Pause,
   Play,
   Save,
-  Sparkles,
 } from 'lucide-react'
 import { STATUS_META, api, formatDuration, formatTimestamp } from '../api'
 import type { BlurBox, JobState, Segment, Video, VideoDetail } from '../api'
@@ -476,7 +475,7 @@ export function EditorPage({
           </div>
           <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-900">
             <div
-              className={`h-full rounded-full transition-all duration-300 ${
+              className={`h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none ${
                 activeJob.status === 'failed'
                   ? 'bg-rose-500'
                   : activeJob.status === 'blocked'
@@ -728,9 +727,9 @@ export function EditorPage({
                 className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isJobRunning ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
                 ) : (
-                  <Sparkles className="h-4 w-4" />
+                  <Film className="h-4 w-4" />
                 )}
                 <span>Xuất video (Sub Thái)</span>
               </button>
@@ -761,8 +760,7 @@ export function EditorPage({
                   return (
                     <div
                       key={seg.index}
-                      onClick={() => setActiveSegmentIdx(seg.index)}
-                      className={`grid grid-cols-1 gap-3 p-4 transition md:grid-cols-[128px_1fr_1.35fr] ${
+                      className={`grid grid-cols-1 gap-3 p-4 transition-colors md:grid-cols-[128px_1fr_1.35fr] ${
                         isSelected ? 'bg-slate-800/40' : 'hover:bg-slate-800/20'
                       }`}
                     >
@@ -802,7 +800,7 @@ export function EditorPage({
 
                       {/* Chinese Source */}
                       <div className="min-w-0">
-                        <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 md:hidden">
+                        <p className="mb-1 text-xs font-medium text-slate-400 md:hidden">
                           Tiếng Trung
                         </p>
                         <p className="text-sm leading-relaxed text-slate-300 break-words">
@@ -813,7 +811,7 @@ export function EditorPage({
                       {/* Editable Thai */}
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-1.5 md:hidden">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          <span className="text-xs font-medium text-slate-400">
                             Tiếng Thái
                           </span>
                         </div>

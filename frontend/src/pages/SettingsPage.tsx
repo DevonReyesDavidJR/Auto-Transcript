@@ -3,11 +3,11 @@ import type { FormEvent } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
+  Cpu,
   Loader2,
   Save,
   ShieldCheck,
   Sliders,
-  Sparkles,
   Wifi,
 } from 'lucide-react'
 import { api } from '../api'
@@ -133,7 +133,7 @@ export function SettingsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Cài đặt hệ thống</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Nhận dạng và dịch phụ đề tiếng Thái chạy trên Mac. Giữ nguyên âm thanh gốc từ Douyin.
+            Nhận dạng và dịch phụ đề tiếng Thái chạy cục bộ trên máy. Giữ nguyên âm thanh gốc từ Douyin.
           </p>
         </div>
 
@@ -278,7 +278,7 @@ export function SettingsPage() {
       </section>
 
       <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-        <h2 className="flex items-center gap-2 font-semibold"><Sparkles size={18} /> 2. Xử lý AI &amp; Dịch thuật</h2>
+        <h2 className="flex items-center gap-2 font-semibold"><Cpu size={18} className="text-indigo-400" /> 2. Xử lý AI &amp; Dịch thuật</h2>
         <div className="grid gap-4 md:grid-cols-2">
           <label className="block text-sm">
             <span className="mb-1.5 block text-xs font-medium text-slate-300">Nhận dạng giọng Trung (ASR)</span>

@@ -41,14 +41,14 @@ export function App() {
             onClick={() => setActiveTab('channels')}
             className="flex items-center gap-2.5 text-left"
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-500/30">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
               <Clapperboard className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
               <div className="text-sm font-bold tracking-tight text-white">
-                Douyin → Thai Shorts
+                Douyin → Thai Subtitles
               </div>
-              <div className="text-[11px] text-slate-400">Local macOS Studio</div>
+              <div className="text-[11px] text-slate-400">Local Subtitle Studio</div>
             </div>
           </button>
 

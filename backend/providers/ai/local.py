@@ -16,8 +16,14 @@ _lock = Lock()
 
 @lru_cache(maxsize=1)
 def _load():
-    from huggingface_hub import snapshot_download
-    from mlx_lm import load
+    try:
+        from huggingface_hub import snapshot_download
+        from mlx_lm import load
+    except ImportError as exc:
+        raise RuntimeError(
+            "Bộ dịch Hy-MT3 MLX chỉ chạy trên Mac Apple Silicon. "
+            "Trên Windows, hãy chọn Google Translate, Google Gemini hoặc OpenAI trong Cài đặt."
+        ) from exc
 
     folder = snapshot_download(_MODEL, revision=_REVISION, local_files_only=True)
     return load(folder)

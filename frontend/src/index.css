@@ -11,13 +11,12 @@
     padding: 0;
     overflow-x: hidden;
     font-family:
-      'Inter',
-      'Noto Sans Thai',
-      'Sukhumvit Set',
       -apple-system,
       BlinkMacSystemFont,
       'Segoe UI',
-      Roboto,
+      'Noto Sans Thai',
+      'Sukhumvit Set',
+      'Leelawadee UI',
       sans-serif;
   }
 

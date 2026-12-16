@@ -1,5 +1,6 @@
 import errno
 from pathlib import Path
+import platform
 import subprocess
 import tempfile
 
@@ -350,11 +351,13 @@ def render_shorts_video(
                 str(output_mp4),
             ]
 
+        prefer_hw = platform.system() == "Darwin"
         try:
-            subprocess.run(_build_cmd(use_hw=True), check=True, capture_output=True, text=True)
+            subprocess.run(_build_cmd(use_hw=prefer_hw), check=True, capture_output=True, text=True)
         except subprocess.CalledProcessError as exc:
             try:
-                if is_disk_full(exc):
+                if is_disk_full(exc) or not prefer_hw:
+                    output_mp4.unlink(missing_ok=True)
                     raise
                 subprocess.run(_build_cmd(use_hw=False), check=True, capture_output=True, text=True)
             except subprocess.CalledProcessError:

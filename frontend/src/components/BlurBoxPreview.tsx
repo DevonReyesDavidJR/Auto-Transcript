@@ -625,7 +625,7 @@ export function BlurBoxPreview({
         <span className="inline-flex items-center gap-1 text-slate-300">
           {saving ? (
             <>
-              <Save className="h-3.5 w-3.5 animate-pulse text-indigo-400" />
+              <Save className="h-3.5 w-3.5 text-indigo-400" />
               Đang lưu...
             </>
           ) : savedAt ? (

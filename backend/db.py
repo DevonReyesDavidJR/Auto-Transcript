@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import platform
 import sqlite3
 from typing import Any
 import uuid
@@ -446,16 +447,20 @@ class Database:
         with self._connect() as conn:
             row = conn.execute("SELECT payload_json FROM settings WHERE id = 1").fetchone()
         if row is None:
-            return AppSettings()
+            default_tp = "local" if platform.system() == "Darwin" else "google_free"
+            return AppSettings(translation_provider=default_tp)
         settings = AppSettings.model_validate_json(row["payload_json"])
-        # Keep a hosted translator only while its API key is present; otherwise fall back to the local model.
+        # Keep a hosted translator only while its API key is present; otherwise fall back to local (Mac) or google_free (Windows).
+        fallback_tp = "local" if platform.system() == "Darwin" else "google_free"
         tp = settings.translation_provider
         if tp == "gemini" and not settings.gemini_api_key.strip():
-            tp = "local"
+            tp = fallback_tp
         elif tp == "openai" and not settings.openai_api_key.strip():
-            tp = "local"
+            tp = fallback_tp
+        elif tp == "local" and platform.system() != "Darwin":
+            tp = "google_free"
         elif tp not in ("local", "gemini", "openai", "google_free"):
-            tp = "local"
+            tp = fallback_tp
         return settings.model_copy(update={
             "asr_provider": "faster_whisper",
             "translation_provider": tp,

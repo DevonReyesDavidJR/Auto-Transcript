@@ -2,6 +2,8 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+import os
+import platform
 import subprocess
 from typing import Any, Literal
 from urllib.parse import quote
@@ -505,12 +507,18 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         video = db.get_video(video_id)
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
-        if video.output_path and Path(video.output_path).exists():
-            target = Path(video.output_path)
-            subprocess.Popen(["open", "-R", str(target)])
+        has_file = bool(video.output_path and Path(video.output_path).exists())
+        target = Path(video.output_path) if has_file else paths.outputs_dir
+        system = platform.system()
+        if system == "Darwin":
+            subprocess.Popen(["open", "-R", str(target)] if has_file else ["open", str(target)])
+        elif system == "Windows":
+            if has_file:
+                subprocess.Popen(["explorer", "/select,", str(target)])
+            else:
+                os.startfile(str(target))  # type: ignore[attr-defined]
         else:
-            target = paths.outputs_dir
-            subprocess.Popen(["open", str(target)])
+            subprocess.Popen(["xdg-open", str(target.parent if has_file else target)])
         return {"opened": True, "path": str(target)}
 
     # --- Jobs ---

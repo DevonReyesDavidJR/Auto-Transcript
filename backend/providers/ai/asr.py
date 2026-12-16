@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 import platform
+import re
 import subprocess
 import tempfile
 from typing import Any
@@ -87,6 +88,46 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
     return segments
 
 
+def _split_punctuated_chinese(
+    text: str, start_sec: float, end_sec: float, max_chars: int = 20
+) -> list[tuple[float, float, str]]:
+    """Split long Chinese text at natural punctuation into readable subtitle chunks."""
+    cleaned = to_simplified_chinese(text)
+    if not cleaned:
+        return []
+    duration = max(0.5, end_sec - start_sec)
+    if len(cleaned) <= max_chars:
+        return [(round(start_sec, 3), round(start_sec + duration, 3), cleaned)]
+
+    clauses = [c.strip() for c in re.findall(r"[^，。？！；、]+[，。？！；、]?", cleaned) if c.strip()]
+    if len(clauses) <= 1:
+        clauses = [cleaned[i : i + max_chars] for i in range(0, len(cleaned), max_chars)]
+
+    chunks: list[str] = []
+    buf = ""
+    for clause in clauses:
+        if buf and len(buf) + len(clause) > max_chars:
+            chunks.append(buf)
+            buf = clause
+        else:
+            buf += clause
+    if buf:
+        chunks.append(buf)
+
+    total_chars = sum(len(c) for c in chunks) or 1
+    out: list[tuple[float, float, str]] = []
+    cursor = start_sec
+    for idx, chunk in enumerate(chunks):
+        seg_end = (
+            start_sec + duration
+            if idx == len(chunks) - 1
+            else cursor + duration * (len(chunk) / total_chars)
+        )
+        out.append((round(cursor, 3), round(max(cursor + 0.2, seg_end), 3), chunk))
+        cursor = seg_end
+    return out
+
+
 class FunASRParaformer(ASRProvider):
     """Alibaba FunASR Paraformer-zh + FSMN-VAD + CT-Punc for highest-accuracy Mandarin ASR."""
 
@@ -104,6 +145,7 @@ class FunASRParaformer(ASRProvider):
                 self._model = AutoModel(
                     model=self.model_name,
                     vad_model="fsmn-vad",
+                    vad_kwargs={"max_single_segment_time": 6000},
                     punc_model="ct-punc",
                     hub="hf",
                     disable_update=True,
@@ -144,33 +186,34 @@ class FunASRParaformer(ASRProvider):
             if not isinstance(item, dict):
                 continue
             sentence_info = item.get("sentence_info") or []
+            punctuated_full = to_simplified_chinese(str(item.get("text", "")))
             if sentence_info:
+                # When FunASR falls back to a single unpunctuated VAD segment, use the punctuated full text.
+                if (
+                    len(sentence_info) == 1
+                    and punctuated_full
+                    and not re.search(r"[，。？！；]", str(sentence_info[0].get("text", "")))
+                ):
+                    start_s = float(sentence_info[0].get("start", 0.0)) / 1000.0
+                    end_s = float(sentence_info[0].get("end", start_s * 1000.0 + 1000.0)) / 1000.0
+                    for s_sec, e_sec, chunk in _split_punctuated_chinese(punctuated_full, start_s, end_s):
+                        segments.append(
+                            Segment(index=len(segments), start_sec=s_sec, end_sec=e_sec, zh_text=chunk)
+                        )
+                    continue
+
                 for sent in sentence_info:
-                    text = to_simplified_chinese(str(sent.get("text", "")))
-                    if not text:
-                        continue
-                    start_ms = float(sent.get("start", 0.0))
-                    end_ms = float(sent.get("end", start_ms))
-                    if end_ms <= start_ms:
-                        end_ms = start_ms + 500.0
-                    segments.append(
-                        Segment(
-                            index=len(segments),
-                            start_sec=round(start_ms / 1000.0, 3),
-                            end_sec=round(end_ms / 1000.0, 3),
-                            zh_text=text,
+                    raw_text = str(sent.get("text", ""))
+                    start_s = float(sent.get("start", 0.0)) / 1000.0
+                    end_s = float(sent.get("end", start_s * 1000.0 + 500.0)) / 1000.0
+                    for s_sec, e_sec, chunk in _split_punctuated_chinese(raw_text, start_s, end_s):
+                        segments.append(
+                            Segment(index=len(segments), start_sec=s_sec, end_sec=e_sec, zh_text=chunk)
                         )
-                    )
-            else:
-                text = to_simplified_chinese(str(item.get("text", "")))
-                if text:
+            elif punctuated_full:
+                for s_sec, e_sec, chunk in _split_punctuated_chinese(punctuated_full, 0.0, 4.0):
                     segments.append(
-                        Segment(
-                            index=len(segments),
-                            start_sec=0.0,
-                            end_sec=2.0,
-                            zh_text=text,
-                        )
+                        Segment(index=len(segments), start_sec=s_sec, end_sec=e_sec, zh_text=chunk)
                     )
         return segments
 

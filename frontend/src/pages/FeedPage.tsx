@@ -183,7 +183,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
               aria-label="Sắp xếp"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortKey)}
-              className="bg-transparent text-sm text-slate-200 focus:outline-none"
+              className="rounded-md bg-transparent text-sm text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
               <option value="likes">Lượt thích cao nhất</option>
               <option value="newest">Mới thêm gần đây</option>
@@ -306,7 +306,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
                       </div>
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
                         <div
-                          className="h-full rounded-full bg-indigo-500 transition-all duration-300"
+                          className="h-full rounded-full bg-indigo-500 transition-[width] duration-300 motion-reduce:transition-none"
                           style={{ width: `${Math.max(5, job.progress)}%` }}
                         />
                       </div>

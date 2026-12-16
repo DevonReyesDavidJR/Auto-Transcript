@@ -12,6 +12,10 @@ _THAI_FONT_CANDIDATES = (
     Path("/System/Library/Fonts/Supplemental/SukhumvitSet.ttc"),
     Path("/System/Library/Fonts/Thonburi.ttc"),
     Path("/System/Library/Fonts/Supplemental/Thonburi.ttc"),
+    Path("C:/Windows/Fonts/leelawdb.ttf"),
+    Path("C:/Windows/Fonts/leelawui.ttf"),
+    Path("C:/Windows/Fonts/tahomabd.ttf"),
+    Path("C:/Windows/Fonts/tahoma.ttf"),
 )
 
 
