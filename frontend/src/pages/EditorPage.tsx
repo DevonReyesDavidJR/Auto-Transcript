@@ -49,6 +49,7 @@ export function EditorPage({
 
   const [ttsVoice, setTtsVoice] = useState('th-TH-PremwadeeNeural')
   const [duckingDb, setDuckingDb] = useState(-12)
+  const [outputResolution, setOutputResolution] = useState('1080p')
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -115,6 +116,7 @@ export function EditorPage({
           )
         }
         setDuckingDb(cfg.ducking_db ?? -12)
+        setOutputResolution(cfg.output_resolution || '1080p')
 
         const targetId = videoId ?? vids[0]?.id ?? null
         if (targetId != null) {
@@ -303,6 +305,7 @@ export function EditorPage({
         allow_overflow: allowOverflow,
         tts_voice: ttsVoice,
         ducking_db: duckingDb,
+        output_resolution: outputResolution,
       })
       startJobPolling(job_id, video.id, 'render')
     } catch (err) {
@@ -606,6 +609,25 @@ export function EditorPage({
                   <span>-12 dB (khuyên dùng)</span>
                   <span>-4 dB (nhẹ)</span>
                 </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="editor-resolution"
+                  className="mb-1.5 block text-xs font-medium text-slate-300"
+                >
+                  Độ phân giải xuất video (Lanczos + nén phần cứng Apple Silicon)
+                </label>
+                <select
+                  id="editor-resolution"
+                  value={outputResolution}
+                  onChange={(e) => setOutputResolution(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="1080p">FHD 1080p — Nét, nhanh (Khuyên dùng)</option>
+                  <option value="2160p">4K 2160p — Siêu nét, ưu tiên codec YouTube</option>
+                  <option value="original">Giữ nguyên độ phân giải gốc Douyin</option>
+                </select>
               </div>
             </div>
 

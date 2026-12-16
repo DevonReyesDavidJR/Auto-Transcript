@@ -1,13 +1,33 @@
 from pathlib import Path
 import subprocess
+import tempfile
 
 from PIL import Image
 
 from backend.models import BlurBox, Segment
 
 
+def compute_target_dimensions(
+    vid_w: int,
+    vid_h: int,
+    output_resolution: str = "original",
+) -> tuple[int, int]:
+    """Compute even target (width, height) preserving native aspect ratio."""
+    res = (output_resolution or "original").strip().lower()
+    target_short = {"1080p": 1080, "2160p": 2160, "4k": 2160}.get(res)
+    if not target_short or min(vid_w, vid_h) <= 0:
+        return vid_w, vid_h
+    short_side = min(vid_w, vid_h)
+    if short_side >= target_short:
+        return vid_w, vid_h
+    scale = target_short / short_side
+    out_w = max(2, int(round(vid_w * scale / 2.0)) * 2)
+    out_h = max(2, int(round(vid_h * scale / 2.0)) * 2)
+    return out_w, out_h
+
+
 def _probe_video_dimensions(video_path: Path) -> tuple[int, int]:
-    result = subprocess.run(
+    proc = subprocess.run(
         [
             "ffprobe",
             "-v",
@@ -17,37 +37,34 @@ def _probe_video_dimensions(video_path: Path) -> tuple[int, int]:
             "-show_entries",
             "stream=width,height",
             "-of",
-            "csv=p=0:s=x",
+            "csv=s=x:p=0",
             str(video_path),
         ],
         check=True,
         capture_output=True,
         text=True,
     )
-    raw = result.stdout.strip().splitlines()[0]
+    raw = proc.stdout.strip().splitlines()[0].strip()
     w_str, h_str = raw.split("x", 1)
     return int(w_str), int(h_str)
 
 
 def extract_preview_frame(
-    video_path: Path,
-    output_jpg: Path,
-    at_sec: float = 1.0,
+    video_path: Path, output_jpg: Path, at_sec: float = 1.0
 ) -> tuple[int, int]:
-    """Extract a single JPEG preview frame and return its (width, height)."""
+    """Extract a single frame JPEG for UI blur-box preview and return (width, height)."""
     if not video_path.is_file():
-        raise FileNotFoundError(f"Source video not found: {video_path}")
+        raise FileNotFoundError(f"Video file not found: {video_path}")
 
     output_jpg.parent.mkdir(parents=True, exist_ok=True)
-    seek_sec = max(0.0, at_sec)
-
-    for candidate_sec in (seek_sec, 0.0):
+    timestamps = [max(0.0, at_sec), 0.0] if at_sec > 0 else [0.0]
+    for ts in timestamps:
         subprocess.run(
             [
                 "ffmpeg",
                 "-y",
                 "-ss",
-                f"{candidate_sec:.3f}",
+                f"{ts:.3f}",
                 "-i",
                 str(video_path),
                 "-frames:v",
@@ -67,7 +84,106 @@ def extract_preview_frame(
         raise RuntimeError(f"Failed to extract preview frame from {video_path}")
 
     with Image.open(output_jpg) as img:
-        return img.width, img.height
+        return img.size
+
+
+def _build_subtitle_concat_file(
+    subtitle_pngs: list[tuple[Path, float, float]],
+    target_w: int,
+    staging_dir: Path,
+) -> Path:
+    """Normalize all subtitle PNGs to a uniform strip canvas and emit an FFmpeg concat manifest."""
+    ordered = sorted(
+        [(p, max(0.0, s), max(s, e)) for p, s, e in subtitle_pngs if e > s],
+        key=lambda item: item[1],
+    )
+    max_h = 2
+    for png_path, _, _ in ordered:
+        with Image.open(png_path) as im:
+            max_h = max(max_h, im.height)
+    canvas_w = max(2, target_w)
+    canvas_h = max_h + (max_h % 2)
+
+    blank_path = staging_dir / "blank.png"
+    Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0)).save(blank_path, format="PNG")
+
+    def _quote(p: Path) -> str:
+        return str(p.resolve()).replace("'", "'\\''")
+
+    lines: list[str] = ["ffconcat version 1.0"]
+    cursor = 0.0
+
+    for idx, (png_path, start_sec, end_sec) in enumerate(ordered):
+        start = max(cursor, start_sec)
+        end = max(start, end_sec)
+        if end - start < 0.02:
+            continue
+        if start - cursor > 0.01:
+            lines.append(f"file '{_quote(blank_path)}'")
+            lines.append(f"duration {start - cursor:.3f}")
+
+        padded_path = staging_dir / f"sub_pad_{idx:04d}.png"
+        with Image.open(png_path) as src:
+            src_rgba = src.convert("RGBA")
+            if src_rgba.width > canvas_w:
+                ratio = canvas_w / src_rgba.width
+                src_rgba = src_rgba.resize(
+                    (canvas_w, max(1, round(src_rgba.height * ratio))),
+                    Image.Resampling.LANCZOS,
+                )
+            canvas = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+            paste_x = max(0, (canvas_w - src_rgba.width) // 2)
+            paste_y = max(0, (canvas_h - src_rgba.height) // 2)
+            canvas.paste(src_rgba, (paste_x, paste_y), src_rgba)
+            canvas.save(padded_path, format="PNG")
+
+        lines.append(f"file '{_quote(padded_path)}'")
+        lines.append(f"duration {end - start:.3f}")
+        cursor = end
+
+    # Trailing blank frame so the last subtitle clears cleanly at end_sec
+    lines.append(f"file '{_quote(blank_path)}'")
+    lines.append("duration 0.100")
+    lines.append(f"file '{_quote(blank_path)}'")
+
+    manifest = staging_dir / "subs_concat.txt"
+    manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return manifest
+
+
+def _video_codec_args(target_w: int, target_h: int, use_hw: bool) -> list[str]:
+    if use_hw:
+        short_side = min(target_w, target_h)
+        if short_side >= 2160:
+            bitrate, maxrate, bufsize = "24M", "32M", "48M"
+        elif short_side >= 1080:
+            bitrate, maxrate, bufsize = "10M", "14M", "20M"
+        else:
+            bitrate, maxrate, bufsize = "6M", "8M", "12M"
+        return [
+            "-c:v",
+            "h264_videotoolbox",
+            "-b:v",
+            bitrate,
+            "-maxrate",
+            maxrate,
+            "-bufsize",
+            bufsize,
+            "-allow_sw",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    return [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-pix_fmt",
+        "yuv420p",
+    ]
 
 
 def render_shorts_video(
@@ -78,8 +194,9 @@ def render_shorts_video(
     blur_box: BlurBox,
     output_mp4: Path,
     sub_y_pct: float | None = None,
+    output_resolution: str = "original",
 ) -> Path:
-    """Composite optional region boxblur, timed Thai PNG subtitles, and mixed audio into H.264 MP4."""
+    """Composite optional upscale, region boxblur, single-pass Thai subtitle stream, and mixed audio."""
     if not raw_video.is_file():
         raise FileNotFoundError(f"Raw video not found: {raw_video}")
     if not mixed_audio.is_file():
@@ -90,70 +207,78 @@ def render_shorts_video(
             raise FileNotFoundError(f"Subtitle PNG not found: {png_path}")
 
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
-    vid_w, vid_h = _probe_video_dimensions(raw_video)
+    src_w, src_h = _probe_video_dimensions(raw_video)
+    vid_w, vid_h = compute_target_dimensions(src_w, src_h, output_resolution)
+    needs_upscale = (vid_w != src_w) or (vid_h != src_h)
     resolved_sub_y = sub_y_pct if sub_y_pct is not None else (0.86 if vid_w > vid_h else 0.75)
 
-    cmd: list[str] = ["ffmpeg", "-y", "-i", str(raw_video), "-i", str(mixed_audio)]
-    for png_path, _, _ in subtitle_pngs:
-        cmd.extend(["-i", str(png_path)])
+    with tempfile.TemporaryDirectory(prefix="subs_stream_") as tmp_dir:
+        cmd_inputs: list[str] = ["ffmpeg", "-y", "-i", str(raw_video), "-i", str(mixed_audio)]
+        has_subs = any(e > s for _, s, e in subtitle_pngs)
+        if has_subs:
+            manifest = _build_subtitle_concat_file(subtitle_pngs, vid_w, Path(tmp_dir))
+            cmd_inputs.extend(["-f", "concat", "-safe", "0", "-i", str(manifest)])
 
-    filter_parts: list[str] = []
-    current_v = "0:v"
+        filter_parts: list[str] = []
+        current_v = "0:v"
 
-    if blur_box.enabled and vid_w >= 6 and vid_h >= 6:
-        bx = max(0, min(vid_w - 6, round(blur_box.x_pct * vid_w)))
-        by = max(0, min(vid_h - 6, round(blur_box.y_pct * vid_h)))
-        bw = max(6, min(vid_w - bx, round(blur_box.w_pct * vid_w)))
-        bh = max(6, min(vid_h - by, round(blur_box.h_pct * vid_h)))
-        # Keep boxblur radius strictly below half the truncated yuv420p chroma plane
-        radius = max(1, min(18, (bw // 2 - 1) // 2, (bh // 2 - 1) // 2))
-        filter_parts.append(
-            f"[0:v]split[base][blursrc];"
-            f"[blursrc]crop={bw}:{bh}:{bx}:{by},boxblur={radius}:2[blurred];"
-            f"[base][blurred]overlay={bx}:{by}[v0]"
-        )
-        current_v = "v0"
+        if needs_upscale:
+            filter_parts.append(
+                f"[{current_v}]scale={vid_w}:{vid_h}:flags=lanczos,"
+                f"unsharp=5:5:0.45:3:3:0.0[vscaled]"
+            )
+            current_v = "vscaled"
 
-    for idx, (_, start_sec, end_sec) in enumerate(subtitle_pngs):
-        start = max(0.0, start_sec)
-        end = max(start, end_sec)
-        next_v = f"v{idx + 1}"
-        filter_parts.append(
-            f"[{current_v}][{idx + 2}:v]overlay=(W-w)/2:H*{resolved_sub_y:.4f}-h/2:"
-            f"enable='between(t,{start:.3f},{end:.3f})'[{next_v}]"
-        )
-        current_v = next_v
+        if blur_box.enabled and vid_w >= 6 and vid_h >= 6:
+            bx = max(0, min(vid_w - 6, round(blur_box.x_pct * vid_w)))
+            by = max(0, min(vid_h - 6, round(blur_box.y_pct * vid_h)))
+            bw = max(6, min(vid_w - bx, round(blur_box.w_pct * vid_w)))
+            bh = max(6, min(vid_h - by, round(blur_box.h_pct * vid_h)))
+            radius = max(1, min(18, (bw // 2 - 1) // 2, (bh // 2 - 1) // 2))
+            src_label = f"[{current_v}]" if current_v != "0:v" else "[0:v]"
+            filter_parts.append(
+                f"{src_label}split[base][blursrc];"
+                f"[blursrc]crop={bw}:{bh}:{bx}:{by},boxblur={radius}:2[blurred];"
+                f"[base][blurred]overlay={bx}:{by}[vblur]"
+            )
+            current_v = "vblur"
 
-    if filter_parts:
-        cmd.extend(["-filter_complex", ";".join(filter_parts)])
-        video_map = f"[{current_v}]"
-    else:
-        video_map = "0:v"
+        if has_subs:
+            src_label = f"[{current_v}]" if current_v != "0:v" else "[0:v]"
+            filter_parts.append(
+                f"{src_label}[2:v]overlay=0:H*{resolved_sub_y:.4f}-h/2:eof_action=pass[vout]"
+            )
+            current_v = "vout"
 
-    cmd.extend(
-        [
-            "-map",
-            video_map,
-            "-map",
-            "1:a",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "20",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-            "-shortest",
-            str(output_mp4),
-        ]
-    )
+        common_tail: list[str] = []
+        if filter_parts:
+            common_tail.extend(["-filter_complex", ";".join(filter_parts)])
+            video_map = f"[{current_v}]"
+        else:
+            video_map = "0:v"
 
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
+        def _build_cmd(use_hw: bool) -> list[str]:
+            return [
+                *cmd_inputs,
+                *common_tail,
+                "-map",
+                video_map,
+                "-map",
+                "1:a",
+                *_video_codec_args(vid_w, vid_h, use_hw=use_hw),
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                "-shortest",
+                str(output_mp4),
+            ]
+
+        try:
+            subprocess.run(_build_cmd(use_hw=True), check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError:
+            subprocess.run(_build_cmd(use_hw=False), check=True, capture_output=True, text=True)
+
     return output_mp4

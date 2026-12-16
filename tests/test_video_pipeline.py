@@ -198,3 +198,18 @@ def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
     assert result.exists() and result.stat().st_size > 1000
     w, h = extract_preview_frame(result, tmp_path / "out_frame.jpg", at_sec=0.5)
     assert (w, h) == (960, 540)
+
+    # Upscale 540p -> 1080p preserves 16:9 aspect ratio (1920x1080)
+    out_1080 = tmp_path / "landscape_1080.mp4"
+    result_1080 = render_shorts_video(
+        raw_video=raw_vid,
+        mixed_audio=audio,
+        segments=segs,
+        subtitle_pngs=[(sub_png, 0.1, 0.9)],
+        blur_box=BlurBox(enabled=False),
+        output_mp4=out_1080,
+        output_resolution="1080p",
+    )
+    assert result_1080.exists() and result_1080.stat().st_size > 1000
+    w1080, h1080 = extract_preview_frame(result_1080, tmp_path / "out_1080.jpg", at_sec=0.5)
+    assert (w1080, h1080) == (1920, 1080)

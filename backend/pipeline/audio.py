@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -40,6 +41,20 @@ def separate_vocals_demucs(video_path: Path, work_dir: Path) -> tuple[Path, Path
 
     work_dir.mkdir(parents=True, exist_ok=True)
     extracted_wav = work_dir / "source_audio.wav"
+    demucs_out = work_dir / "demucs"
+    stem_dir = demucs_out / DEMUCS_MODEL / extracted_wav.stem
+    vocals_wav = stem_dir / "vocals.wav"
+    no_vocals_wav = stem_dir / "no_vocals.wav"
+
+    # Reuse already-separated stems on re-prepare
+    if (
+        vocals_wav.is_file()
+        and vocals_wav.stat().st_size > 0
+        and no_vocals_wav.is_file()
+        and no_vocals_wav.stat().st_size > 0
+    ):
+        return vocals_wav, no_vocals_wav
+
     subprocess.run(
         [
             "ffmpeg",
@@ -60,7 +75,6 @@ def separate_vocals_demucs(video_path: Path, work_dir: Path) -> tuple[Path, Path
         text=True,
     )
 
-    demucs_out = work_dir / "demucs"
     base_cmd = [
         sys.executable,
         "-m",
@@ -71,6 +85,7 @@ def separate_vocals_demucs(video_path: Path, work_dir: Path) -> tuple[Path, Path
         "-o",
         str(demucs_out),
     ]
+    mps_env = {**os.environ, "PYTORCH_ENABLE_MPS_FALLBACK": "1"}
 
     try:
         subprocess.run(
@@ -78,6 +93,7 @@ def separate_vocals_demucs(video_path: Path, work_dir: Path) -> tuple[Path, Path
             check=True,
             capture_output=True,
             text=True,
+            env=mps_env,
         )
     except subprocess.CalledProcessError:
         subprocess.run(
@@ -87,9 +103,6 @@ def separate_vocals_demucs(video_path: Path, work_dir: Path) -> tuple[Path, Path
             text=True,
         )
 
-    stem_dir = demucs_out / DEMUCS_MODEL / extracted_wav.stem
-    vocals_wav = stem_dir / "vocals.wav"
-    no_vocals_wav = stem_dir / "no_vocals.wav"
     if not vocals_wav.is_file() or not no_vocals_wav.is_file():
         raise FileNotFoundError(
             f"Demucs did not produce expected stems in {stem_dir}"

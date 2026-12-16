@@ -199,6 +199,7 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
         blur_box,
         output_mp4,
         sub_y_pct=0.75,
+        output_resolution="original",
     ):
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
         output_mp4.write_bytes(b"mp4")
@@ -281,6 +282,7 @@ def test_render_video_allows_overflow_when_flag_enabled(tmp_path: Path, monkeypa
         blur_box,
         output_mp4,
         sub_y_pct=0.75,
+        output_resolution="original",
     ):
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
         output_mp4.write_bytes(b"mp4")

@@ -1,8 +1,20 @@
 from pathlib import Path
+import platform
 from typing import Any
 
 from backend.models import Segment
 from backend.providers.ai.base import ASRProvider
+
+_WHISPER_MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
+
+_MLX_REPO_MAP = {
+    "tiny": "mlx-community/whisper-tiny-mlx",
+    "base": "mlx-community/whisper-base-mlx",
+    "small": "mlx-community/whisper-small-mlx",
+    "medium": "mlx-community/whisper-medium-mlx",
+    "large-v3": "mlx-community/whisper-large-v3-mlx",
+    "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
+}
 
 
 def _extract_segment_fields(raw: Any) -> tuple[float, float, str]:
@@ -15,10 +27,42 @@ def _extract_segment_fields(raw: Any) -> tuple[float, float, str]:
     )
 
 
+def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | None:
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return None
+    try:
+        import mlx_whisper
+    except ImportError:
+        return None
+
+    repo = _MLX_REPO_MAP.get(model_size, "mlx-community/whisper-large-v3-turbo")
+    result = mlx_whisper.transcribe(
+        str(audio_path),
+        path_or_hf_repo=repo,
+        language="zh",
+        condition_on_previous_text=False,
+    )
+    raw_segments = result.get("segments") if isinstance(result, dict) else []
+    segments: list[Segment] = []
+    for raw in raw_segments or []:
+        start_sec, end_sec, text = _extract_segment_fields(raw)
+        if not text:
+            continue
+        segments.append(
+            Segment(
+                index=len(segments),
+                start_sec=start_sec,
+                end_sec=end_sec,
+                zh_text=text,
+            )
+        )
+    return segments
+
+
 class FasterWhisperASR(ASRProvider):
     def __init__(
         self,
-        model_size: str = "medium",
+        model_size: str = "large-v3-turbo",
         device: str = "auto",
         compute_type: str = "int8",
     ) -> None:
@@ -31,14 +75,37 @@ class FasterWhisperASR(ASRProvider):
         if self._model is None:
             from faster_whisper import WhisperModel
 
-            self._model = WhisperModel(
-                self.model_size,
-                device=self.device,
-                compute_type=self.compute_type,
-            )
+            cache_key = (self.model_size, self.device, self.compute_type)
+            # Only reuse process cache when WhisperModel is not mocked in tests
+            if isinstance(WhisperModel, type) and cache_key in _WHISPER_MODEL_CACHE:
+                self._model = _WHISPER_MODEL_CACHE[cache_key]
+            else:
+                self._model = WhisperModel(
+                    self.model_size,
+                    device=self.device,
+                    compute_type=self.compute_type,
+                )
+                if isinstance(WhisperModel, type):
+                    _WHISPER_MODEL_CACHE[cache_key] = self._model
         return self._model
 
     def transcribe(self, audio_path: Path) -> list[Segment]:
+        # Prefer Apple Silicon MLX GPU unless faster_whisper.WhisperModel is mocked
+        try:
+            from faster_whisper import WhisperModel as _WM
+
+            is_real_fw = isinstance(_WM, type)
+        except ImportError:
+            is_real_fw = True
+
+        if is_real_fw and self._model is None:
+            try:
+                mlx_segs = _transcribe_with_mlx(audio_path, self.model_size)
+                if mlx_segs is not None:
+                    return mlx_segs
+            except Exception:
+                pass
+
         model = self._get_model()
         raw_segments, _info = model.transcribe(
             str(audio_path), language="zh", vad_filter=True

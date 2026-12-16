@@ -21,6 +21,7 @@ dependencies = [
     "pythainlp",
     "python-multipart",
     "playwright>=1.66.0",
+    "mlx-whisper>=0.4.3",
 ]
 
 [dependency-groups]

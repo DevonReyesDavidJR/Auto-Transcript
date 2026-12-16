@@ -490,6 +490,22 @@ export function SettingsPage() {
             <p className="mt-1.5 text-xs text-slate-400">
               Giữ nguyên nhạc nền &amp; hiệu ứng âm thanh ở các đoạn im lặng, chỉ hạ âm lượng khi giọng Thái cất lên.
             </p>
+
+            <div className="mt-4">
+              <label htmlFor="default-resolution" className="mb-1.5 block text-xs font-medium text-slate-300">
+                Độ phân giải xuất mặc định
+              </label>
+              <select
+                id="default-resolution"
+                value={settings.output_resolution || '1080p'}
+                onChange={(e) => updateField('output_resolution', e.target.value)}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="1080p">FHD 1080p (Khuyên dùng)</option>
+                <option value="2160p">4K 2160p (Siêu nét cho YouTube)</option>
+                <option value="original">Giữ nguyên gốc từ Douyin</option>
+              </select>
+            </div>
           </div>
 
           <div className="space-y-3">

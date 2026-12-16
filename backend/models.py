@@ -24,6 +24,7 @@ class AppSettings(BaseModel):
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id: str = ""
     ducking_db: float = -12.0
+    output_resolution: str = "1080p"  # "original" | "1080p" | "2160p"
     default_blur_box: BlurBox = Field(default_factory=BlurBox)
     auto_scan_interval_hours: int = 0
 

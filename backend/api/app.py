@@ -72,6 +72,7 @@ class RenderRequest(BaseModel):
     allow_overflow: bool = False
     tts_voice: str | None = None
     ducking_db: float | None = None
+    output_resolution: str | None = None
 
 
 class TestCookieRequest(BaseModel):
@@ -344,6 +345,8 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
                 updates["tts_voice"] = req.tts_voice
         if req.ducking_db is not None:
             updates["ducking_db"] = req.ducking_db
+        if req.output_resolution is not None:
+            updates["output_resolution"] = req.output_resolution
         if updates:
             settings = settings.model_copy(update=updates)
         validate_provider_settings(settings)

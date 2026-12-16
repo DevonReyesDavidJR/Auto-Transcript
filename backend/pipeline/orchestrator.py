@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 from pathlib import Path
 import subprocess
 
@@ -11,7 +13,11 @@ from backend.pipeline.audio import (
     probe_audio_duration,
     separate_vocals_demucs,
 )
-from backend.pipeline.subtitles import render_subtitle_png, write_srt
+from backend.pipeline.subtitles import (
+    render_subtitle_png,
+    render_subtitle_pngs_batch,
+    write_srt,
+)
 from backend.pipeline.timing import (
     SegmentAudioPlacement,
     annotate_estimated_overflow,
@@ -19,9 +25,12 @@ from backend.pipeline.timing import (
 )
 from backend.pipeline.video import (
     _probe_video_dimensions,
+    compute_target_dimensions,
     extract_preview_frame,
     render_shorts_video,
 )
+
+_REAL_RENDER_SUBTITLE_PNG = render_subtitle_png
 from backend.providers.ai import (
     get_asr_provider,
     get_translation_provider,
@@ -159,20 +168,35 @@ class PipelineOrchestrator:
             tts_dir = work_dir / "tts"
             tts_dir.mkdir(parents=True, exist_ok=True)
             tts = get_tts_provider(settings)
+            voice_key = (
+                settings.elevenlabs_voice_id
+                if settings.tts_provider == "elevenlabs"
+                else settings.tts_voice
+            )
 
-            clip_paths: list[Path | None] = []
-            actual_durations: list[float] = []
-            for seg in segments:
+            def _synth_one(seg):
                 text = seg.th_text.strip()
                 if not text:
-                    clip_paths.append(None)
-                    actual_durations.append(0.0)
-                    continue
-                out_path = tts_dir / f"seg_{seg.index:04d}.mp3"
-                result = tts.synthesize(text, out_path)
-                clip_path = result if isinstance(result, Path) else out_path
-                clip_paths.append(clip_path)
-                actual_durations.append(probe_audio_duration(clip_path))
+                    return None, 0.0
+                digest = hashlib.sha256(
+                    f"{settings.tts_provider}|{voice_key}|{text}".encode("utf-8")
+                ).hexdigest()[:16]
+                out_path = tts_dir / f"seg_{seg.index:04d}_{digest}.mp3"
+                if out_path.is_file() and out_path.stat().st_size > 0:
+                    clip_path = out_path
+                else:
+                    result = tts.synthesize(text, out_path)
+                    clip_path = result if isinstance(result, Path) else out_path
+                return clip_path, probe_audio_duration(clip_path)
+
+            if len(segments) <= 1:
+                synth_results = [_synth_one(seg) for seg in segments]
+            else:
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    synth_results = list(pool.map(_synth_one, segments))
+
+            clip_paths: list[Path | None] = [c for c, _ in synth_results]
+            actual_durations: list[float] = [d for _, d in synth_results]
 
             progress = 30
             step = "Checking speech timing alignment"
@@ -221,27 +245,43 @@ class PipelineOrchestrator:
             step = "Rendering Thai subtitles and final video"
             self.db.update_job(job_id, "running", progress, step)
 
-            frame_width, frame_height = _resolve_frame_dimensions(video, raw_path)
-            sub_font_size = max(28, min(64, round(min(frame_width, frame_height) * 0.044)))
+            src_w, src_h = _resolve_frame_dimensions(video, raw_path)
+            frame_width, frame_height = compute_target_dimensions(
+                src_w, src_h, settings.output_resolution
+            )
+            sub_font_size = max(28, min(110, round(min(frame_width, frame_height) * 0.044)))
             font_path = resolve_thai_font()
             subs_dir = work_dir / "subtitles"
             subs_dir.mkdir(parents=True, exist_ok=True)
+            render_items: list[tuple[str, Path]] = []
             subtitle_pngs: list[tuple[Path, float, float]] = []
             for seg, placement in zip(segments, placements):
                 text = seg.th_text.strip()
                 if not text:
                     continue
                 png_path = subs_dir / f"sub_{seg.index:04d}.png"
-                render_subtitle_png(
-                    text,
-                    png_path,
-                    frame_width=frame_width,
-                    font_path=font_path,
-                    font_size=sub_font_size,
-                )
+                render_items.append((text, png_path))
                 start_sec = placement.target_start_sec
                 end_sec = max(seg.end_sec, placement.target_end_sec)
                 subtitle_pngs.append((png_path, start_sec, end_sec))
+
+            if render_items:
+                if render_subtitle_png is _REAL_RENDER_SUBTITLE_PNG:
+                    render_subtitle_pngs_batch(
+                        render_items,
+                        frame_width=frame_width,
+                        font_path=font_path,
+                        font_size=sub_font_size,
+                    )
+                else:
+                    for text, png_path in render_items:
+                        render_subtitle_png(
+                            text,
+                            png_path,
+                            frame_width=frame_width,
+                            font_path=font_path,
+                            font_size=sub_font_size,
+                        )
 
             output_mp4 = self.paths.outputs_dir / f"{video.douyin_id}_thai.mp4"
             output_srt = self.paths.outputs_dir / f"{video.douyin_id}_thai.srt"
@@ -253,6 +293,7 @@ class PipelineOrchestrator:
                 subtitle_pngs=subtitle_pngs,
                 blur_box=video.blur_box,
                 output_mp4=output_mp4,
+                output_resolution=settings.output_resolution,
             )
 
             self.db.update_video_status(

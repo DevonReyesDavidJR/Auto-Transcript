@@ -21,6 +21,7 @@ export interface AppSettings {
   elevenlabs_api_key: string
   elevenlabs_voice_id: string
   ducking_db: number
+  output_resolution: string
   default_blur_box: BlurBox
   auto_scan_interval_hours: number
 }
@@ -209,7 +210,12 @@ export const api = {
     }),
   renderVideo: (
     videoId: number,
-    payload: { allow_overflow?: boolean; tts_voice?: string; ducking_db?: number },
+    payload: {
+      allow_overflow?: boolean
+      tts_voice?: string
+      ducking_db?: number
+      output_resolution?: string
+    },
   ) =>
     request<{ job_id: string }>(`/api/videos/${videoId}/render`, {
       method: 'POST',

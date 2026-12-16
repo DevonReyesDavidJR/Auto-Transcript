@@ -1,3 +1,4 @@
+import html as html_lib
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -135,6 +136,81 @@ def render_subtitle_png(
 
     img.save(output_path, format="PNG")
     return output_path
+
+
+def render_subtitle_pngs_batch(
+    items: list[tuple[str, Path]],
+    frame_width: int,
+    font_path: Path,
+    font_size: int = 48,
+) -> list[Path]:
+    """Render all Thai subtitle PNGs in one Chromium page for native HarfBuzz Thai shaping.
+
+    Falls back to Pillow `render_subtitle_png` automatically if Playwright/Chromium is unavailable.
+    """
+    if not items:
+        return []
+    for _, out_path in items:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        from playwright.sync_api import sync_playwright
+        from backend.providers.douyin.cookie_provider import _find_playwright_chromium
+
+        exe = _find_playwright_chromium()
+        launch_kwargs: dict[str, object] = {"headless": True}
+        if exe:
+            launch_kwargs["executable_path"] = exe
+
+        max_pill_w = max(120, int(frame_width * 0.90))
+        pad_x = max(24, int(font_size * 0.55))
+        pad_y = max(18, int(font_size * 0.42))
+        radius = max(12, int(font_size * 0.35))
+        stroke_px = max(1.5, round(font_size * 0.045, 1))
+        est_chars = max(12, int((max_pill_w - 2 * pad_x) / max(font_size * 0.55, 1.0)))
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(**launch_kwargs)
+            try:
+                page = browser.new_page(
+                    viewport={"width": max(frame_width, 640), "height": max(600, font_size * 12)},
+                    device_scale_factor=1,
+                )
+                page.set_content(
+                    f"""<!doctype html><html><body style="margin:0;padding:8px;background:transparent;
+                    display:flex;align-items:flex-start;justify-content:center;">
+                    <div id="pill" style="
+                      display:inline-block;
+                      max-width:{max_pill_w}px;
+                      background:rgba(12,16,24,0.78);
+                      border-radius:{radius}px;
+                      padding:{pad_y}px {pad_x}px;
+                      text-align:center;
+                      font-family:'Sukhumvit Set','Thonburi','Noto Sans Thai',sans-serif;
+                      font-weight:700;
+                      font-size:{font_size}px;
+                      line-height:1.40;
+                      color:#ffffff;
+                      -webkit-text-stroke:{stroke_px}px #000000;
+                      paint-order:stroke fill;
+                      text-shadow:0 2px 6px rgba(0,0,0,0.85);
+                      word-break:keep-all;
+                    "></div></body></html>"""
+                )
+                pill = page.locator("#pill")
+                for text, out_path in items:
+                    lines = wrap_thai_text(text, max_chars_per_line=est_chars) or [text.strip() or " "]
+                    escaped = "<br/>".join(html_lib.escape(line) for line in lines)
+                    page.evaluate("html => { document.getElementById('pill').innerHTML = html; }", escaped)
+                    pill.screenshot(path=str(out_path), omit_background=True)
+            finally:
+                browser.close()
+        return [out_path for _, out_path in items]
+    except Exception:
+        return [
+            render_subtitle_png(text, out_path, frame_width=frame_width, font_path=font_path, font_size=font_size)
+            for text, out_path in items
+        ]
 
 
 def _format_srt_timestamp(seconds: float) -> str:
