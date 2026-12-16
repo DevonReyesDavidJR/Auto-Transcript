@@ -168,3 +168,19 @@ def test_separate_vocals_demucs_falls_back_from_mps_to_cpu(tmp_path: Path):
 def test_probe_audio_duration_missing_file_raises(tmp_path: Path):
     with pytest.raises(FileNotFoundError):
         probe_audio_duration(tmp_path / "does_not_exist.wav")
+
+
+def test_mix_dubbed_audio_chunked_for_long_videos(tmp_path: Path):
+    bgm = tmp_path / "bgm.wav"
+    tts = tmp_path / "clip.wav"
+    out = tmp_path / "chunked.m4a"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=20", str(bgm)], check=True, capture_output=True)
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=880:duration=0.2", str(tts)], check=True, capture_output=True)
+    # 65 clips (> _AUDIO_MIX_CHUNK_SIZE=60) exercises the chunked sidechain path
+    clips = [
+        (tts, SegmentAudioPlacement(index=i, target_start_sec=i * 0.25, target_end_sec=i * 0.25 + 0.2, atempo=1.0, overflow=False))
+        for i in range(65)
+    ]
+    result = mix_dubbed_audio(bgm, clips, out, duck_db=-12.0)
+    assert result.exists()
+    assert 19.0 <= probe_audio_duration(result) <= 21.0

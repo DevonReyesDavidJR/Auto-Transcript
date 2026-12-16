@@ -322,7 +322,7 @@ export function EditorPage({
       } catch {
         stopPolling()
       }
-    }, 1000)
+    }, 500)
   }
 
   async function handlePrepare() {

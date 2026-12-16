@@ -321,3 +321,26 @@ def test_translators_implement_shorten_without_attribute_error():
     with patch("google.genai.Client", return_value=fake_client):
         shortened = GeminiTranslator(api_key="gm-test").shorten(seg, 1, 18)
     assert shortened == "เครื่องในหมูที่จีน"
+
+
+def test_gemini_translator_splits_long_videos_into_60_segment_batches():
+    import json
+
+    segs = [Segment(index=i, start_sec=float(i), end_sec=float(i + 1), zh_text=f"句{i}") for i in range(125)]
+    calls: list[int] = []
+
+    def fake_generate(model, contents):
+        # Extract JSON array after "Segments:\n"
+        arr = json.loads(contents.split("Segments:\n", 1)[1])
+        calls.append(len(arr))
+        out = [{"index": item["index"], "th_text": f"ไทย{item['index']}"} for item in arr]
+        return SimpleNamespace(text=json.dumps(out, ensure_ascii=False))
+
+    fake_client = MagicMock()
+    fake_client.models.generate_content.side_effect = fake_generate
+    with patch("google.genai.Client", return_value=fake_client):
+        res = GeminiTranslator(api_key="gm-test").translate_segments(segs)
+
+    assert calls == [60, 60, 5]
+    assert len(res) == 125
+    assert res[0].th_text == "ไทย0" and res[124].th_text == "ไทย124"

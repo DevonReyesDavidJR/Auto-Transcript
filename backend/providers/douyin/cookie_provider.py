@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import subprocess
 from time import monotonic
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import httpx
@@ -418,6 +418,7 @@ def download_direct_stream(
     url: str,
     headers: dict[str, str],
     dest_path: Path,
+    on_progress: Callable[[int, int, float], None] | None = None,
 ) -> bool:
     if not url:
         return False
@@ -428,16 +429,31 @@ def download_direct_stream(
             content_type = resp.headers.get("content-type", "").lower()
             if "text/html" in content_type or "application/json" in content_type:
                 return False
+            try:
+                expected_total = int(resp.headers.get("content-length") or 0)
+            except ValueError:
+                expected_total = 0
             dest_path.parent.mkdir(parents=True, exist_ok=True)
-            total = 0
+            downloaded = 0
+            t0 = monotonic()
+            last_report = t0
             with dest_path.open("wb") as fh:
                 for chunk in resp.iter_bytes(chunk_size=65536):
                     if chunk:
                         fh.write(chunk)
-                        total += len(chunk)
-            if total == 0:
+                        downloaded += len(chunk)
+                        if on_progress is not None:
+                            now = monotonic()
+                            if now - last_report >= 0.35:
+                                elapsed = max(now - t0, 1e-3)
+                                on_progress(downloaded, expected_total, downloaded / elapsed)
+                                last_report = now
+            if downloaded == 0:
                 dest_path.unlink(missing_ok=True)
                 return False
+            if on_progress is not None:
+                elapsed = max(monotonic() - t0, 1e-3)
+                on_progress(downloaded, expected_total or downloaded, downloaded / elapsed)
             return True
     except httpx.HTTPError:
         dest_path.unlink(missing_ok=True)
@@ -637,12 +653,21 @@ class CookieDouyinProvider(DouyinProvider):
             )
         return meta
 
-    def download_video(self, meta: DouyinVideoMeta, dest_path: Path) -> Path:
+    def download_video(
+        self,
+        meta: DouyinVideoMeta,
+        dest_path: Path,
+        on_progress: Callable[[int, int, float], None] | None = None,
+    ) -> Path:
         if meta.video_url:
             with self._get_client() as client:
-                if download_direct_stream(client, meta.video_url, {"User-Agent": MOBILE_USER_AGENT}, dest_path):
+                if download_direct_stream(
+                    client, meta.video_url, {"User-Agent": MOBILE_USER_AGENT}, dest_path, on_progress=on_progress
+                ):
                     return dest_path
-                if download_direct_stream(client, meta.video_url, self._headers(), dest_path):
+                if download_direct_stream(
+                    client, meta.video_url, self._headers(), dest_path, on_progress=on_progress
+                ):
                     return dest_path
 
         fallback_url = (

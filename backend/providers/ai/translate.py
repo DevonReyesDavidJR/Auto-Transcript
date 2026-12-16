@@ -11,6 +11,7 @@ _GOOGLE_GTX_URL = "https://translate.googleapis.com/translate_a/single"
 _GOOGLE_MAX_CHUNK_CHARS = 3200
 _GOOGLE_THROTTLE_SEC = 0.30
 _GOOGLE_MAX_RETRIES = 3
+_LLM_BATCH_SIZE = 60
 
 _LLM_SYSTEM_PROMPT = (
     "You are a Thai dubbing translator for short-form videos. "
@@ -170,6 +171,29 @@ def _build_shorten_prompt(segment: Segment, limit: float) -> str:
     )
 
 
+def _translate_in_llm_batches(
+    segments: list[Segment],
+    call_batch,
+    batch_size: int = _LLM_BATCH_SIZE,
+) -> list[Segment]:
+    """Translate long segment lists in fixed-size batches so 30-60 min videos never hit output token limits."""
+    results: list[Segment] = []
+    for start in range(0, len(segments), batch_size):
+        batch = segments[start : start + batch_size]
+        last_exc: Exception | None = None
+        for _attempt in range(2):
+            try:
+                raw_text = call_batch(batch)
+                results.extend(_parse_llm_translations(raw_text, batch))
+                last_exc = None
+                break
+            except ValueError as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+    return results
+
+
 class GeminiTranslator(TranslationProvider):
     def __init__(self, api_key: str, model: str = "gemini-2.5-flash") -> None:
         self.api_key = api_key
@@ -181,9 +205,13 @@ class GeminiTranslator(TranslationProvider):
         from google import genai
 
         client = genai.Client(api_key=self.api_key)
-        prompt = f"{_LLM_SYSTEM_PROMPT}\n\nSegments:\n{_build_llm_payload(segments)}"
-        response = client.models.generate_content(model=self.model, contents=prompt)
-        return _parse_llm_translations(response.text or "", segments)
+
+        def _call(batch: list[Segment]) -> str:
+            prompt = f"{_LLM_SYSTEM_PROMPT}\n\nSegments:\n{_build_llm_payload(batch)}"
+            response = client.models.generate_content(model=self.model, contents=prompt)
+            return response.text or ""
+
+        return _translate_in_llm_batches(segments, _call)
 
     def shorten(self, segment: Segment, attempt: int, limit: float) -> str:
         from google import genai
@@ -210,15 +238,18 @@ class OpenAITranslator(TranslationProvider):
         from openai import OpenAI
 
         client = OpenAI(api_key=self.api_key)
-        response = client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {"role": "system", "content": _LLM_SYSTEM_PROMPT},
-                {"role": "user", "content": _build_llm_payload(segments)},
-            ],
-        )
-        content = response.choices[0].message.content or ""
-        return _parse_llm_translations(content, segments)
+
+        def _call(batch: list[Segment]) -> str:
+            response = client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": _LLM_SYSTEM_PROMPT},
+                    {"role": "user", "content": _build_llm_payload(batch)},
+                ],
+            )
+            return response.choices[0].message.content or ""
+
+        return _translate_in_llm_batches(segments, _call)
 
     def shorten(self, segment: Segment, attempt: int, limit: float) -> str:
         from openai import OpenAI

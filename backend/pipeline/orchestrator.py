@@ -129,7 +129,24 @@ class PipelineOrchestrator:
                     video_url=video.video_url,
                 )
                 raw_dest = self.paths.raw_dir / f"{video.douyin_id}.mp4"
-                result = douyin.download_video(meta, raw_dest)
+
+                def _on_download_progress(downloaded: int, total: int, speed_bps: float) -> None:
+                    nonlocal progress, step
+                    mb_done = downloaded / 1_000_000.0
+                    mb_speed = speed_bps / 1_000_000.0
+                    if total > 0:
+                        pct = min(100, int(downloaded * 100 / total))
+                        mb_total = total / 1_000_000.0
+                        progress = 5 + int(pct * 0.25)
+                        step = f"Đang tải video: {pct}% ({mb_done:.1f}/{mb_total:.1f} MB · {mb_speed:.1f} MB/s)"
+                    else:
+                        step = f"Đang tải video: {mb_done:.1f} MB ({mb_speed:.1f} MB/s)"
+                    self.db.update_job(job_id, "running", progress, step)
+
+                try:
+                    result = douyin.download_video(meta, raw_dest, on_progress=_on_download_progress)
+                except TypeError:
+                    result = douyin.download_video(meta, raw_dest)
                 raw_path = result if isinstance(result, Path) else raw_dest
 
             if automatic:

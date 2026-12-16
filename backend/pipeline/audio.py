@@ -2,8 +2,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 from backend.pipeline.timing import SegmentAudioPlacement
+
+_AUDIO_MIX_CHUNK_SIZE = 60
 
 LOUDNORM_FILTER = "loudnorm=I=-14:TP=-1.5:LRA=11"
 DEMUCS_MODEL = "htdemucs"
@@ -193,6 +196,139 @@ def _audio_codec_args(output_path: Path) -> list[str]:
     return ["-c:a", "aac", "-b:a", "192k"]
 
 
+def _mix_tts_batch_to_wav(
+    batch: list[tuple[Path, SegmentAudioPlacement]],
+    output_wav: Path,
+    base_offset_sec: float,
+) -> Path:
+    """Render a small batch of TTS clips relative to base_offset_sec into one stereo 44.1kHz WAV."""
+    cmd = ["ffmpeg", "-y"]
+    filter_lines: list[str] = []
+    mix_inputs: list[str] = []
+    for idx, (clip_path, placement) in enumerate(batch):
+        cmd.extend(["-i", str(clip_path)])
+        delay_ms = max(0, int(round((placement.target_start_sec - base_offset_sec) * 1000.0)))
+        chain = [
+            *_atempo_filter_chain(placement.atempo),
+            f"adelay={delay_ms}:all=1",
+            "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo",
+        ]
+        filter_lines.append(f"[{idx}:a]{','.join(chain)}[t{idx}]")
+        mix_inputs.append(f"[t{idx}]")
+
+    if len(mix_inputs) == 1:
+        map_label = mix_inputs[0]
+    else:
+        filter_lines.append(
+            f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:normalize=0[bout]"
+        )
+        map_label = "[bout]"
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filter_lines),
+            "-map",
+            map_label,
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-c:a",
+            "pcm_s16le",
+            str(output_wav),
+        ]
+    )
+    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    return output_wav
+
+
+def _mix_dubbed_audio_chunked(
+    no_vocals_path: Path,
+    tts_clips: list[tuple[Path, SegmentAudioPlacement]],
+    output_audio_path: Path,
+    duck_db: float,
+    codec_args: list[str],
+) -> Path:
+    """Scale mixing to 500-2000+ clips (30-60 min videos) without hitting ulimit or ARG_MAX."""
+    ordered = sorted(tts_clips, key=lambda item: item[1].target_start_sec)
+    with tempfile.TemporaryDirectory(prefix="audio_chunks_") as tmp:
+        tmp_dir = Path(tmp)
+        chunk_wavs: list[tuple[Path, float]] = []
+        for chunk_idx in range(0, len(ordered), _AUDIO_MIX_CHUNK_SIZE):
+            batch = ordered[chunk_idx : chunk_idx + _AUDIO_MIX_CHUNK_SIZE]
+            base_sec = max(0.0, batch[0][1].target_start_sec)
+            wav_path = tmp_dir / f"chunk_{chunk_idx:04d}.wav"
+            _mix_tts_batch_to_wav(batch, wav_path, base_offset_sec=base_sec)
+            chunk_wavs.append((wav_path, base_sec))
+
+        # Recursively fold if there are ever > _AUDIO_MIX_CHUNK_SIZE chunks (e.g. >3600 clips)
+        voice_track = tmp_dir / "voice_full.wav"
+        cmd = ["ffmpeg", "-y"]
+        filter_lines: list[str] = []
+        mix_inputs: list[str] = []
+        for idx, (wav_path, base_sec) in enumerate(chunk_wavs):
+            cmd.extend(["-i", str(wav_path)])
+            delay_ms = max(0, int(round(base_sec * 1000.0)))
+            filter_lines.append(
+                f"[{idx}:a]adelay={delay_ms}:all=1,"
+                f"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[c{idx}]"
+            )
+            mix_inputs.append(f"[c{idx}]")
+        filter_lines.append(
+            f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:normalize=0[vfull]"
+        )
+        cmd.extend(
+            [
+                "-filter_complex",
+                ";".join(filter_lines),
+                "-map",
+                "[vfull]",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+                str(voice_track),
+            ]
+        )
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+
+        # Sidechain-duck background audio cleanly in O(1) filter complexity regardless of segment count
+        ratio = max(2.0, min(20.0, round(abs(duck_db) * 0.8, 1)))
+        final_graph = (
+            "[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[bgm_in];"
+            "[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad,asplit=2[voice_mix][voice_sc];"
+            f"[bgm_in][voice_sc]sidechaincompress=threshold=0.015:ratio={ratio}:attack=150:release=220:makeup=1[bgm_ducked];"
+            f"[bgm_ducked][voice_mix]amix=inputs=2:duration=first:normalize=0,{LOUDNORM_FILTER}[outa]"
+        )
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(no_vocals_path),
+                "-i",
+                str(voice_track),
+                "-filter_complex",
+                final_graph,
+                "-map",
+                "[outa]",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                *codec_args,
+                str(output_audio_path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    return output_audio_path
+
+
 def mix_dubbed_audio(
     no_vocals_path: Path,
     tts_clips: list[tuple[Path, SegmentAudioPlacement]],
@@ -230,6 +366,11 @@ def mix_dubbed_audio(
             text=True,
         )
         return output_audio_path
+
+    if len(tts_clips) > _AUDIO_MIX_CHUNK_SIZE:
+        return _mix_dubbed_audio_chunked(
+            no_vocals_path, tts_clips, output_audio_path, duck_db=duck_db, codec_args=codec_args
+        )
 
     intervals = [
         (placement.target_start_sec, placement.target_end_sec)

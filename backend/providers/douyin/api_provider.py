@@ -1,6 +1,6 @@
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import httpx
 
@@ -146,7 +146,12 @@ class ApiDouyinProvider(DouyinProvider):
             )
         return meta
 
-    def download_video(self, meta: DouyinVideoMeta, dest_path: Path) -> Path:
+    def download_video(
+        self,
+        meta: DouyinVideoMeta,
+        dest_path: Path,
+        on_progress: Callable[[int, int, float], None] | None = None,
+    ) -> Path:
         if meta.video_url:
             with self._get_client() as client:
                 if download_direct_stream(
@@ -154,6 +159,7 @@ class ApiDouyinProvider(DouyinProvider):
                     meta.video_url,
                     {"User-Agent": DOUYIN_USER_AGENT, "Referer": "https://www.douyin.com/"},
                     dest_path,
+                    on_progress=on_progress,
                 ):
                     return dest_path
 

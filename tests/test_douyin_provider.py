@@ -417,3 +417,28 @@ def test_channel_verification_waits_only_in_visible_browser(monkeypatch):
     monkeypatch.setattr(module, "monotonic", iter([0, 13]).__next__)
     with pytest.raises(DouyinFetchError, match="chưa trả danh sách"):
         module.fetch_channel_payload_via_playwright(profile, "")
+
+
+def test_download_direct_stream_reports_realtime_progress(tmp_path: Path):
+    from backend.providers.douyin.cookie_provider import download_direct_stream
+
+    payload = b"x" * 200_000
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(
+            200,
+            content=payload,
+            headers={"content-type": "video/mp4", "content-length": str(len(payload))},
+        )
+    )
+    events: list[tuple[int, int, float]] = []
+    dest = tmp_path / "dl.mp4"
+    with httpx.Client(transport=transport) as client:
+        ok = download_direct_stream(
+            client,
+            "https://v.douyin/play/1.mp4",
+            {"User-Agent": "UA"},
+            dest,
+            on_progress=lambda done, total, speed: events.append((done, total, speed)),
+        )
+    assert ok is True
+    assert events and events[-1][0] == len(payload) and events[-1][1] == len(payload) and events[-1][2] > 0
