@@ -9,6 +9,7 @@ import time
 import webbrowser
 from collections.abc import Callable
 from contextlib import closing
+from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -123,10 +124,16 @@ def _token(client, **fields):
     return response.json()
 
 
+def _today():
+    return date.today().isoformat()
+
+
 def _items(client, resource, **query):
+    if "id" not in query:
+        query["maxResults"] = 50
     seen = set()
     while True:
-        response = _request(client, "GET", API + resource, params={"maxResults": 50, **query})
+        response = _request(client, "GET", API + resource, params=query)
         _check(response)
         page = response.json()
         yield from page.get("items", [])
@@ -191,6 +198,10 @@ class YouTube:
         self._write(None, "account")
         _save_credentials(None)
 
+    def uploaded_day(self, channel_id: str, douyin_id: str) -> str | None:
+        state = self._read("video", channel_id, douyin_id)
+        return state.get("day") if state and state.get("id") else None
+
     def publish(self, channel_id: str, mix_id: str, douyin_id: str, path: Path,
                 playlist_title: str, title: str, description: str, position: int,
                 privacy: str, allowed: Callable[[], bool]) -> str:
@@ -213,20 +224,23 @@ class YouTube:
                 raise RuntimeError("YouTube áp dụng chế độ riêng tư khác. Kiểm tra dự án và video " + video)
             if status.get("uploadStatus") in ("failed", "rejected", "deleted"):
                 raise RuntimeError("YouTube không chấp nhận video " + video)
+            if status.get("uploadStatus") != "processed":
+                raise RuntimeError("YouTube đang xử lý video " + video + ". Hãy thử lại sau.")
             self._membership(client, guard, playlist, video, position)
             return video
 
     def _playlist(self, client, guard, channel, mix, title, privacy):
         key = ("playlist", channel, mix)
         state = self._read(*key)
-        if state and state.get("id"):
-            return state["id"]
         if state:
-            matches = [p["id"] for p in _items(client, "playlists", mine="true", part="snippet")
-                       if p["snippet"].get("description") == state["marker"]]
-            if len(matches) != 1:
-                raise RuntimeError(UNCERTAIN)
-            playlist = matches[0]
+            if state.get("id"):
+                matches = list(_items(client, "playlists", id=state["id"], part="snippet,status"))
+            else:
+                matches = [p for p in _items(client, "playlists", mine="true", part="snippet,status")
+                           if p["snippet"].get("description") == state["marker"]]
+            if len(matches) != 1 or (state.get("id") and matches[0]["id"] != state["id"]):
+                raise RuntimeError("Không xác minh được playlist YouTube. Kiểm tra lại playlist.")
+            item = matches[0]
         else:
             marker = "ชุด " + secrets.token_hex(8)
             guard()
@@ -235,8 +249,13 @@ class YouTube:
                                 json={"snippet": {"title": title[:150], "description": marker},
                                       "status": {"privacyStatus": privacy}})
             self._check_insert(response, key)
-            playlist = response.json()["id"]
+            item = response.json()
+        playlist = item["id"]
+        if item["snippet"].get("channelId") != channel:
+            raise RuntimeError("Playlist không thuộc kênh đã chọn.")
         self._write({"id": playlist}, *key)
+        if item["status"].get("privacyStatus") != privacy:
+            raise RuntimeError(f"Hãy đặt quyền riêng tư của playlist {playlist} thành {privacy} trên YouTube.")
         return playlist
 
     def _check_insert(self, response, key):
@@ -299,10 +318,10 @@ class YouTube:
                            if state["marker"] in i["snippet"].get("description", "")]
                 if len(matches) != 1:
                     raise RuntimeError(UNCERTAIN)
-                self._write({"id": matches[0]}, *key)
+                self._write({"id": matches[0], "day": state.get("attempt_day")}, *key)
                 return matches[0]
             if response.status_code != 308:
-                return self._completed(response, key)
+                return self._completed(response, key, state.get("attempt_day"))
             offset = _offset(response)
             with path.open("rb") as stream:
                 if privacy != state["privacy"] or hashlib.file_digest(stream, "sha256").hexdigest() != state["digest"]:
@@ -314,21 +333,26 @@ class YouTube:
                 if not chunk:
                     raise RuntimeError("Video không đầy đủ.")
                 guard()
+                # If the last response is lost, a later probe cannot tell us
+                # when the request reached Google. Preserve its local date.
+                if offset + len(chunk) == size:
+                    state["attempt_day"] = _today()
+                    self._write(state, *key)
                 response = _request(client, "PUT", state["url"], content=chunk,
                                     headers={"Content-Type": "video/mp4",
                                              "Content-Range": f"bytes {offset}-{offset + len(chunk) - 1}/{size}"})
                 if response.status_code != 308:
-                    return self._completed(response, key)
+                    return self._completed(response, key, _today())
                 new_offset = _offset(response)
                 if new_offset <= offset:
                     raise RuntimeError(UNCERTAIN)
                 offset = new_offset
         raise RuntimeError(UNCERTAIN)
 
-    def _completed(self, response, key):
+    def _completed(self, response, key, day):
         _check(response)
         video = response.json()
-        self._write({"id": video["id"]}, *key)
+        self._write({"id": video["id"], "day": day}, *key)
         return video["id"]
 
 

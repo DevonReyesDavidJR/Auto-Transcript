@@ -14,6 +14,7 @@ class Google:
         self.members = []
         self.sessions = 0
         self.privacy = "private"
+        self.status = "processed"
         self.drop = ""
         self.received = b""
 
@@ -35,7 +36,9 @@ class Google:
             }]})
         if request.method == "GET":
             if path == "videos":
-                return httpx.Response(200, json={"items": [{"id": "v", "status": {"privacyStatus": self.privacy}}]})
+                assert "maxResults" not in request.url.params
+                status = {"privacyStatus": self.privacy, "uploadStatus": self.status}
+                return httpx.Response(200, json={"items": [{"id": "v", "status": status}]})
             if path == "playlists":
                 return httpx.Response(200, json={"items": self.playlists})
             assert path == "playlistItems"
@@ -62,6 +65,7 @@ class Google:
             return httpx.Response(200, headers={"Location": "https://www.googleapis.com/session"})
         if path == "playlists":
             item = {"id": "p", **body}
+            item["snippet"]["channelId"] = "c"
             self.playlists.append(item)
         else:
             assert path == "playlistItems"
@@ -81,9 +85,9 @@ def publish(tmp_path, monkeypatch):
     path = tmp_path / "episode.mp4"
     path.write_bytes(b"movie")
 
-    def run(allowed=lambda: True, channel="c"):
+    def run(allowed=lambda: True, channel="c", privacy="private"):
         return youtube.YouTube(tmp_path).publish(channel, "mix", "src", path,
-                                                  "อาหาร", "ตอน", "คำ", 0, "private", allowed)
+                                                  "อาหาร", "ตอน", "คำ", 0, privacy, allowed)
     return run, google
 
 
@@ -183,3 +187,43 @@ def test_google_callback_rejects_wrong_state(monkeypatch):
     code, _, _ = youtube._authorize("client")
     threads[0].join()
     assert responses == [400, 200] and code != "wrong"
+
+
+@pytest.mark.parametrize("change", ["deleted", "owner", "public"])
+def test_cached_playlist_must_still_match_before_upload(publish, change):
+    run, google = publish
+    with pytest.raises(RuntimeError):
+        run(allowed=lambda: not google.playlists)
+    if change == "deleted":
+        google.playlists.clear()
+    elif change == "owner":
+        google.playlists[0]["snippet"]["channelId"] = "other"
+    with pytest.raises(RuntimeError):
+        run(privacy="public" if change == "public" else "private")
+    assert not google.sessions
+
+
+def test_processing_delay_preserves_original_day(publish, tmp_path, monkeypatch):
+    run, google = publish
+    yt = youtube.YouTube(tmp_path)
+    assert yt.uploaded_day("c", "src") is None
+    google.status = "uploaded"
+    monkeypatch.setattr(youtube, "_today", lambda: "2026-12-16")
+    with pytest.raises(RuntimeError, match="xử lý"):
+        run()
+    assert not google.members
+    monkeypatch.setattr(youtube, "_today", lambda: "2026-12-17")
+    google.status = "processed"
+    assert run() == "v"
+    assert yt.uploaded_day("c", "src") == "2026-12-16"
+
+
+def test_lost_final_ack_preserves_attempt_day(publish, tmp_path, monkeypatch):
+    run, google = publish
+    google.drop = "video"
+    monkeypatch.setattr(youtube, "_today", lambda: "2026-12-16")
+    with pytest.raises(RuntimeError):
+        run()
+    monkeypatch.setattr(youtube, "_today", lambda: "2026-12-17")
+    assert run() == "v"
+    assert youtube.YouTube(tmp_path).uploaded_day("c", "src") == "2026-12-16"
