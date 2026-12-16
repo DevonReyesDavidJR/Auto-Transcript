@@ -1,3 +1,4 @@
+import errno
 from pathlib import Path
 import subprocess
 import tempfile
@@ -24,6 +25,31 @@ def compute_target_dimensions(
     out_w = max(2, int(round(vid_w * scale / 2.0)) * 2)
     out_h = max(2, int(round(vid_h * scale / 2.0)) * 2)
     return out_w, out_h
+
+
+def probe_media_duration(path: Path) -> float:
+    """Return media duration in seconds via ffprobe."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Media file not found: {path}")
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    raw = result.stdout.strip()
+    if not raw or raw == "N/A":
+        raise ValueError(f"Unable to determine duration for {path}")
+    return float(raw)
 
 
 def _probe_video_dimensions(video_path: Path) -> tuple[int, int]:
@@ -195,14 +221,14 @@ def _build_subtitle_concat_file(
 
 
 def _video_codec_args(target_w: int, target_h: int, use_hw: bool) -> list[str]:
+    short_side = min(target_w, target_h)
+    if short_side >= 2160:
+        bitrate, maxrate, bufsize = "12M", "16M", "24M"
+    elif short_side >= 1080:
+        bitrate, maxrate, bufsize = "10M", "14M", "20M"
+    else:
+        bitrate, maxrate, bufsize = "6M", "8M", "12M"
     if use_hw:
-        short_side = min(target_w, target_h)
-        if short_side >= 2160:
-            bitrate, maxrate, bufsize = "24M", "32M", "48M"
-        elif short_side >= 1080:
-            bitrate, maxrate, bufsize = "10M", "14M", "20M"
-        else:
-            bitrate, maxrate, bufsize = "6M", "8M", "12M"
         return [
             "-c:v",
             "h264_videotoolbox",
@@ -224,14 +250,24 @@ def _video_codec_args(target_w: int, target_h: int, use_hw: bool) -> list[str]:
         "veryfast",
         "-crf",
         "20",
+        "-maxrate",
+        maxrate,
+        "-bufsize",
+        bufsize,
         "-pix_fmt",
         "yuv420p",
     ]
 
 
+def is_disk_full(exc: Exception) -> bool:
+    if isinstance(exc, subprocess.CalledProcessError):
+        # FFmpeg exits with the low byte of -ENOSPC.
+        return exc.returncode == 256 - errno.ENOSPC or "No space left on device" in str(exc.stderr or "")
+    return isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+
+
 def render_shorts_video(
     raw_video: Path,
-    mixed_audio: Path,
     segments: list[Segment],
     subtitle_pngs: list[tuple[Path, float, float]],
     blur_box: BlurBox,
@@ -239,11 +275,9 @@ def render_shorts_video(
     sub_y_pct: float | None = None,
     output_resolution: str = "original",
 ) -> Path:
-    """Composite optional upscale, region boxblur, single-pass Thai subtitle stream, and mixed audio."""
+    """Composite optional upscale, region boxblur, and single-pass Thai subtitle stream over original audio."""
     if not raw_video.is_file():
         raise FileNotFoundError(f"Raw video not found: {raw_video}")
-    if not mixed_audio.is_file():
-        raise FileNotFoundError(f"Mixed audio not found: {mixed_audio}")
 
     for png_path, _, _ in subtitle_pngs:
         if not png_path.is_file():
@@ -256,7 +290,7 @@ def render_shorts_video(
     resolved_sub_y = sub_y_pct if sub_y_pct is not None else (0.86 if vid_w > vid_h else 0.75)
 
     with tempfile.TemporaryDirectory(prefix="subs_stream_") as tmp_dir:
-        cmd_inputs: list[str] = ["ffmpeg", "-y", "-i", str(raw_video), "-i", str(mixed_audio)]
+        cmd_inputs: list[str] = ["ffmpeg", "-y", "-i", str(raw_video)]
         has_subs = any(e > s for _, s, e in subtitle_pngs)
         if has_subs:
             manifest = _build_subtitle_concat_file(subtitle_pngs, vid_w, Path(tmp_dir))
@@ -289,7 +323,7 @@ def render_shorts_video(
         if has_subs:
             src_label = f"[{current_v}]" if current_v != "0:v" else "[0:v]"
             filter_parts.append(
-                f"{src_label}[2:v]overlay=0:H*{resolved_sub_y:.4f}-h/2:eof_action=pass[vout]"
+                f"{src_label}[1:v]overlay=0:H*{resolved_sub_y:.4f}-h/2:eof_action=pass[vout]"
             )
             current_v = "vout"
 
@@ -306,22 +340,25 @@ def render_shorts_video(
                 *common_tail,
                 "-map",
                 video_map,
-                "-map",
-                "1:a",
                 *_video_codec_args(vid_w, vid_h, use_hw=use_hw),
+                "-map",
+                "0:a?",
                 "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
+                "copy",
                 "-movflags",
                 "+faststart",
-                "-shortest",
                 str(output_mp4),
             ]
 
         try:
             subprocess.run(_build_cmd(use_hw=True), check=True, capture_output=True, text=True)
-        except subprocess.CalledProcessError:
-            subprocess.run(_build_cmd(use_hw=False), check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            try:
+                if is_disk_full(exc):
+                    raise
+                subprocess.run(_build_cmd(use_hw=False), check=True, capture_output=True, text=True)
+            except subprocess.CalledProcessError:
+                output_mp4.unlink(missing_ok=True)  # An unplayable partial can be gigabytes.
+                raise
 
     return output_mp4

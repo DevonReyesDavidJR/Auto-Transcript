@@ -101,7 +101,7 @@ export function SeriesPage() {
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Series ẩm thực Trung Quốc</h1>
-          <p className="mt-1 text-sm text-slate-400">Duyệt từng bộ để tự động lồng tiếng Thái và đăng theo thứ tự tập.</p>
+          <p className="mt-1 text-sm text-slate-400">Duyệt từng bộ để tự động gắn phụ đề tiếng Thái và đăng theo thứ tự tập.</p>
         </div>
         {channel ? (
           <span className="inline-flex items-center gap-2 text-sm font-medium">

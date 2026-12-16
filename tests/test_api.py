@@ -3,7 +3,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend.api.app import create_app
-from backend.models import AppSettings, DouyinVideoMeta
+from backend.models import AppSettings, DouyinVideoMeta, Segment
 from backend.providers.douyin.base import ChannelFeedPage, DouyinAuthError
 
 
@@ -24,21 +24,21 @@ def test_channels_settings_and_paid_key_validation(tmp_path: Path):
     assert created["name"] == "Creator A"
     assert len(client.get("/api/channels").json()) == 1
 
-    # Saving paid TTS without key should return 400
+    # Saving paid translator without key should return 400
     bad = client.put(
         "/api/settings",
-        json={"tts_provider": "elevenlabs", "elevenlabs_api_key": ""},
+        json={"translation_provider": "gemini", "gemini_api_key": ""},
     )
     assert bad.status_code == 400
-    assert "ElevenLabs" in bad.json()["detail"]
+    assert "Gemini" in bad.json()["detail"]
 
     # Free mode settings succeed
     ok = client.put(
         "/api/settings",
-        json={"tts_provider": "edge_tts", "ducking_db": -13.0},
+        json={"translation_provider": "local", "output_resolution": "2160p"},
     )
     assert ok.status_code == 200
-    assert client.get("/api/settings").json()["ducking_db"] == -13.0
+    assert client.get("/api/settings").json()["output_resolution"] == "2160p"
 
     # Delete channel
     deleted = client.delete(f"/api/channels/{created['id']}")
@@ -165,7 +165,7 @@ def test_video_detail_segments_overflow_blur_box_and_media(tmp_path: Path, monke
     raw_file.write_bytes(b"fake-mp4-bytes")
     app.state.db.update_video_status(video_id, "review_ready", raw_path=str(raw_file))
 
-    # Update segments: segment 0 is super long for a 1.0s slot -> estimated_overflow=True
+    # Update segments: subtitle-only mode never flags dubbing overflow
     seg_res = client.put(
         f"/api/videos/{video_id}/segments",
         json={
@@ -189,8 +189,7 @@ def test_video_detail_segments_overflow_blur_box_and_media(tmp_path: Path, monke
     )
     assert seg_res.status_code == 200
     segs = seg_res.json()["segments"]
-    assert segs[0]["estimated_overflow"] is True
-    assert segs[0]["max_recommended_chars"] > 0
+    assert segs[0]["estimated_overflow"] is False
     assert segs[1]["estimated_overflow"] is False
 
     # Update blur box
@@ -206,7 +205,7 @@ def test_video_detail_segments_overflow_blur_box_and_media(tmp_path: Path, monke
     assert detail.status_code == 200
     body = detail.json()
     assert len(body["segments"]) == 2
-    assert body["segments"][0]["estimated_overflow"] is True
+    assert body["segments"][0]["estimated_overflow"] is False
     assert body["blur_box"]["y_pct"] == 0.65
     assert body["raw_media_url"] == "/media/raw/777888.mp4"
 
@@ -235,8 +234,8 @@ def test_prepare_and_render_queueing_and_validation(tmp_path: Path, monkeypatch)
         calls.append(("prepare", vid, jid))
         app.state.db.update_job(jid, "completed", 100, "Done")
 
-    def fake_render(vid: int, jid: str, allow_overflow: bool = False) -> None:
-        calls.append(("render", vid, jid, allow_overflow))
+    def fake_render(vid: int, jid: str) -> None:
+        calls.append(("render", vid, jid))
         app.state.db.update_job(jid, "completed", 100, "Done")
 
     monkeypatch.setattr(app.state.orchestrator, "prepare_video", fake_prepare)
@@ -249,29 +248,28 @@ def test_prepare_and_render_queueing_and_validation(tmp_path: Path, monkeypatch)
     assert client.get(f"/api/jobs/{prep_job_id}").json()["status"] == "completed"
     assert calls[0] == ("prepare", video_id, prep_job_id)
 
+    # Transcribe again with another model
+    assert client.post(f"/api/videos/{video_id}/prepare", json={"whisper_model": "nope"}).status_code == 422
+    assert client.post(f"/api/videos/{video_id}/prepare", json={"whisper_model": "large-v3"}).status_code == 200
+    assert client.get("/api/settings").json()["whisper_model"] == "large-v3"
+    calls.pop()
+
     # Queue render with options
     rend = client.post(
         f"/api/videos/{video_id}/render",
-        json={
-            "allow_overflow": True,
-            "tts_voice": "th-TH-NiwatNeural",
-            "ducking_db": -14.0,
-        },
+        json={"output_resolution": "2160p"},
     )
     assert rend.status_code == 200
     rend_job_id = rend.json()["job_id"]
     assert client.get(f"/api/jobs/{rend_job_id}").json()["status"] == "completed"
-    assert calls[1] == ("render", video_id, rend_job_id, True)
+    assert calls[1] == ("render", video_id, rend_job_id)
     saved_settings = client.get("/api/settings").json()
-    assert saved_settings["tts_voice"] == "th-TH-NiwatNeural"
-    assert saved_settings["tts_provider"] == "edge_tts"
-    assert saved_settings["ducking_db"] == -14.0
+    assert saved_settings["output_resolution"] == "2160p"
 
-    # Migrated profiles must never send user media to a legacy provider.
-    app.state.db.save_settings(AppSettings(tts_provider="elevenlabs", translation_provider="gemini",
-                                           asr_provider="openai"))
+    # Migrated profiles must never send user media to a legacy provider without API key.
+    app.state.db.save_settings(AppSettings(translation_provider="gemini", asr_provider="openai"))
     migrated = client.get("/api/settings").json()
-    assert migrated["translation_provider"] == migrated["tts_provider"] == "local"
+    assert migrated["translation_provider"] == "local"
     assert migrated["asr_provider"] == "faster_whisper"
 
 
@@ -352,33 +350,6 @@ def test_update_thai_title_and_unicode_media_url(tmp_path):
     detail = client.get(f"/api/videos/{vid}").json()
     assert detail["th_title"] == "ไข่ #1?"
     assert client.get(detail["output_media_url"]).content == b"mp4"
-
-
-def test_voice_choice_is_saved_and_previewed(tmp_path, monkeypatch):
-    from backend.providers.ai import EdgeTTSProvider, KanyaTTS
-
-    spoken = []
-
-    def speak(self, text, out, voice=None):
-        spoken.append((type(self), text, self.default_voice))
-        out.write_bytes(b"mp3")
-        return out
-
-    monkeypatch.setattr(KanyaTTS, "synthesize", speak)
-    monkeypatch.setattr(EdgeTTSProvider, "synthesize", speak)
-    app = create_app(root_dir=tmp_path)
-    monkeypatch.setattr(app.state.orchestrator, "render_video", lambda *args: None)
-    client = TestClient(app)
-    vid = app.state.db.upsert_video(DouyinVideoMeta(douyin_id="7", title="菜", like_count=1, duration_sec=1))
-    assert client.post(f"/api/videos/{vid}/render", json={"tts_voice": "Kanya trầm"}).is_success
-    assert app.state.db.get_settings().tts_voice == "Kanya trầm"
-    res = client.get("/api/tts/preview", params={"text": "ไข่", "voice": "Kanya cao"})
-    assert res.content == b"mp3" and res.headers["content-type"] == "audio/mpeg"
-    edge = "th-TH-PremwadeeNeural"
-    assert client.get("/api/tts/preview", params={"text": "ไข่", "voice": edge}).is_success
-    assert spoken == [(KanyaTTS, "ไข่", "Kanya cao"), (EdgeTTSProvider, "ไข่", edge)]
-    assert client.get("/api/tts/preview", params={"text": "ไข่", "voice": "x"}).status_code == 422
-    assert client.get("/api/tts/preview", params={"text": " ", "voice": "Kanya"}).status_code == 422
 
 
 def test_gemini_translator_setting_persists_when_key_is_present(tmp_path: Path):
@@ -493,3 +464,22 @@ def test_video_detail_includes_active_job_and_recovers_stale_jobs(tmp_path: Path
     assert app.state.db.get_video(vid).status == "new"
     assert app.state.db.get_job(job_id).status == "failed"
     assert client.get(f"/api/videos/{vid}").json()["active_job"] is None
+
+
+def test_retranslate_endpoint_validates_and_queues(tmp_path: Path, monkeypatch):
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+    db = app.state.db
+    vid = db.upsert_video(DouyinVideoMeta(douyin_id="777", title="T", like_count=1, duration_sec=5.0))
+    url = f"/api/videos/{vid}/retranslate"
+    calls = []
+    monkeypatch.setattr(app.state.orchestrator, "retranslate_video", lambda v, j: calls.append((v, j)))
+
+    assert client.post(url, json={"translation_provider": "google_free"}).status_code == 400
+    db.replace_segments(vid, [Segment(index=0, start_sec=0, end_sec=1, zh_text="你好")])
+    assert client.post(url, json={"translation_provider": "gemini"}).status_code == 400  # No API key
+    response = client.post(url, json={"translation_provider": "google_free"})
+    assert calls == [(vid, response.json()["job_id"])]
+    assert db.get_settings().translation_provider == "google_free"
+    db.update_video_status(vid, "rendering")
+    assert client.post(url, json={"translation_provider": "local"}).status_code == 409

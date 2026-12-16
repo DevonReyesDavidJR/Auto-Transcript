@@ -14,11 +14,13 @@ _GOOGLE_MAX_RETRIES = 3
 _LLM_BATCH_SIZE = 60
 
 _LLM_SYSTEM_PROMPT = (
-    "You are a Thai dubbing translator for short-form videos. "
-    "Translate each numbered Chinese segment into concise, natural conversational Thai "
-    "whose spoken length fits the segment's duration_sec in seconds. "
+    "You are an expert Chinese-to-Thai video subtitle translator. "
+    "Translate each numbered Chinese segment into accurate, natural, idiomatic Thai subtitles "
+    "that preserve full meaning, tone, names, numbers, and culinary/cultural terms accurately. "
+    "Use natural spoken Thai (not literal word-for-word translation), avoid trailing English periods '.', "
+    "and keep each line clean and easy to read on screen. "
     "Return ONLY a JSON array with strictly the same number of items in the same order, "
-    'each shaped as {"index": <int>, "th_text": "<thai translation>"}.'
+    'each shaped as {"index": <int>, "th_text": "<thai subtitle>"}.'
 )
 
 
@@ -160,17 +162,6 @@ class FreeGoogleTranslator(TranslationProvider):
         ]
 
 
-def _build_shorten_prompt(segment: Segment, limit: float) -> str:
-    max_chars = max(4, int(limit))
-    return (
-        "Rewrite this Thai dubbing line so it is shorter and fits under "
-        f"{max_chars} Thai base characters while keeping the core meaning of the Chinese original. "
-        "Return ONLY the single shortened Thai line with no quotes or explanation.\n"
-        f"Chinese: {segment.zh_text}\n"
-        f"Current Thai: {segment.th_text}"
-    )
-
-
 def _translate_in_llm_batches(
     segments: list[Segment],
     call_batch,
@@ -213,19 +204,6 @@ class GeminiTranslator(TranslationProvider):
 
         return _translate_in_llm_batches(segments, _call)
 
-    def shorten(self, segment: Segment, attempt: int, limit: float) -> str:
-        from google import genai
-
-        try:
-            client = genai.Client(api_key=self.api_key)
-            response = client.models.generate_content(
-                model=self.model, contents=_build_shorten_prompt(segment, limit)
-            )
-            shortened = (response.text or "").strip().splitlines()[0].strip().strip('"\'')
-            return shortened or segment.th_text
-        except Exception:
-            return segment.th_text
-
 
 class OpenAITranslator(TranslationProvider):
     def __init__(self, api_key: str, model: str = "gpt-4o-mini") -> None:
@@ -250,18 +228,3 @@ class OpenAITranslator(TranslationProvider):
             return response.choices[0].message.content or ""
 
         return _translate_in_llm_batches(segments, _call)
-
-    def shorten(self, segment: Segment, attempt: int, limit: float) -> str:
-        from openai import OpenAI
-
-        try:
-            client = OpenAI(api_key=self.api_key)
-            response = client.chat.completions.create(
-                model=self.model,
-                messages=[{"role": "user", "content": _build_shorten_prompt(segment, limit)}],
-            )
-            raw = (response.choices[0].message.content or "").strip()
-            shortened = raw.splitlines()[0].strip().strip('"\'') if raw else ""
-            return shortened or segment.th_text
-        except Exception:
-            return segment.th_text

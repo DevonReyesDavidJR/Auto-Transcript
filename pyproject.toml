@@ -23,6 +23,9 @@ dependencies = [
     "playwright>=1.66.0",
     "mlx-whisper>=0.4.3",
     "mlx-lm>=0.25,<0.30",
+    "opencc-python-reimplemented>=0.1.7",
+    "funasr>=1.4.29",
+    "modelscope>=1.40.3",
 ]
 
 [dependency-groups]

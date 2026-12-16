@@ -113,8 +113,8 @@ class Studio:
             self.db.update_video_status(vid, "new", raw_path=str(raw))
             self.store.set(**{"source_" + video_key: "1"})
             video = self.db.get_video(vid)
-        if not video.no_vocals_path or not Path(video.no_vocals_path).exists() or not self.db.get_segments(video.id):
-            self.store.set(message=f"Đang tách giọng và dịch tập {entry['number']}…")
+        if not self.db.get_segments(video.id):
+            self.store.set(message=f"Đang nhận dạng và dịch tập {entry['number']}…")
             job = self.db.create_job(video.id, "prepare")
             self.pipeline.prepare_video(video.id, job, automatic=True)
             result = self.db.get_job(job)
@@ -122,7 +122,7 @@ class Studio:
                 raise ValueError(result.error or result.step)
         if not self.db.get_segments(video.id):
             raise ValueError("Tập chưa có lời thoại để dịch.")
-        self.store.set(message=f"Đang lồng tiếng và xuất tập {entry['number']}…")
+        self.store.set(message=f"Đang ghép phụ đề và xuất tập {entry['number']}…")
         job = self.db.create_job(video.id, "render")
         self.pipeline.render_video(video.id, job, automatic=True)
         result = self.db.get_job(job)

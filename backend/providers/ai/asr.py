@@ -1,11 +1,34 @@
+from functools import lru_cache
 from pathlib import Path
 import platform
+import subprocess
+import tempfile
 from typing import Any
 
 from backend.models import Segment
 from backend.providers.ai.base import ASRProvider
 
 _WHISPER_MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
+_FUNASR_MODEL_CACHE: dict[str, Any] = {}
+
+
+@lru_cache(maxsize=1)
+def _get_opencc():
+    try:
+        from opencc import OpenCC
+
+        return OpenCC("t2s")
+    except ImportError:
+        return None
+
+
+def to_simplified_chinese(text: str) -> str:
+    """Convert any Traditional Chinese characters to standard Mainland Simplified Chinese."""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    cc = _get_opencc()
+    return cc.convert(cleaned) if cc is not None else cleaned
 
 _MLX_REPO_MAP = {
     "tiny": "mlx-community/whisper-tiny-mlx",
@@ -41,12 +64,16 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
         str(audio_path),
         path_or_hf_repo=snapshot_download(repo, local_files_only=True),
         language="zh",
+        initial_prompt="以下是普通话字幕。",
         condition_on_previous_text=False,
+        no_speech_threshold=0.6,
+        compression_ratio_threshold=2.4,
     )
     raw_segments = result.get("segments") if isinstance(result, dict) else []
     segments: list[Segment] = []
     for raw in raw_segments or []:
         start_sec, end_sec, text = _extract_segment_fields(raw)
+        text = to_simplified_chinese(text)
         if not text:
             continue
         segments.append(
@@ -58,6 +85,93 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
             )
         )
     return segments
+
+
+class FunASRParaformer(ASRProvider):
+    """Alibaba FunASR Paraformer-zh + FSMN-VAD + CT-Punc for highest-accuracy Mandarin ASR."""
+
+    def __init__(self, model_name: str = "paraformer-zh") -> None:
+        self.model_name = model_name
+        self._model: Any = None
+
+    def _get_model(self) -> Any:
+        if self._model is None:
+            from funasr import AutoModel
+
+            if isinstance(AutoModel, type) and self.model_name in _FUNASR_MODEL_CACHE:
+                self._model = _FUNASR_MODEL_CACHE[self.model_name]
+            else:
+                self._model = AutoModel(
+                    model=self.model_name,
+                    vad_model="fsmn-vad",
+                    punc_model="ct-punc",
+                    disable_update=True,
+                )
+                if isinstance(AutoModel, type):
+                    _FUNASR_MODEL_CACHE[self.model_name] = self._model
+        return self._model
+
+    def transcribe(self, audio_path: Path) -> list[Segment]:
+        model = self._get_model()
+        with tempfile.TemporaryDirectory(prefix="funasr_") as tmp_dir:
+            wav_path = Path(tmp_dir) / "audio_16k.wav"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    str(audio_path),
+                    "-vn",
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    str(wav_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            results = model.generate(
+                input=str(wav_path),
+                batch_size_s=300,
+                sentence_timestamp=True,
+            )
+
+        segments: list[Segment] = []
+        for item in results or []:
+            if not isinstance(item, dict):
+                continue
+            sentence_info = item.get("sentence_info") or []
+            if sentence_info:
+                for sent in sentence_info:
+                    text = to_simplified_chinese(str(sent.get("text", "")))
+                    if not text:
+                        continue
+                    start_ms = float(sent.get("start", 0.0))
+                    end_ms = float(sent.get("end", start_ms))
+                    if end_ms <= start_ms:
+                        end_ms = start_ms + 500.0
+                    segments.append(
+                        Segment(
+                            index=len(segments),
+                            start_sec=round(start_ms / 1000.0, 3),
+                            end_sec=round(end_ms / 1000.0, 3),
+                            zh_text=text,
+                        )
+                    )
+            else:
+                text = to_simplified_chinese(str(item.get("text", "")))
+                if text:
+                    segments.append(
+                        Segment(
+                            index=len(segments),
+                            start_sec=0.0,
+                            end_sec=2.0,
+                            zh_text=text,
+                        )
+                    )
+        return segments
 
 
 class FasterWhisperASR(ASRProvider):
@@ -109,12 +223,22 @@ class FasterWhisperASR(ASRProvider):
                 pass
 
         model = self._get_model()
-        raw_segments, _info = model.transcribe(
-            str(audio_path), language="zh", vad_filter=True
-        )
+        try:
+            raw_segments, _info = model.transcribe(
+                str(audio_path),
+                language="zh",
+                vad_filter=True,
+                initial_prompt="以下是普通话字幕。",
+                condition_on_previous_text=False,
+            )
+        except TypeError:
+            raw_segments, _info = model.transcribe(
+                str(audio_path), language="zh", vad_filter=True
+            )
         segments: list[Segment] = []
         for raw in raw_segments:
             start_sec, end_sec, text = _extract_segment_fields(raw)
+            text = to_simplified_chinese(text)
             if not text:
                 continue
             segments.append(
@@ -149,6 +273,7 @@ class OpenAIWhisperASR(ASRProvider):
         segments: list[Segment] = []
         for raw in raw_segments:
             start_sec, end_sec, text = _extract_segment_fields(raw)
+            text = to_simplified_chinese(text)
             if not text:
                 continue
             segments.append(

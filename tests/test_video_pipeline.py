@@ -2,6 +2,7 @@ import subprocess
 from pathlib import Path
 
 from PIL import Image
+import pytest
 
 from backend.config import resolve_thai_font
 from backend.models import BlurBox, Segment
@@ -9,9 +10,8 @@ from backend.pipeline.subtitles import render_subtitle_png, wrap_thai_text, writ
 from backend.pipeline.video import extract_preview_frame, render_shorts_video
 
 
-def _make_test_media(tmp_path: Path) -> tuple[Path, Path]:
+def _make_test_media(tmp_path: Path) -> Path:
     raw_vid = tmp_path / "raw.mp4"
-    audio = tmp_path / "mixed.m4a"
     subprocess.run(
         [
             "ffmpeg",
@@ -20,21 +20,22 @@ def _make_test_media(tmp_path: Path) -> tuple[Path, Path]:
             "lavfi",
             "-i",
             "testsrc=size=540x960:rate=30:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
             "-c:v",
             "libx264",
             "-pix_fmt",
             "yuv420p",
+            "-c:a",
+            "aac",
             str(raw_vid),
         ],
         check=True,
         capture_output=True,
     )
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", str(audio)],
-        check=True,
-        capture_output=True,
-    )
-    return raw_vid, audio
+    return raw_vid
 
 
 def test_wrap_thai_text_breaks_on_word_boundaries():
@@ -62,7 +63,7 @@ def test_render_subtitle_png_has_headroom_for_thai_tone_marks(tmp_path: Path):
 
 
 def test_render_shorts_video_applies_blur_and_overlay(tmp_path: Path):
-    raw_vid, audio = _make_test_media(tmp_path)
+    raw_vid = _make_test_media(tmp_path)
     out_mp4 = tmp_path / "final.mp4"
     sub_png = tmp_path / "sub0.png"
 
@@ -84,17 +85,34 @@ def test_render_shorts_video_applies_blur_and_overlay(tmp_path: Path):
 
     result = render_shorts_video(
         raw_video=raw_vid,
-        mixed_audio=audio,
         segments=segs,
         subtitle_pngs=[(sub_png, 0.2, 1.8)],
         blur_box=BlurBox(enabled=True, x_pct=0.05, y_pct=0.72, w_pct=0.90, h_pct=0.14),
         output_mp4=out_mp4,
     )
     assert result.exists() and result.stat().st_size > 1000
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+            str(result),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert probe.stdout.strip() == "audio"
 
 
 def test_render_shorts_video_with_blur_disabled(tmp_path: Path):
-    raw_vid, audio = _make_test_media(tmp_path)
+    raw_vid = _make_test_media(tmp_path)
     out_mp4 = tmp_path / "no_blur.mp4"
     sub_png = tmp_path / "sub0.png"
 
@@ -109,7 +127,6 @@ def test_render_shorts_video_with_blur_disabled(tmp_path: Path):
 
     result = render_shorts_video(
         raw_video=raw_vid,
-        mixed_audio=audio,
         segments=segs,
         subtitle_pngs=[(sub_png, 0.2, 1.5)],
         blur_box=BlurBox(enabled=False),
@@ -119,12 +136,11 @@ def test_render_shorts_video_with_blur_disabled(tmp_path: Path):
 
 
 def test_render_shorts_video_with_empty_subtitle_pngs(tmp_path: Path):
-    raw_vid, audio = _make_test_media(tmp_path)
+    raw_vid = _make_test_media(tmp_path)
 
     out_with_blur = tmp_path / "blur_only.mp4"
     result_blur = render_shorts_video(
         raw_video=raw_vid,
-        mixed_audio=audio,
         segments=[],
         subtitle_pngs=[],
         blur_box=BlurBox(enabled=True, x_pct=0.1, y_pct=0.7, w_pct=0.8, h_pct=0.15),
@@ -135,7 +151,6 @@ def test_render_shorts_video_with_empty_subtitle_pngs(tmp_path: Path):
     out_plain = tmp_path / "plain.mp4"
     result_plain = render_shorts_video(
         raw_video=raw_vid,
-        mixed_audio=audio,
         segments=[],
         subtitle_pngs=[],
         blur_box=BlurBox(enabled=False),
@@ -145,13 +160,12 @@ def test_render_shorts_video_with_empty_subtitle_pngs(tmp_path: Path):
 
 
 def test_render_shorts_video_boxblur_small_and_multiple_of_four_boxes(tmp_path: Path):
-    raw_vid, audio = _make_test_media(tmp_path)
+    raw_vid = _make_test_media(tmp_path)
 
     # h_pct=0.05 on 540x960 -> bh=48 (multiple of 4 <= 72), previously crashed yuv420p boxblur
     out_48 = tmp_path / "blur_bh48.mp4"
     result_48 = render_shorts_video(
         raw_video=raw_vid,
-        mixed_audio=audio,
         segments=[],
         subtitle_pngs=[],
         blur_box=BlurBox(enabled=True, x_pct=0.1, y_pct=0.8, w_pct=0.8, h_pct=0.05),
@@ -163,7 +177,6 @@ def test_render_shorts_video_boxblur_small_and_multiple_of_four_boxes(tmp_path: 
     out_tiny = tmp_path / "blur_tiny.mp4"
     result_tiny = render_shorts_video(
         raw_video=raw_vid,
-        mixed_audio=audio,
         segments=[],
         subtitle_pngs=[],
         blur_box=BlurBox(enabled=True, x_pct=0.5, y_pct=0.5, w_pct=0.01, h_pct=0.01),
@@ -174,7 +187,6 @@ def test_render_shorts_video_boxblur_small_and_multiple_of_four_boxes(tmp_path: 
 
 def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
     raw_vid = tmp_path / "landscape.mp4"
-    audio = tmp_path / "mixed.m4a"
     out_mp4 = tmp_path / "landscape_out.mp4"
     sub_png = tmp_path / "sub0.png"
 
@@ -183,13 +195,11 @@ def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
         check=True,
         capture_output=True,
     )
-    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", str(audio)], check=True, capture_output=True)
     render_subtitle_png("ซับไทยสำหรับวิดีโอแนวนอน 16:9", sub_png, frame_width=960, font_path=resolve_thai_font(), font_size=28)
     segs = [Segment(index=0, start_sec=0.1, end_sec=0.9, zh_text="横屏测试", th_text="ซับไทยสำหรับวิดีโอแนวนอน 16:9")]
 
     result = render_shorts_video(
         raw_video=raw_vid,
-        mixed_audio=audio,
         segments=segs,
         subtitle_pngs=[(sub_png, 0.1, 0.9)],
         blur_box=BlurBox(enabled=True, x_pct=0.10, y_pct=0.80, w_pct=0.80, h_pct=0.14),
@@ -203,7 +213,6 @@ def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
     out_1080 = tmp_path / "landscape_1080.mp4"
     result_1080 = render_shorts_video(
         raw_video=raw_vid,
-        mixed_audio=audio,
         segments=segs,
         subtitle_pngs=[(sub_png, 0.1, 0.9)],
         blur_box=BlurBox(enabled=False),
@@ -213,3 +222,21 @@ def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
     assert result_1080.exists() and result_1080.stat().st_size > 1000
     w1080, h1080 = extract_preview_frame(result_1080, tmp_path / "out_1080.jpg", at_sec=0.5)
     assert (w1080, h1080) == (1920, 1080)
+
+
+def test_render_removes_partial_and_skips_retry_when_disk_is_full(tmp_path: Path, monkeypatch):
+    raw_vid = _make_test_media(tmp_path)
+    out = tmp_path / "out.mp4"
+    calls = []
+
+    def full_disk(cmd, **kwargs):
+        calls.append(cmd)
+        out.write_bytes(b"partial")
+        raise subprocess.CalledProcessError(228, cmd)
+
+    monkeypatch.setattr("backend.pipeline.video._probe_video_dimensions", lambda p: (540, 960))
+    monkeypatch.setattr("backend.pipeline.video.subprocess.run", full_disk)
+    with pytest.raises(subprocess.CalledProcessError):
+        render_shorts_video(raw_vid, [], [], BlurBox(enabled=False), out)
+    assert len(calls) == 1
+    assert not out.exists()

@@ -9,12 +9,6 @@ class BlurBox(BaseModel):
     h_pct: float = 0.14
 
 
-# macOS ships one Thai voice, so the other choices shift its pitch.
-THAI_VOICES = {"Kanya": 1.0, "Kanya trầm": 0.8, "Kanya cao": 1.15}
-# Microsoft's free online voices: the Thai lines leave the Mac only while one of these is selected.
-EDGE_VOICES = ("th-TH-PremwadeeNeural", "th-TH-NiwatNeural")
-
-
 class AppSettings(BaseModel):
     dtk_url: str = ""
     dtk_key: str = ""
@@ -23,15 +17,10 @@ class AppSettings(BaseModel):
     douyin_api_base_url: str = ""
     douyin_api_key: str = ""
     asr_provider: str = "faster_whisper"
-    whisper_model: str = "medium"
+    whisper_model: str = "paraformer-zh"
     translation_provider: str = "local"
-    tts_provider: str = "local"
-    tts_voice: str = "Kanya"
     openai_api_key: str = ""
     gemini_api_key: str = ""
-    elevenlabs_api_key: str = ""
-    elevenlabs_voice_id: str = ""
-    ducking_db: float = -12.0
     output_resolution: str = "1080p"  # "original" | "1080p" | "2160p"
     default_blur_box: BlurBox = Field(default_factory=BlurBox)
     auto_scan_interval_hours: int = 0
@@ -97,13 +86,3 @@ class JobState(BaseModel):
     error: str | None = None
     created_at: str
     updated_at: str
-
-
-class TimingPlan(BaseModel):
-    segment_index: int
-    start_sec: float
-    end_sec: float
-    available_sec: float
-    tts_duration_sec: float = 0.0
-    tempo: float = 1.0
-    overflow: bool = False

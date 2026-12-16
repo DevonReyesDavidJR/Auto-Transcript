@@ -16,13 +16,8 @@ export interface AppSettings {
   asr_provider: string
   whisper_model: string
   translation_provider: string
-  tts_provider: string
-  tts_voice: string
   openai_api_key: string
   gemini_api_key: string
-  elevenlabs_api_key: string
-  elevenlabs_voice_id: string
-  ducking_db: number
   output_resolution: string
   default_blur_box: BlurBox
   auto_scan_interval_hours: number
@@ -43,7 +38,6 @@ export type VideoStatus =
   | 'preparing'
   | 'review_ready'
   | 'rendering'
-  | 'overflow_blocked'
   | 'exported'
   | 'error'
   | string
@@ -214,9 +208,15 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(blurBox),
     }),
-  prepareVideo: (videoId: number) =>
+  prepareVideo: (videoId: number, whisperModel?: string) =>
     request<{ job_id: string }>(`/api/videos/${videoId}/prepare`, {
       method: 'POST',
+      body: JSON.stringify({ whisper_model: whisperModel }),
+    }),
+  retranslateVideo: (videoId: number, translationProvider: string) =>
+    request<{ job_id: string }>(`/api/videos/${videoId}/retranslate`, {
+      method: 'POST',
+      body: JSON.stringify({ translation_provider: translationProvider }),
     }),
   downloadPreview: (videoId: number) =>
     request<VideoDetail>(`/api/videos/${videoId}/download-preview`, {
@@ -225,9 +225,6 @@ export const api = {
   renderVideo: (
     videoId: number,
     payload: {
-      allow_overflow?: boolean
-      tts_voice?: string
-      ducking_db?: number
       output_resolution?: string
     },
   ) =>
@@ -235,8 +232,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  voicePreviewUrl: (text: string, voice: string) =>
-    `/api/tts/preview?${new URLSearchParams({ text, voice })}`,
   openOutputFolder: (videoId: number) =>
     request<{ opened: boolean; path: string }>(`/api/videos/${videoId}/open-output-folder`, {
       method: 'POST',
@@ -305,10 +300,6 @@ export const STATUS_META: Record<
   rendering: {
     label: 'Đang xuất',
     badgeClass: 'bg-violet-500/20 text-violet-300 border-violet-500/40',
-  },
-  overflow_blocked: {
-    label: 'Tràn thời lượng',
-    badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
   },
   exported: {
     label: 'Đã xuất',

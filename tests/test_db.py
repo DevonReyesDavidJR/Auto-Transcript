@@ -39,12 +39,12 @@ def test_db_channel_video_segments_and_settings_roundtrip(tmp_path: Path):
 
     settings = db.get_settings()
     assert settings.asr_provider == "faster_whisper"
-    assert settings.tts_provider == "local"
+    assert settings.translation_provider == "local"
     assert settings.default_blur_box == BlurBox()
 
-    settings.ducking_db = -14.0
+    settings.output_resolution = "2160p"
     db.save_settings(settings)
-    assert db.get_settings().ducking_db == -14.0
+    assert db.get_settings().output_resolution == "2160p"
 
 
 def test_app_paths_and_thai_font(tmp_path: Path):
@@ -178,15 +178,10 @@ def test_app_settings_defaults():
     assert s.douyin_api_base_url == ""
     assert s.douyin_api_key == ""
     assert s.asr_provider == "faster_whisper"
-    assert s.whisper_model == "medium"
+    assert s.whisper_model == "paraformer-zh"
     assert s.translation_provider == "local"
-    assert s.tts_provider == "local"
-    assert s.tts_voice == "Kanya"
     assert s.openai_api_key == ""
     assert s.gemini_api_key == ""
-    assert s.elevenlabs_api_key == ""
-    assert s.elevenlabs_voice_id == ""
-    assert s.ducking_db == -12.0
     assert s.default_blur_box == BlurBox()
     assert s.auto_scan_interval_hours == 0
 

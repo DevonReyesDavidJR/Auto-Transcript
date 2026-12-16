@@ -1,4 +1,6 @@
+import errno
 from pathlib import Path
+import subprocess
 from unittest.mock import MagicMock
 
 import pytest
@@ -6,7 +8,7 @@ import pytest
 from backend.config import AppPaths
 from backend.db import Database
 from backend.models import DouyinVideoMeta, Segment
-from backend.pipeline.orchestrator import PipelineOrchestrator
+from backend.pipeline.orchestrator import PipelineOrchestrator, _job_error
 
 
 @pytest.fixture(autouse=True)
@@ -15,6 +17,7 @@ def _no_local_model(monkeypatch):
     translator.translate_segments.side_effect = ValueError("no model in tests")
     translator.shorten.side_effect = lambda seg, attempt, limit: seg.th_text
     monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
+    monkeypatch.setattr("backend.pipeline.orchestrator.shutil.disk_usage", lambda p: MagicMock(free=10**12))
 
 
 def _setup_db_and_video(tmp_path: Path, duration_sec: float = 4.0) -> tuple[AppPaths, Database, int]:
@@ -35,51 +38,44 @@ def _setup_db_and_video(tmp_path: Path, duration_sec: float = 4.0) -> tuple[AppP
     return paths, db, vid_id
 
 
-def test_render_pauses_with_overflow_blocked_when_tts_exceeds_slot(
+def test_render_subtitle_only_does_not_block_long_thai_lines(
     tmp_path: Path, monkeypatch
 ):
     paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=4.0)
     raw = paths.raw_dir / "999.mp4"
-    no_vocals = paths.work_dir / str(vid_id) / "no_vocals.wav"
-    no_vocals.parent.mkdir(parents=True, exist_ok=True)
     raw.write_bytes(b"fake")
-    no_vocals.write_bytes(b"fake")
-    db.update_video_status(
-        vid_id, "review_ready", raw_path=str(raw), no_vocals_path=str(no_vocals)
-    )
+    db.update_video_status(vid_id, "review_ready", raw_path=str(raw))
+    long_th = "วันนี้เราจะมาทำอาหารจีนสูตรต้นตำรับที่หอมอร่อยและทำง่ายมากที่บ้านกันครับ"
     db.replace_segments(
         vid_id,
-        [Segment(index=0, start_sec=0.0, end_sec=1.5, zh_text="你好", th_text="ยาวมาก")],
+        [Segment(index=0, start_sec=0.0, end_sec=1.5, zh_text="今天我们做一道地道的家常菜", th_text=long_th)],
     )
 
-    fake_tts = MagicMock()
-    fake_tts.synthesize.side_effect = (
-        lambda text, out, voice=None: out.write_bytes(b"tts") or out
-    )
-    mix_mock = MagicMock()
+    def _fake_png(text, output_path, frame_width, font_path, font_size=48):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"png")
+        return output_path
+
     render_mock = MagicMock()
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.get_tts_provider", lambda s: fake_tts
-    )
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.probe_audio_duration", lambda p: 6.0
-    )  # 6.0s > 4.0s * 1.30 (last segment slot extends to video duration 4.0s)
-    monkeypatch.setattr("backend.pipeline.orchestrator.mix_dubbed_audio", mix_mock)
+    monkeypatch.setattr("backend.pipeline.orchestrator.render_subtitle_png", _fake_png)
     monkeypatch.setattr("backend.pipeline.orchestrator.render_shorts_video", render_mock)
+    monkeypatch.setattr(
+        "backend.pipeline.orchestrator.resolve_thai_font", lambda: tmp_path / "font.ttf"
+    )
 
     orch = PipelineOrchestrator(db, paths)
     job_id = db.create_job(vid_id, "render")
-    orch.render_video(vid_id, job_id, allow_overflow=False)
+    orch.render_video(vid_id, job_id)
 
     video = db.get_video(vid_id)
     assert video is not None
-    assert video.status == "overflow_blocked"
-    assert video.overflow_segment_ids == [0]
+    assert video.status == "exported"
+    assert video.overflow_segment_ids == []
+    assert db.get_segments(vid_id)[0].th_text == long_th
+    render_mock.assert_called_once()
     job = db.get_job(job_id)
     assert job is not None
-    assert job.status == "blocked"
-    mix_mock.assert_not_called()
-    render_mock.assert_not_called()
+    assert job.status == "completed"
 
 
 def test_prepare_video_happy_path(tmp_path: Path, monkeypatch):
@@ -99,14 +95,6 @@ def test_prepare_video_happy_path(tmp_path: Path, monkeypatch):
         out_jpg.write_bytes(b"jpg")
         return (1080, 1920)
 
-    def _fake_demucs(video_path: Path, work_dir: Path) -> tuple[Path, Path]:
-        work_dir.mkdir(parents=True, exist_ok=True)
-        vocals = work_dir / "vocals.wav"
-        no_vocals = work_dir / "no_vocals.wav"
-        vocals.write_bytes(b"vocals")
-        no_vocals.write_bytes(b"bgm")
-        return vocals, no_vocals
-
     fake_asr = MagicMock()
     fake_asr.transcribe.return_value = [
         Segment(index=0, start_sec=0.0, end_sec=2.0, zh_text="你好世界"),
@@ -115,7 +103,7 @@ def test_prepare_video_happy_path(tmp_path: Path, monkeypatch):
 
     fake_translator = MagicMock()
     fake_translator.translate_segments.side_effect = lambda segs: [
-        seg.model_copy(update={"th_text": f"แปล {seg.index}"}) for seg in segs
+        seg.model_copy(update={"th_text": f"แปลประโยคที่ {seg.index} ครับ."}) for seg in segs
     ]
 
     monkeypatch.setattr(
@@ -123,9 +111,6 @@ def test_prepare_video_happy_path(tmp_path: Path, monkeypatch):
     )
     monkeypatch.setattr(
         "backend.pipeline.orchestrator.extract_preview_frame", _fake_preview
-    )
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.separate_vocals_demucs", _fake_demucs
     )
     monkeypatch.setattr(
         "backend.pipeline.orchestrator.get_asr_provider", lambda s: fake_asr
@@ -143,15 +128,14 @@ def test_prepare_video_happy_path(tmp_path: Path, monkeypatch):
     assert video is not None
     assert video.status == "review_ready"
     assert video.raw_path is not None and Path(video.raw_path).is_file()
-    assert video.no_vocals_path is not None and Path(video.no_vocals_path).is_file()
     assert video.preview_frame_path is not None and Path(video.preview_frame_path).is_file()
+    fake_asr.transcribe.assert_called_once_with(Path(video.raw_path))
 
-    assert video.th_title == "แปล 0"
+    assert video.th_title == "แปลประโยคที่ 0 ครับ."
 
     segments = db.get_segments(vid_id)
     assert len(segments) == 2
-    assert segments[0].th_text == "แปล 0"
-    assert segments[0].max_recommended_chars > 0
+    assert segments[0].th_text == "แปลประโยคที่ 0 ครับ"
     assert segments[0].estimated_overflow is False
 
     job = db.get_job(job_id)
@@ -164,37 +148,15 @@ def test_prepare_video_happy_path(tmp_path: Path, monkeypatch):
 def test_render_video_happy_path(tmp_path: Path, monkeypatch):
     paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=6.0)
     raw = paths.raw_dir / "999.mp4"
-    no_vocals = paths.work_dir / str(vid_id) / "no_vocals.wav"
-    no_vocals.parent.mkdir(parents=True, exist_ok=True)
     raw.write_bytes(b"fake")
-    no_vocals.write_bytes(b"fake")
-    db.update_video_status(
-        vid_id, "review_ready", raw_path=str(raw), no_vocals_path=str(no_vocals)
-    )
+    db.update_video_status(vid_id, "review_ready", raw_path=str(raw))
     db.replace_segments(
         vid_id,
         [
-            Segment(index=0, start_sec=0.0, end_sec=2.0, zh_text="你好", th_text="สวัสดี"),
+            Segment(index=0, start_sec=0.0, end_sec=2.8, zh_text="你好", th_text="สวัสดี"),
             Segment(index=1, start_sec=2.5, end_sec=5.0, zh_text="谢谢", th_text="ขอบคุณ"),
         ],
     )
-
-    fake_tts = MagicMock()
-
-    def _fake_tts(text: str, out: Path, voice: str | None = None) -> Path:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(b"tts")
-        return out
-
-    fake_tts.synthesize.side_effect = _fake_tts
-
-    mix_calls: list[dict] = []
-
-    def _fake_mix(no_vocals_path, tts_clips, output_audio_path, duck_db=-12.0):
-        output_audio_path.parent.mkdir(parents=True, exist_ok=True)
-        output_audio_path.write_bytes(b"mixed")
-        mix_calls.append({"clips": tts_clips, "duck_db": duck_db})
-        return output_audio_path
 
     def _fake_png(text, output_path, frame_width, font_path, font_size=48):
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -205,7 +167,6 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
 
     def _fake_render(
         raw_video,
-        mixed_audio,
         segments,
         subtitle_pngs,
         blur_box,
@@ -218,13 +179,6 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
         render_calls.append({"subtitle_pngs": subtitle_pngs, "output_mp4": output_mp4})
         return output_mp4
 
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.get_tts_provider", lambda s: fake_tts
-    )
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.probe_audio_duration", lambda p: 1.8
-    )
-    monkeypatch.setattr("backend.pipeline.orchestrator.mix_dubbed_audio", _fake_mix)
     monkeypatch.setattr("backend.pipeline.orchestrator.render_subtitle_png", _fake_png)
     monkeypatch.setattr("backend.pipeline.orchestrator.render_shorts_video", _fake_render)
     monkeypatch.setattr(
@@ -233,7 +187,7 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
 
     orch = PipelineOrchestrator(db, paths)
     job_id = db.create_job(vid_id, "render")
-    orch.render_video(vid_id, job_id, allow_overflow=False)
+    orch.render_video(vid_id, job_id)
 
     video = db.get_video(vid_id)
     assert video is not None
@@ -245,81 +199,11 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
     assert srt_path.is_file()
     assert "สวัสดี" in srt_path.read_text(encoding="utf-8")
 
-    assert len(mix_calls) == 1
-    assert len(mix_calls[0]["clips"]) == 2
     assert len(render_calls) == 1
-    assert len(render_calls[0]["subtitle_pngs"]) == 2
+    # Overlapping end_sec (2.8) is clamped to next segment start_sec (2.5)
+    assert render_calls[0]["subtitle_pngs"][0][1:] == (0.0, 2.5)
+    assert render_calls[0]["subtitle_pngs"][1][1:] == (2.5, 5.0)
 
-    job = db.get_job(job_id)
-    assert job is not None
-    assert job.status == "completed"
-    assert job.progress == 100
-
-
-def test_render_video_allows_overflow_when_flag_enabled(tmp_path: Path, monkeypatch):
-    paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=4.0)
-    raw = paths.raw_dir / "999.mp4"
-    no_vocals = paths.work_dir / str(vid_id) / "no_vocals.wav"
-    no_vocals.parent.mkdir(parents=True, exist_ok=True)
-    raw.write_bytes(b"fake")
-    no_vocals.write_bytes(b"fake")
-    db.update_video_status(
-        vid_id, "review_ready", raw_path=str(raw), no_vocals_path=str(no_vocals)
-    )
-    db.replace_segments(
-        vid_id,
-        [Segment(index=0, start_sec=0.0, end_sec=1.5, zh_text="你好", th_text="ยาวมาก")],
-    )
-
-    fake_tts = MagicMock()
-    fake_tts.synthesize.side_effect = (
-        lambda text, out, voice=None: out.write_bytes(b"tts") or out
-    )
-
-    def _fake_mix(no_vocals_path, tts_clips, output_audio_path, duck_db=-12.0):
-        output_audio_path.parent.mkdir(parents=True, exist_ok=True)
-        output_audio_path.write_bytes(b"mixed")
-        return output_audio_path
-
-    def _fake_png(text, output_path, frame_width, font_path, font_size=48):
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(b"png")
-        return output_path
-
-    def _fake_render(
-        raw_video,
-        mixed_audio,
-        segments,
-        subtitle_pngs,
-        blur_box,
-        output_mp4,
-        sub_y_pct=0.75,
-        output_resolution="original",
-    ):
-        output_mp4.parent.mkdir(parents=True, exist_ok=True)
-        output_mp4.write_bytes(b"mp4")
-        return output_mp4
-
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.get_tts_provider", lambda s: fake_tts
-    )
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.probe_audio_duration", lambda p: 6.0
-    )
-    monkeypatch.setattr("backend.pipeline.orchestrator.mix_dubbed_audio", _fake_mix)
-    monkeypatch.setattr("backend.pipeline.orchestrator.render_subtitle_png", _fake_png)
-    monkeypatch.setattr("backend.pipeline.orchestrator.render_shorts_video", _fake_render)
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.resolve_thai_font", lambda: tmp_path / "font.ttf"
-    )
-
-    orch = PipelineOrchestrator(db, paths)
-    job_id = db.create_job(vid_id, "render")
-    orch.render_video(vid_id, job_id, allow_overflow=True)
-
-    video = db.get_video(vid_id)
-    assert video is not None
-    assert video.status == "exported"
     job = db.get_job(job_id)
     assert job is not None
     assert job.status == "completed"
@@ -351,22 +235,23 @@ def test_prepare_video_error_captures_failed_job_state(tmp_path: Path, monkeypat
 def test_render_video_error_captures_failed_job_state(tmp_path: Path, monkeypatch):
     paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=4.0)
     raw = paths.raw_dir / "999.mp4"
-    no_vocals = paths.work_dir / str(vid_id) / "no_vocals.wav"
-    no_vocals.parent.mkdir(parents=True, exist_ok=True)
     raw.write_bytes(b"fake")
-    no_vocals.write_bytes(b"fake")
-    db.update_video_status(
-        vid_id, "review_ready", raw_path=str(raw), no_vocals_path=str(no_vocals)
-    )
+    db.update_video_status(vid_id, "review_ready", raw_path=str(raw))
     db.replace_segments(
         vid_id,
         [Segment(index=0, start_sec=0.0, end_sec=1.5, zh_text="你好", th_text="สวัสดี")],
     )
 
-    fake_tts = MagicMock()
-    fake_tts.synthesize.side_effect = RuntimeError("tts service unavailable")
+    def _fake_png(text, output_path, frame_width, font_path, font_size=48):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"png")
+        return output_path
+
+    render_mock = MagicMock(side_effect=RuntimeError("ffmpeg encoder failed"))
+    monkeypatch.setattr("backend.pipeline.orchestrator.render_subtitle_png", _fake_png)
+    monkeypatch.setattr("backend.pipeline.orchestrator.render_shorts_video", render_mock)
     monkeypatch.setattr(
-        "backend.pipeline.orchestrator.get_tts_provider", lambda s: fake_tts
+        "backend.pipeline.orchestrator.resolve_thai_font", lambda: tmp_path / "font.ttf"
     )
 
     orch = PipelineOrchestrator(db, paths)
@@ -376,7 +261,7 @@ def test_render_video_error_captures_failed_job_state(tmp_path: Path, monkeypatc
     job = db.get_job(job_id)
     assert job is not None
     assert job.status == "failed"
-    assert job.error is not None and "tts service unavailable" in job.error
+    assert job.error is not None and "ffmpeg encoder failed" in job.error
     video = db.get_video(vid_id)
     assert video is not None
     assert video.status == "error"
@@ -405,3 +290,51 @@ def test_thai_title_is_cleaned_limited_and_names_the_export(tmp_path, monkeypatc
     db.set_thai_title(vid_id, "ชื่อที่แก้เอง")
     orch._ensure_thai_title(db.get_video(vid_id), None)
     assert db.get_video(vid_id).th_title == "ชื่อที่แก้เอง"
+
+
+def test_render_refuses_to_start_without_enough_disk(tmp_path: Path, monkeypatch):
+    paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=1931.0)
+    raw = paths.raw_dir / "999.mp4"
+    raw.write_bytes(b"fake")
+    db.update_video_status(vid_id, "review_ready", raw_path=str(raw))
+    db.save_settings(db.get_settings().model_copy(update={"output_resolution": "2160p"}))
+    monkeypatch.setattr("backend.pipeline.orchestrator.shutil.disk_usage", lambda p: MagicMock(free=3 * 10**9))
+    render_mock = MagicMock()
+    monkeypatch.setattr("backend.pipeline.orchestrator.render_shorts_video", render_mock)
+
+    job_id = db.create_job(vid_id, "render")
+    PipelineOrchestrator(db, paths).render_video(vid_id, job_id)
+
+    assert "Không đủ dung lượng" in db.get_job(job_id).error
+    render_mock.assert_not_called()
+
+
+def test_job_error_is_readable_for_failed_commands():
+    cmd = ["ffmpeg", "-i", "x" * 5000]
+    assert "Ổ đĩa đã đầy" in _job_error(subprocess.CalledProcessError(228, cmd))
+    assert "Ổ đĩa đã đầy" in _job_error(OSError(errno.ENOSPC, "No space left on device"))
+    message = _job_error(subprocess.CalledProcessError(1, cmd, stderr="banner\nInvalid data"))
+    assert "Invalid data" in message and "xxx" not in message
+
+
+def test_retranslate_replaces_thai_and_keeps_old_subtitles_on_failure(tmp_path: Path, monkeypatch):
+    paths, db, vid_id = _setup_db_and_video(tmp_path)
+    db.replace_segments(vid_id, [Segment(index=0, start_sec=0.0, end_sec=3.0, zh_text="你好", th_text="เก่า")])
+    db.update_video_status(vid_id, "exported")
+    orch = PipelineOrchestrator(db, paths)
+
+    failed = db.create_job(vid_id, "translate")
+    orch.retranslate_video(vid_id, failed)  # The autouse translator raises.
+    assert db.get_job(failed).status == "failed"
+    assert db.get_video(vid_id).status == "exported"
+    assert db.get_segments(vid_id)[0].th_text == "เก่า"
+
+    translator = MagicMock()
+    translator.translate_segments.side_effect = lambda segs: [s.model_copy(update={"th_text": "ใหม่"}) for s in segs]
+    monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
+    done = db.create_job(vid_id, "translate")
+    orch.retranslate_video(vid_id, done)
+    assert db.get_job(done).status == "completed"
+    assert db.get_video(vid_id).status == "review_ready"
+    segment = db.get_segments(vid_id)[0]
+    assert (segment.zh_text, segment.th_text) == ("你好", "ใหม่")

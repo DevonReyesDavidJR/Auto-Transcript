@@ -133,7 +133,7 @@ export function SettingsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Cài đặt hệ thống</h1>
           <p className="mt-1 text-sm text-slate-400">
-Nhận dạng, dịch và lồng tiếng đều chạy trên Mac. App sử dụng các mô hình lưu trên máy.
+            Nhận dạng và dịch phụ đề tiếng Thái chạy trên Mac. Giữ nguyên âm thanh gốc từ Douyin.
           </p>
         </div>
 
@@ -281,15 +281,18 @@ Nhận dạng, dịch và lồng tiếng đều chạy trên Mac. App sử dụn
         <h2 className="flex items-center gap-2 font-semibold"><Sparkles size={18} /> 2. Xử lý AI &amp; Dịch thuật</h2>
         <div className="grid gap-4 md:grid-cols-2">
           <label className="block text-sm">
-            <span className="mb-1.5 block text-xs font-medium text-slate-300">Nhận dạng giọng Trung · Whisper</span>
+            <span className="mb-1.5 block text-xs font-medium text-slate-300">Nhận dạng giọng Trung (ASR)</span>
             <select
               className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
               value={settings.whisper_model}
               onChange={(e) => updateField('whisper_model', e.target.value)}
             >
-              {['tiny', 'base', 'small', 'medium', 'large-v3', 'large-v3-turbo'].map((model) => (
-                <option key={model} value={model}>{model}</option>
-              ))}
+              <option value="paraformer-zh">FunASR Paraformer-zh (Alibaba — Chuẩn tiếng Trung nhất)</option>
+              <option value="large-v3">Whisper large-v3 · MLX GPU</option>
+              <option value="large-v3-turbo">Whisper large-v3-turbo · MLX GPU</option>
+              <option value="medium">Whisper medium</option>
+              <option value="small">Whisper small</option>
+              <option value="base">Whisper base</option>
             </select>
           </label>
 
@@ -340,7 +343,6 @@ Nhận dạng, dịch và lồng tiếng đều chạy trên Mac. App sử dụn
           </div>
         )}
 
-        <p className="text-xs text-slate-400">Chọn giọng đọc tiếng Thái trực tiếp trong trang Biên tập.</p>
         <details>
           <summary className="cursor-pointer text-sm">DTK v5 cho series · tùy chọn</summary>
           <p className="mt-3 text-xs text-slate-400">Để trống địa chỉ để quét bằng trình duyệt Douyin trên máy.</p>
@@ -358,50 +360,31 @@ Nhận dạng, dịch và lồng tiếng đều chạy trên Mac. App sử dụn
         </details>
       </section>
 
-      {/* 3. Audio Ducking & Default Blur Box */}
+      {/* 3. Output Resolution & Default Blur Box */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 space-y-4">
         <div className="flex items-center gap-2">
           <Sliders className="h-4 w-4 text-indigo-400" />
-          <h2 className="text-base font-semibold text-white">3. Âm thanh &amp; Vùng làm mờ mặc định</h2>
+          <h2 className="text-base font-semibold text-white">3. Xuất video &amp; Vùng làm mờ mặc định</h2>
         </div>
 
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-300">
-              <label htmlFor="default-ducking">Mức giảm nhạc nền khi có giọng Thái (Ducking)</label>
-              <span className="font-semibold text-indigo-300 tabular-nums">
-                {settings.ducking_db.toFixed(1)} dB
-              </span>
-            </div>
-            <input
-              id="default-ducking"
-              type="range"
-              min={-20}
-              max={-4}
-              step={0.5}
-              value={settings.ducking_db}
-              onChange={(e) => updateField('ducking_db', Number(e.target.value))}
-              className="mt-2 h-2 w-full accent-indigo-500"
-            />
+            <label htmlFor="default-resolution" className="mb-1.5 block text-xs font-medium text-slate-300">
+              Độ phân giải xuất mặc định
+            </label>
+            <select
+              id="default-resolution"
+              value={settings.output_resolution || '1080p'}
+              onChange={(e) => updateField('output_resolution', e.target.value)}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+            >
+              <option value="1080p">FHD 1080p (Khuyên dùng)</option>
+              <option value="2160p">4K 2160p (Siêu nét cho YouTube)</option>
+              <option value="original">Giữ nguyên gốc từ Douyin</option>
+            </select>
             <p className="mt-1.5 text-xs text-slate-400">
-              Giữ nguyên nhạc nền &amp; hiệu ứng âm thanh ở các đoạn im lặng, chỉ hạ âm lượng khi giọng Thái cất lên.
+              Video xuất giữ nguyên âm thanh gốc (stream copy, không lồng tiếng) và gắn phụ đề tiếng Thái HarfBuzz sắc nét.
             </p>
-
-            <div className="mt-4">
-              <label htmlFor="default-resolution" className="mb-1.5 block text-xs font-medium text-slate-300">
-                Độ phân giải xuất mặc định
-              </label>
-              <select
-                id="default-resolution"
-                value={settings.output_resolution || '1080p'}
-                onChange={(e) => updateField('output_resolution', e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
-              >
-                <option value="1080p">FHD 1080p (Khuyên dùng)</option>
-                <option value="2160p">4K 2160p (Siêu nét cho YouTube)</option>
-                <option value="original">Giữ nguyên gốc từ Douyin</option>
-              </select>
-            </div>
           </div>
 
           <div className="space-y-3">

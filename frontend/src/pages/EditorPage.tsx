@@ -11,7 +11,6 @@ import {
   Play,
   Save,
   Sparkles,
-  Volume2,
 } from 'lucide-react'
 import { STATUS_META, api, formatDuration, formatTimestamp } from '../api'
 import type { BlurBox, JobState, Segment, Video, VideoDetail } from '../api'
@@ -32,11 +31,9 @@ export function EditorPage({
   const [video, setVideo] = useState<VideoDetail | null>(null)
   const [segments, setSegments] = useState<Segment[]>([])
   const [segmentsDirty, setSegmentsDirty] = useState(false)
-  const [duckingDb, setDuckingDb] = useState(-12)
-  const [voice, setVoice] = useState('Kanya')
-  const [speaking, setSpeaking] = useState<string | null>(null)
-  const speechRef = useRef<HTMLAudioElement | null>(null)
   const [outputResolution, setOutputResolution] = useState('1080p')
+  const [whisperModel, setWhisperModel] = useState('paraformer-zh')
+  const [translator, setTranslator] = useState('local')
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -104,9 +101,9 @@ export function EditorPage({
         const [vids, cfg] = await Promise.all([api.listVideos(), api.getSettings()])
         if (cancelled) return
         setAllVideos(vids)
-        setDuckingDb(cfg.ducking_db ?? -12)
-        setVoice(cfg.tts_voice || 'Kanya')
         setOutputResolution(cfg.output_resolution || '1080p')
+        setWhisperModel(cfg.whisper_model || 'paraformer-zh')
+        setTranslator(cfg.translation_provider || 'local')
 
         const targetId = videoId ?? vids[0]?.id ?? null
         if (targetId != null) {
@@ -177,36 +174,6 @@ export function EditorPage({
     }
   }, [video?.raw_media_url, previewMode])
 
-  const stopSpeech = useCallback(() => {
-    speechRef.current?.pause()
-    speechRef.current = null
-    setSpeaking(null)
-  }, [])
-
-  useEffect(() => () => speechRef.current?.pause(), [videoId])
-
-  async function handleSpeak(key: string, text: string) {
-    const wasSpeaking = speaking === key
-    stopSpeech()
-    if (wasSpeaking) return
-    videoRef.current?.pause()
-    const audio = new Audio(api.voicePreviewUrl(text.trim().slice(0, 500), voice))
-    speechRef.current = audio
-    setSpeaking(key)
-    audio.onended = () => {
-      if (speechRef.current === audio) stopSpeech()
-    }
-    try {
-      await audio.play()
-    } catch {
-      // Pausing or replacing the clip also rejects play(), only report the current one.
-      if (speechRef.current === audio) {
-        stopSpeech()
-        setError('Không thể phát giọng đọc thử. Giọng Edge cần có mạng.')
-      }
-    }
-  }
-
   function handlePlaySegment(seg: Segment) {
     setActiveSegmentIdx(seg.index)
     if (previewMode !== 'original') {
@@ -249,7 +216,7 @@ export function EditorPage({
       const res = await api.updateSegments(video.id, segments)
       setSegments(res.segments)
       setSegmentsDirty(false)
-      setNotice('Đã lưu phụ đề tiếng Thái và cập nhật kiểm tra thời lượng.')
+      setNotice('Đã lưu phụ đề tiếng Thái.')
       return true
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu phụ đề.')
@@ -300,7 +267,7 @@ export function EditorPage({
       stage,
       status: 'running',
       progress: 5,
-      step: stage === 'prepare' ? 'Đang tải video & tách lời thoại...' : 'Đang tạo giọng Thái & xuất Shorts...',
+      step: stage === 'prepare' ? 'Đang tải video & nhận dạng phụ đề...' : 'Đang ghép phụ đề tiếng Thái & xuất video...',
       error: null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -315,15 +282,11 @@ export function EditorPage({
           const refreshed = await loadVideoDetail(targetVideoId)
           if (job.status === 'completed') {
             if (stage === 'render') {
-              setNotice('Xuất Shorts thành công! Bạn có thể xem trước hoặc mở thư mục chứa file.')
+              setNotice('Xuất video sub Thái thành công! Bạn có thể xem trước hoặc mở thư mục chứa file.')
               if (refreshed.output_media_url) setPreviewMode('exported')
             } else {
-              setNotice('Đã tải video, tách nhạc nền và dịch phụ đề xong. Hãy duyệt lại trước khi xuất.')
+              setNotice('Phụ đề tiếng Thái đã sẵn sàng. Hãy duyệt lại trước khi xuất.')
             }
-          } else if (job.status === 'blocked') {
-            setError(
-              'App đã tự rút gọn nhưng vài câu vẫn quá dài. Hãy sửa các câu được đánh dấu đỏ hoặc chọn "Vẫn xuất".',
-            )
           } else if (job.status === 'failed') {
             setError(job.error || 'Tác vụ thất bại.')
           }
@@ -336,17 +299,40 @@ export function EditorPage({
 
   async function handlePrepare() {
     if (!video) return
+    if (
+      segments.length > 0 &&
+      !window.confirm(
+        `Nhận dạng lại bằng ${whisperModel} sẽ thay toàn bộ ${segments.length} câu thoại hiện tại, kể cả các câu Thái bạn đã sửa. Tiếp tục?`,
+      )
+    ) return
     setError(null)
     setNotice(null)
     try {
-      const { job_id } = await api.prepareVideo(video.id)
+      const { job_id } = await api.prepareVideo(video.id, whisperModel)
       startJobPolling(job_id, video.id, 'prepare')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể bắt đầu tải & dịch video.')
     }
   }
 
-  async function handleRender(allowOverflow = false) {
+  async function handleRetranslate() {
+    if (!video) return
+    if (
+      !window.confirm(
+        `Tạo lại sẽ thay toàn bộ ${segments.length} câu phụ đề Thái, kể cả các câu bạn đã sửa. Tiếp tục?`,
+      )
+    ) return
+    setError(null)
+    setNotice(null)
+    try {
+      const { job_id } = await api.retranslateVideo(video.id, translator)
+      startJobPolling(job_id, video.id, 'prepare')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể tạo lại phụ đề.')
+    }
+  }
+
+  async function handleRender() {
     if (!video) return
     setError(null)
     setNotice(null)
@@ -356,9 +342,6 @@ export function EditorPage({
     }
     try {
       const { job_id } = await api.renderVideo(video.id, {
-        allow_overflow: allowOverflow,
-        tts_voice: voice,
-        ducking_db: duckingDb,
         output_resolution: outputResolution,
       })
       startJobPolling(job_id, video.id, 'render')
@@ -415,8 +398,6 @@ export function EditorPage({
       </div>
     )
   }
-
-  const confirmedOverflowSet = new Set(video.overflow_segment_ids)
 
   return (
     <div className="space-y-5">
@@ -510,30 +491,6 @@ export function EditorPage({
         </div>
       )}
 
-      {(video.status === 'overflow_blocked' || confirmedOverflowSet.size > 0) && (
-        <div className="flex flex-col gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-            <div>
-              <p className="font-semibold text-amber-100">
-                Cảnh báo tràn thời lượng giọng đọc ({video.overflow_segment_ids.length} câu)
-              </p>
-              <p className="mt-0.5 text-xs text-amber-200/90">
-                Câu số {video.overflow_segment_ids.map((id) => `#${id + 1}`).join(', ')} đọc quá dài dù đã tăng tốc tối đa 1.30x. App đã thử tự rút gọn. Hãy sửa ngắn hơn rồi xuất lại.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => handleRender(true)}
-            disabled={isJobRunning}
-            className="shrink-0 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-2 text-xs font-semibold text-amber-100 transition hover:bg-amber-500/30 disabled:opacity-50"
-          >
-            Vẫn xuất (chấp nhận tràn)
-          </button>
-        </div>
-      )}
-
       {error && (
         <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
@@ -622,74 +579,78 @@ export function EditorPage({
           {/* Render Controls Card */}
           <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div>
-                <label htmlFor="editor-voice" className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Giọng đọc tiếng Thái
+              <div className="md:col-span-2">
+                <label htmlFor="editor-whisper" className="mb-1.5 block text-xs font-medium text-slate-300">
+                  Model nhận dạng lời thoại tiếng Trung (ASR)
                 </label>
                 <div className="flex gap-2">
                   <select
-                    id="editor-voice"
-                    value={voice}
-                    onChange={(e) => {
-                      stopSpeech()
-                      setVoice(e.target.value)
-                    }}
+                    id="editor-whisper"
+                    value={whisperModel}
+                    onChange={(e) => setWhisperModel(e.target.value)}
                     className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
                   >
-                    <optgroup label="Edge, cần mạng">
-                      <option value="th-TH-PremwadeeNeural">Premwadee (nữ)</option>
-                      <option value="th-TH-NiwatNeural">Niwat (nam)</option>
-                    </optgroup>
-                    <optgroup label="Trên máy">
-                      <option value="Kanya">Kanya (giọng gốc)</option>
-                      <option value="Kanya trầm">Kanya trầm</option>
-                      <option value="Kanya cao">Kanya cao</option>
-                    </optgroup>
+                    <option value="paraformer-zh">FunASR Paraformer-zh — Chuẩn tiếng Trung nhất (Alibaba, khuyên dùng)</option>
+                    <option value="large-v3">Whisper large-v3 (MLX GPU) — Hợp nhiều phương ngữ / nhạc nền lớn</option>
+                    <option value="large-v3-turbo">Whisper large-v3-turbo (MLX GPU) — Nhanh &amp; chuẩn</option>
+                    <option value="medium">Whisper medium — Cân bằng</option>
+                    <option value="small">Whisper small — Nhẹ</option>
+                    <option value="base">Whisper base — Rất nhẹ</option>
                   </select>
-                  <button
-                    type="button"
-                    onClick={() => void handleSpeak('voice', activeSegment?.th_text.trim() || 'สวัสดี วันนี้มาทำอาหารอร่อยๆ กัน')}
-                    className="shrink-0 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700"
-                  >
-                    {speaking === 'voice' ? 'Dừng' : 'Nghe thử'}
-                  </button>
+                  {video.raw_media_url && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePrepare()}
+                      disabled={isJobRunning}
+                      className="shrink-0 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700 disabled:opacity-50"
+                    >
+                      {segments.length > 0 ? 'Nhận dạng & dịch lại' : 'Nhận dạng & dịch'}
+                    </button>
+                  )}
                 </div>
-                <p className="mt-1 text-[11px] text-slate-500">Giọng Edge gửi lời thoại Thái lên Microsoft. Đổi giọng xong, bấm Xuất Shorts để lồng tiếng lại.</p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Nhận dạng trực tiếp từ âm thanh gốc (không tách vocal). Lựa chọn này thành mặc định cho video sau.
+                </p>
               </div>
 
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-300">
-                  <label htmlFor="editor-ducking" className="inline-flex items-center gap-1.5">
-                    <Volume2 className="h-3.5 w-3.5 text-indigo-400" />
-                    <span>Giảm nhạc nền khi đọc (Ducking)</span>
+              {segments.length > 0 && (
+                <div className="md:col-span-2">
+                  <label htmlFor="editor-translator" className="mb-1.5 block text-xs font-medium text-slate-300">
+                    Bộ dịch phụ đề Trung – Thái
                   </label>
-                  <span className="font-semibold text-indigo-300 tabular-nums">
-                    {duckingDb.toFixed(1)} dB
-                  </span>
+                  <div className="flex gap-2">
+                    <select
+                      id="editor-translator"
+                      value={translator}
+                      onChange={(e) => setTranslator(e.target.value)}
+                      className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                    >
+                      <option value="local">Hy-MT3 1.8B · MLX (chạy trên Mac, miễn phí)</option>
+                      <option value="gemini">Google Gemini (cần API key)</option>
+                      <option value="openai">OpenAI (cần API key, trả phí)</option>
+                      <option value="google_free">Google Translate (miễn phí)</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void handleRetranslate()}
+                      disabled={isJobRunning}
+                      className="shrink-0 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700 disabled:opacity-50"
+                    >
+                      Dịch lại phụ đề
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Dịch lại trực tiếp từ lời thoại tiếng Trung bên dưới, giữ trọn ý nghĩa (không cắt ngắn).
+                  </p>
                 </div>
-                <input
-                  id="editor-ducking"
-                  type="range"
-                  min={-20}
-                  max={-4}
-                  step={0.5}
-                  value={duckingDb}
-                  onChange={(e) => setDuckingDb(Number(e.target.value))}
-                  className="mt-2 h-2 w-full accent-indigo-500"
-                />
-                <div className="mt-1 flex justify-between text-[10px] text-slate-500">
-                  <span>-20 dB (nhỏ rõ)</span>
-                  <span>-12 dB (khuyên dùng)</span>
-                  <span>-4 dB (nhẹ)</span>
-                </div>
-              </div>
+              )}
 
-              <div className="sm:col-span-2">
+              <div className="md:col-span-2">
                 <label
                   htmlFor="editor-resolution"
                   className="mb-1.5 block text-xs font-medium text-slate-300"
                 >
-                  Độ phân giải xuất video (Lanczos + nén phần cứng Apple Silicon)
+                  Độ phân giải xuất video (Giữ nguyên âm thanh gốc · Chỉ gắn sub Thái)
                 </label>
                 <select
                   id="editor-resolution"
@@ -762,7 +723,7 @@ export function EditorPage({
 
               <button
                 type="button"
-                onClick={() => handleRender(false)}
+                onClick={() => void handleRender()}
                 disabled={isJobRunning || !video.raw_media_url || segments.length === 0}
                 className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -771,7 +732,7 @@ export function EditorPage({
                 ) : (
                   <Sparkles className="h-4 w-4" />
                 )}
-                <span>Xuất Shorts</span>
+                <span>Xuất video (Sub Thái)</span>
               </button>
             </div>
           </div>
@@ -783,7 +744,7 @@ export function EditorPage({
                 Bảng thoại &amp; Phụ đề tiếng Thái ({segments.length})
               </h2>
               <span className="text-xs text-slate-400">
-                Sửa câu Thái trực tiếp · Câu quá dài được tự rút gọn khi xuất
+                Sửa phụ đề tiếng Thái trực tiếp · Bấm Play để nghe lại đoạn gốc
               </span>
             </div>
 
@@ -794,8 +755,6 @@ export function EditorPage({
             ) : (
               <div className="max-h-[620px] divide-y divide-slate-800/80 overflow-y-auto">
                 {segments.map((seg) => {
-                  const isConfirmedOverflow = confirmedOverflowSet.has(seg.index)
-                  const isEstimatedOverflow = seg.estimated_overflow
                   const isPlayingThis = playingSegmentIdx === seg.index
                   const isSelected = activeSegmentIdx === seg.index
 
@@ -804,13 +763,7 @@ export function EditorPage({
                       key={seg.index}
                       onClick={() => setActiveSegmentIdx(seg.index)}
                       className={`grid grid-cols-1 gap-3 p-4 transition md:grid-cols-[128px_1fr_1.35fr] ${
-                        isConfirmedOverflow
-                          ? 'bg-rose-500/8'
-                          : isEstimatedOverflow
-                            ? 'bg-amber-500/6'
-                            : isSelected
-                              ? 'bg-slate-800/40'
-                              : 'hover:bg-slate-800/20'
+                        isSelected ? 'bg-slate-800/40' : 'hover:bg-slate-800/20'
                       }`}
                     >
                       {/* Time + Play Original Segment */}
@@ -859,44 +812,10 @@ export function EditorPage({
 
                       {/* Editable Thai */}
                       <div className="min-w-0 space-y-1.5">
-                        <div className="flex flex-wrap items-center justify-between gap-1.5">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 md:hidden">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 md:hidden">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                             Tiếng Thái
                           </span>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {isConfirmedOverflow ? (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-200">
-                                <AlertTriangle className="h-3 w-3" />
-                                Tràn giọng đọc (&gt;1.30x)
-                              </span>
-                            ) : isEstimatedOverflow ? (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
-                                <AlertTriangle className="h-3 w-3" />
-                                Dễ tràn thời lượng
-                              </span>
-                            ) : null}
-
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setActiveSegmentIdx(seg.index)
-                                void handleSpeak(`seg-${seg.index}`, seg.th_text)
-                              }}
-                              disabled={!seg.th_text.trim()}
-                              aria-label={`Nghe giọng Thái câu ${seg.index + 1}`}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 transition hover:border-indigo-500 hover:text-white disabled:opacity-40"
-                            >
-                              {speaking === `seg-${seg.index}` ? <Pause className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-                              {speaking === `seg-${seg.index}` ? 'Dừng' : 'Nghe giọng Thái'}
-                            </button>
-
-                            {seg.max_recommended_chars > 0 && (
-                              <span className="text-[11px] text-slate-500 tabular-nums">
-                                {seg.th_text.trim().length}/{seg.max_recommended_chars} ký tự
-                              </span>
-                            )}
-                          </div>
                         </div>
 
                         <textarea
@@ -905,13 +824,7 @@ export function EditorPage({
                           onChange={(e) => handleSegmentTextChange(seg.index, e.target.value)}
                           onFocus={() => setActiveSegmentIdx(seg.index)}
                           aria-label={`Phụ đề tiếng Thái câu ${seg.index + 1}`}
-                          className={`w-full resize-y rounded-xl border bg-slate-950 px-3 py-2 text-sm leading-relaxed text-white placeholder-slate-500 focus:outline-none focus:ring-2 ${
-                            isConfirmedOverflow
-                              ? 'border-rose-500/60 focus:border-rose-400 focus:ring-rose-500/30'
-                              : isEstimatedOverflow
-                                ? 'border-amber-500/50 focus:border-amber-400 focus:ring-amber-500/30'
-                                : 'border-slate-700 focus:border-indigo-500 focus:ring-indigo-500/30'
-                          }`}
+                          className="w-full resize-y rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm leading-relaxed text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
                         />
                       </div>
                     </div>

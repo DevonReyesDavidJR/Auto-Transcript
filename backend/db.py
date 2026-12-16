@@ -13,10 +13,8 @@ from backend.models import (
     BlurBox,
     Channel,
     DouyinVideoMeta,
-    EDGE_VOICES,
     JobState,
     Segment,
-    THAI_VOICES,
     Video,
 )
 
@@ -458,11 +456,9 @@ class Database:
             tp = "local"
         elif tp not in ("local", "gemini", "openai", "google_free"):
             tp = "local"
-        # Older databases can point to hosted providers. Only an explicitly chosen Edge voice is online.
         return settings.model_copy(update={
-            "asr_provider": "faster_whisper", "translation_provider": tp,
-            "tts_provider": "edge_tts" if settings.tts_voice in EDGE_VOICES else "local",
-            "tts_voice": settings.tts_voice if settings.tts_voice in (*THAI_VOICES, *EDGE_VOICES) else "Kanya",
+            "asr_provider": "faster_whisper",
+            "translation_provider": tp,
         })
 
     def save_settings(self, settings: AppSettings) -> None:

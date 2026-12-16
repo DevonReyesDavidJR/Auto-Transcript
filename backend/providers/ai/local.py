@@ -1,16 +1,13 @@
-"""On-device Chinese to Thai translation and macOS speech synthesis."""
+"""On-device Chinese to Thai subtitle translation."""
 
 from functools import lru_cache
-from pathlib import Path
 import re
-import subprocess
-import tempfile
-import unicodedata
 from threading import Lock
+import unicodedata
 
-from backend.models import Segment, THAI_VOICES
-from backend.pipeline.timing import count_base_chars
-from backend.providers.ai.base import TranslationProvider, TTSProvider
+from backend.models import Segment
+from backend.providers.ai.asr import to_simplified_chinese
+from backend.providers.ai.base import TranslationProvider
 
 _MODEL = "translate-studio/Hunyuan-MT3-1.8B-8bit-MLX"
 _REVISION = "30ae53d9c1c7cc157c81ce999f1e38f83dd4c285"
@@ -26,14 +23,13 @@ def _load():
     return load(folder)
 
 
-def _translate(text: str, attempt: int) -> str:
+def _translate(text: str) -> str:
     from mlx_lm import generate
     from mlx_lm.sample_utils import make_sampler
 
     # Tencent's documented instruction and terminology templates.
     terms = "\n".join(f"{zh} 翻译成 {th}" for zh, th in _glossary(text).items())
-    style = ["", "译文要简短口语化，", "译文要尽可能简短，只保留关键信息，"][attempt]
-    instruction = f"将以下文本翻译为泰语，{style}注意只需要输出翻译后的结果，不要额外解释：\n\n{text}"
+    instruction = f"将以下文本翻译为泰语，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}"
     if terms:
         instruction = f"参考下面的翻译：\n{terms}\n\n{instruction}"
     # The MLX conversion ships without the base model's chat template.
@@ -41,7 +37,7 @@ def _translate(text: str, attempt: int) -> str:
     with _lock:
         model, tokenizer = _load()
         return generate(model, tokenizer, prompt=prompt, max_tokens=256, verbose=False,
-                        sampler=make_sampler(temp=0.7 if attempt else 0.0, top_p=0.9)).strip()
+                        sampler=make_sampler(temp=0.0, top_p=0.9)).strip()
 
 
 # Match complete dish names or ingredient lists only. Partial replacements
@@ -132,18 +128,9 @@ def _culinary_phrase(text: str) -> str | None:
     return None
 
 
-# Whisper sometimes returns Traditional characters, which the glossary and currency checks would miss.
-# shortcut: covers only characters used in the tables above, use OpenCC if captions need full conversion.
-_SIMPLIFIED = str.maketrans(
-    "雞醬鹽豬紅燒鍋宮蔥帶魚黃驢蝦龍凍鮮蘿蔔絲條麵餃駝腸澱雜乾燜潑鳳藥臘涼韓幣歐銖鄉蠔",
-    "鸡酱盐猪红烧锅宫葱带鱼黄驴虾龙冻鲜萝卜丝条面饺驼肠淀杂干焖泼凤药腊凉韩币欧铢乡蚝",
-)
-
-
-def translate_text(text: str, attempt: int = 0) -> str:
-    text = text.translate(_SIMPLIFIED)
-    translated = _culinary_phrase(text) or _translate(text, attempt)
-    # Normalize decomposed Thai sara am for Kanya.
+def translate_text(text: str) -> str:
+    text = to_simplified_chinese(text)
+    translated = _culinary_phrase(text) or _translate(text)
     translated = unicodedata.normalize("NFC", translated).replace("ํา", "ำ")
     if not re.search("[ก-ฮ]", translated) or re.search("[一-鿿\ufffd]", translated):
         raise ValueError(f"Expected Thai translation for {text!r}")
@@ -160,47 +147,3 @@ class LocalTranslator(TranslationProvider):
         if not segments:
             raise ValueError("No speech detected")
         return [s.model_copy(update={"th_text": translate_text(s.zh_text)}) for s in segments]
-
-    def shorten(self, segment: Segment, attempt: int, limit: float) -> str:
-        """Return the fullest version within limit base characters, or the shortest one found."""
-        # The model ignores length instructions, so sample several versions.
-        versions = [segment.th_text]
-        for _ in range(6):
-            try:
-                versions.append(translate_text(segment.zh_text, attempt))
-            except ValueError:
-                continue
-        fitting = [v for v in versions if count_base_chars(v) <= limit]
-        return max(fitting, key=count_base_chars) if fitting else min(versions, key=count_base_chars)
-
-
-def encode_trimmed(source: Path, output: Path, filters: str = "") -> None:
-    """Encode speech without leading and trailing silence, which would eat into its time slot."""
-    trim = "silenceremove=start_periods=1:start_threshold=-55dB:start_silence=0.03"
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(source), "-af",
-         f"{filters}{trim},areverse,{trim},areverse", "-b:a", "128k", str(output)],
-        check=True, timeout=90,
-    )
-
-
-class KanyaTTS(TTSProvider):
-    def __init__(self, default_voice: str = "Kanya") -> None:
-        self.default_voice = default_voice
-
-    def synthesize(self, text: str, output_path: Path, voice: str | None = None) -> Path:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=output_path.parent) as tmp:
-            speech = Path(tmp) / "voice.aiff"
-            encoded = Path(tmp) / "voice.mp3"
-            subprocess.run(
-                ["say", "-v", "Kanya", "-r", "205", "-o", str(speech), "-f", "-"],
-                input=text, text=True, check=True, timeout=90,
-            )
-            pitch = THAI_VOICES.get(voice or self.default_voice, 1.0)
-            # Resample to move the pitch, then restore the original speed.
-            shift = "" if pitch == 1 else (
-                f"aresample=44100,asetrate={round(44100 * pitch)},aresample=44100,atempo={1 / pitch:.4f},")
-            encode_trimmed(speech, encoded, shift)
-            encoded.replace(output_path)
-        return output_path

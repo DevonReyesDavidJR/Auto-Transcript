@@ -6,8 +6,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MIN_LIKES = 50000
 DEFAULT_MAX_DURATION_SEC = 0  # 0 = no duration limit
 DEFAULT_SCAN_LIMIT = 30
-MAX_TTS_SPEED = 1.30
-DEFAULT_DUCKING_DB = -12.0
 
 _THAI_FONT_CANDIDATES = (
     PROJECT_ROOT / "backend" / "assets" / "NotoSansThai-Bold.ttf",

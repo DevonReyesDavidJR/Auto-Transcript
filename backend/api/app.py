@@ -3,11 +3,10 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
-import tempfile
-from typing import Annotated, Any
+from typing import Any, Literal
 from urllib.parse import quote
 
-from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query, Request, Response
+from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,11 +22,10 @@ from backend.config import (
     PROJECT_ROOT,
 )
 from backend.db import Database
-from backend.models import AppSettings, BlurBox, Channel, DouyinVideoMeta, EDGE_VOICES, JobState, Segment, THAI_VOICES, Video
+from backend.models import AppSettings, BlurBox, Channel, DouyinVideoMeta, JobState, Segment, Video
 from backend.pipeline.orchestrator import PipelineOrchestrator
-from backend.pipeline.timing import annotate_estimated_overflow
 from backend.pipeline.video import extract_preview_frame, extract_remote_preview_frame
-from backend.providers.ai import ProviderConfigError, get_tts_provider, validate_provider_settings
+from backend.providers.ai import ProviderConfigError, validate_provider_settings
 from backend.providers.douyin import (
     CookieDouyinProvider,
     DouyinAuthError,
@@ -82,10 +80,15 @@ class TitleUpdateRequest(BaseModel):
     th_title: str = Field(max_length=100)
 
 
+class PrepareRequest(BaseModel):
+    whisper_model: Literal["paraformer-zh", "base", "small", "medium", "large-v3", "large-v3-turbo"] | None = None
+
+
+class RetranslateRequest(BaseModel):
+    translation_provider: Literal["local", "gemini", "openai", "google_free"]
+
+
 class RenderRequest(BaseModel):
-    allow_overflow: bool = False
-    tts_voice: str | None = None
-    ducking_db: float | None = None
     output_resolution: str | None = None
 
 
@@ -334,14 +337,12 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
         raw_segments = payload.segments if isinstance(payload, SegmentsUpdateRequest) else payload
-        duration_sec = (
-            video.duration_sec
-            if video.duration_sec > 0
-            else max((s.end_sec for s in raw_segments), default=0.0)
-        )
-        annotated = annotate_estimated_overflow(raw_segments, duration_sec)
-        db.replace_segments(video_id, annotated)
-        return {"video_id": video_id, "segments": [s.model_dump() for s in annotated]}
+        cleaned = [
+            s.model_copy(update={"estimated_overflow": False, "max_recommended_chars": 0})
+            for s in raw_segments
+        ]
+        db.replace_segments(video_id, cleaned)
+        return {"video_id": video_id, "segments": [s.model_dump() for s in cleaned]}
 
     @app.put("/api/videos/{video_id}/blur-box", response_model=VideoDetailResponse)
     def update_blur_box(video_id: int, blur_box: BlurBox) -> VideoDetailResponse:
@@ -435,7 +436,11 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         return {"th_title": title}
 
     @app.post("/api/videos/{video_id}/prepare")
-    def prepare_video(video_id: int, background_tasks: BackgroundTasks) -> dict[str, str]:
+    def prepare_video(
+        video_id: int,
+        background_tasks: BackgroundTasks,
+        payload: PrepareRequest | None = Body(default=None),
+    ) -> dict[str, str]:
         video = db.get_video(video_id)
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
@@ -443,9 +448,32 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
             )
-        validate_provider_settings(db.get_settings())
+        settings = db.get_settings()
+        validate_provider_settings(settings)
+        if payload and payload.whisper_model:
+            db.save_settings(settings.model_copy(update={"whisper_model": payload.whisper_model}))
         job_id = db.create_job(video_id, "prepare")
         background_tasks.add_task(orchestrator.prepare_video, video_id, job_id)
+        return {"job_id": job_id}
+
+    @app.post("/api/videos/{video_id}/retranslate")
+    def retranslate_video(
+        video_id: int, payload: RetranslateRequest, background_tasks: BackgroundTasks
+    ) -> dict[str, str]:
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        if video.status in ("preparing", "rendering"):
+            raise HTTPException(
+                status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
+            )
+        if not db.get_segments(video_id):
+            raise HTTPException(status_code=400, detail="Video chưa có lời thoại để dịch.")
+        settings = db.get_settings().model_copy(update=payload.model_dump())
+        validate_provider_settings(settings)
+        db.save_settings(settings)
+        job_id = db.create_job(video_id, "translate")
+        background_tasks.add_task(orchestrator.retranslate_video, video_id, job_id)
         return {"job_id": job_id}
 
     @app.post("/api/videos/{video_id}/render")
@@ -463,22 +491,13 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
             )
         req = payload or RenderRequest()
         settings = db.get_settings()
-        updates: dict[str, Any] = {}
-        if req.tts_voice in (*THAI_VOICES, *EDGE_VOICES):
-            updates["tts_voice"] = req.tts_voice
-        if req.ducking_db is not None:
-            updates["ducking_db"] = req.ducking_db
         if req.output_resolution is not None:
-            updates["output_resolution"] = req.output_resolution
-        if updates:
-            settings = settings.model_copy(update=updates)
+            settings = settings.model_copy(update={"output_resolution": req.output_resolution})
         validate_provider_settings(settings)
-        if updates:
+        if req.output_resolution is not None:
             db.save_settings(settings)
         job_id = db.create_job(video_id, "render")
-        background_tasks.add_task(
-            orchestrator.render_video, video_id, job_id, req.allow_overflow
-        )
+        background_tasks.add_task(orchestrator.render_video, video_id, job_id)
         return {"job_id": job_id}
 
     @app.post("/api/videos/{video_id}/open-output-folder")
@@ -493,18 +512,6 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
             target = paths.outputs_dir
             subprocess.Popen(["open", str(target)])
         return {"opened": True, "path": str(target)}
-
-    @app.get("/api/tts/preview")
-    def preview_voice(
-        text: Annotated[str, Query(min_length=1, max_length=500, pattern=r"\S")], voice: str
-    ) -> Response:
-        if voice not in (*THAI_VOICES, *EDGE_VOICES):
-            raise HTTPException(status_code=422, detail="Giọng đọc không hợp lệ.")
-        provider = "edge_tts" if voice in EDGE_VOICES else "local"
-        tts = get_tts_provider(AppSettings(tts_provider=provider, tts_voice=voice))
-        with tempfile.TemporaryDirectory() as tmp:
-            clip = tts.synthesize(text, Path(tmp) / "preview.mp3")
-            return Response(clip.read_bytes(), media_type="audio/mpeg")
 
     # --- Jobs ---
 

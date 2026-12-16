@@ -172,7 +172,6 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
             <option value="new">Mới</option>
             <option value="preparing">Đang chuẩn bị</option>
             <option value="review_ready">Sẵn sàng duyệt</option>
-            <option value="overflow_blocked">Tràn thời lượng</option>
             <option value="rendering">Đang xuất</option>
             <option value="exported">Đã xuất</option>
             <option value="error">Lỗi</option>
