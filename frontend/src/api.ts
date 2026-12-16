@@ -1,0 +1,299 @@
+export interface BlurBox {
+  enabled: boolean
+  x_pct: number
+  y_pct: number
+  w_pct: number
+  h_pct: number
+}
+
+export interface AppSettings {
+  douyin_provider: string
+  douyin_cookie: string
+  douyin_api_base_url: string
+  douyin_api_key: string
+  asr_provider: string
+  whisper_model: string
+  translation_provider: string
+  tts_provider: string
+  tts_voice: string
+  openai_api_key: string
+  gemini_api_key: string
+  elevenlabs_api_key: string
+  elevenlabs_voice_id: string
+  ducking_db: number
+  default_blur_box: BlurBox
+  auto_scan_interval_hours: number
+}
+
+export interface Channel {
+  id: number
+  name: string
+  profile_url: string
+  min_likes: number
+  max_duration_sec: number
+  next_cursor: string | null
+  last_scanned_at: string | null
+}
+
+export type VideoStatus =
+  | 'new'
+  | 'preparing'
+  | 'review_ready'
+  | 'rendering'
+  | 'overflow_blocked'
+  | 'exported'
+  | 'error'
+  | string
+
+export interface Video {
+  id: number
+  channel_id: number | null
+  douyin_id: string
+  title: string
+  like_count: number
+  duration_sec: number
+  cover_url: string
+  video_url: string
+  status: VideoStatus
+  raw_path: string | null
+  no_vocals_path: string | null
+  preview_frame_path: string | null
+  output_path: string | null
+  blur_box: BlurBox
+  overflow_segment_ids: number[]
+  created_at: string
+  updated_at: string
+  raw_media_url: string | null
+  preview_frame_url: string | null
+  output_media_url: string | null
+}
+
+export interface Segment {
+  index: number
+  start_sec: number
+  end_sec: number
+  zh_text: string
+  th_text: string
+  estimated_overflow: boolean
+  max_recommended_chars: number
+}
+
+export interface VideoDetail extends Video {
+  segments: Segment[]
+}
+
+export interface JobState {
+  id: string
+  video_id: number
+  stage: string
+  status: 'queued' | 'running' | 'completed' | 'blocked' | 'failed' | string
+  progress: number
+  step: string
+  error: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ScanResult {
+  channel_id: number
+  found: number
+  has_more: boolean
+  next_cursor: string | null
+  video_ids: number[]
+}
+
+export interface ScanAllResult {
+  channels_scanned: number
+  total_found: number
+  results: ScanResult[]
+}
+
+export class ApiError extends Error {
+  status: number
+  detail: string
+
+  constructor(status: number, detail: string) {
+    super(detail)
+    this.name = 'ApiError'
+    this.status = status
+    this.detail = detail
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  })
+
+  if (!res.ok) {
+    let detail = `Lỗi hệ thống (${res.status})`
+    try {
+      const data = await res.json()
+      if (typeof data?.detail === 'string') {
+        detail = data.detail
+      } else if (Array.isArray(data?.detail)) {
+        detail = data.detail
+          .map((item: { msg?: string; loc?: string[] }) =>
+            item?.msg ? `${item.loc?.join('.') ?? ''}: ${item.msg}` : JSON.stringify(item),
+          )
+          .join('; ')
+      }
+    } catch {
+      const text = await res.text().catch(() => '')
+      if (text) detail = text
+    }
+    throw new ApiError(res.status, detail)
+  }
+
+  return res.json() as Promise<T>
+}
+
+export const api = {
+  // Channels
+  listChannels: () => request<Channel[]>('/api/channels'),
+  createChannel: (payload: {
+    name: string
+    profile_url: string
+    min_likes: number
+    max_duration_sec: number
+  }) =>
+    request<Channel>('/api/channels', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteChannel: (channelId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/channels/${channelId}`, {
+      method: 'DELETE',
+    }),
+  scanChannel: (channelId: number, loadMore = false) =>
+    request<ScanResult>(`/api/channels/${channelId}/scan`, {
+      method: 'POST',
+      body: JSON.stringify({ load_more: loadMore }),
+    }),
+  scanAllChannels: () =>
+    request<ScanAllResult>('/api/channels/scan-all', {
+      method: 'POST',
+    }),
+
+  // Videos
+  addVideoFromUrl: (url: string) =>
+    request<VideoDetail>('/api/videos/from-url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+  listVideos: (params?: { channel_id?: number; status?: string }) => {
+    const qs = new URLSearchParams()
+    if (params?.channel_id != null) qs.set('channel_id', String(params.channel_id))
+    if (params?.status) qs.set('status', params.status)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<Video[]>(`/api/videos${suffix}`)
+  },
+  getVideo: (videoId: number) => request<VideoDetail>(`/api/videos/${videoId}`),
+  updateSegments: (videoId: number, segments: Segment[]) =>
+    request<{ video_id: number; segments: Segment[] }>(`/api/videos/${videoId}/segments`, {
+      method: 'PUT',
+      body: JSON.stringify({ segments }),
+    }),
+  updateBlurBox: (videoId: number, blurBox: BlurBox) =>
+    request<VideoDetail>(`/api/videos/${videoId}/blur-box`, {
+      method: 'PUT',
+      body: JSON.stringify(blurBox),
+    }),
+  prepareVideo: (videoId: number) =>
+    request<{ job_id: string }>(`/api/videos/${videoId}/prepare`, {
+      method: 'POST',
+    }),
+  renderVideo: (
+    videoId: number,
+    payload: { allow_overflow?: boolean; tts_voice?: string; ducking_db?: number },
+  ) =>
+    request<{ job_id: string }>(`/api/videos/${videoId}/render`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  openOutputFolder: (videoId: number) =>
+    request<{ opened: boolean; path: string }>(`/api/videos/${videoId}/open-output-folder`, {
+      method: 'POST',
+    }),
+
+  // Jobs
+  getJob: (jobId: string) => request<JobState>(`/api/jobs/${jobId}`),
+
+  // Settings & Douyin connection test
+  getSettings: () => request<AppSettings>('/api/settings'),
+  updateSettings: (payload: Partial<AppSettings>) =>
+    request<AppSettings>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testDouyinCookie: (payload?: {
+    douyin_cookie?: string
+    douyin_provider?: string
+    douyin_api_base_url?: string
+    douyin_api_key?: string
+  }) =>
+    request<{ ok: boolean }>('/api/douyin/test-cookie', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+}
+
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
+  const total = Math.round(seconds)
+  const m = Math.floor(total / 60)
+  const s = total % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+export function formatTimestamp(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '00:00.0'
+  const m = Math.floor(seconds / 60)
+  const s = Math.floor(seconds % 60)
+  const tenths = Math.floor((seconds - Math.floor(seconds)) * 10)
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${tenths}`
+}
+
+export function formatLikes(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`
+  return String(count)
+}
+
+export const STATUS_META: Record<
+  string,
+  { label: string; badgeClass: string }
+> = {
+  new: {
+    label: 'Mới',
+    badgeClass: 'bg-slate-800 text-slate-200 border-slate-700',
+  },
+  preparing: {
+    label: 'Đang chuẩn bị',
+    badgeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40',
+  },
+  review_ready: {
+    label: 'Sẵn sàng duyệt',
+    badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+  },
+  rendering: {
+    label: 'Đang xuất',
+    badgeClass: 'bg-violet-500/20 text-violet-300 border-violet-500/40',
+  },
+  overflow_blocked: {
+    label: 'Tràn thời lượng',
+    badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+  },
+  exported: {
+    label: 'Đã xuất',
+    badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+  },
+  error: {
+    label: 'Lỗi',
+    badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+  },
+}

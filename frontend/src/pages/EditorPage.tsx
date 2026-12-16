@@ -1,0 +1,788 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Download,
+  Film,
+  FolderOpen,
+  Loader2,
+  Pause,
+  Play,
+  Save,
+  Sparkles,
+  Volume2,
+} from 'lucide-react'
+import { STATUS_META, api, formatDuration, formatTimestamp } from '../api'
+import type { AppSettings, BlurBox, JobState, Segment, Video, VideoDetail } from '../api'
+import { BlurBoxPreview } from '../components/BlurBoxPreview'
+
+interface EditorPageProps {
+  videoId: number | null
+  onSelectVideo: (videoId: number) => void
+  onBackToFeed: () => void
+}
+
+const EDGE_THAI_VOICES = [
+  { value: 'th-TH-PremwadeeNeural', label: 'Premwadee (Nữ Thái - Edge TTS Miễn phí)' },
+  { value: 'th-TH-NiwatNeural', label: 'Niwat (Nam Thái - Edge TTS Miễn phí)' },
+]
+
+const OPENAI_VOICES = [
+  { value: 'alloy', label: 'Alloy (OpenAI TTS)' },
+  { value: 'nova', label: 'Nova (OpenAI TTS)' },
+  { value: 'shimmer', label: 'Shimmer (OpenAI TTS)' },
+  { value: 'echo', label: 'Echo (OpenAI TTS)' },
+  { value: 'onyx', label: 'Onyx (OpenAI TTS)' },
+]
+
+export function EditorPage({
+  videoId,
+  onSelectVideo,
+  onBackToFeed,
+}: EditorPageProps) {
+  const [allVideos, setAllVideos] = useState<Video[]>([])
+  const [video, setVideo] = useState<VideoDetail | null>(null)
+  const [segments, setSegments] = useState<Segment[]>([])
+  const [segmentsDirty, setSegmentsDirty] = useState(false)
+  const [settings, setSettings] = useState<AppSettings | null>(null)
+
+  const [ttsVoice, setTtsVoice] = useState('th-TH-PremwadeeNeural')
+  const [duckingDb, setDuckingDb] = useState(-12)
+
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const [savingSegments, setSavingSegments] = useState(false)
+  const [savingBlur, setSavingBlur] = useState(false)
+  const [blurSavedAt, setBlurSavedAt] = useState<number | null>(null)
+
+  const [activeJob, setActiveJob] = useState<JobState | null>(null)
+  const pollTimerRef = useRef<number | null>(null)
+
+  // Preview mode: original+blur vs exported output
+  const [previewMode, setPreviewMode] = useState<'original' | 'exported'>('original')
+
+  // Segment playback state
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const [activeSegmentIdx, setActiveSegmentIdx] = useState<number | null>(null)
+  const [playingSegmentIdx, setPlayingSegmentIdx] = useState<number | null>(null)
+  const stopAtSecRef = useRef<number | null>(null)
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => stopPolling, [stopPolling])
+
+  const loadVideoDetail = useCallback(async (id: number) => {
+    const detail = await api.getVideo(id)
+    setVideo(detail)
+    setSegments(detail.segments)
+    setSegmentsDirty(false)
+    setActiveSegmentIdx(detail.segments[0]?.index ?? null)
+    return detail
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    async function init() {
+      setLoading(true)
+      setError(null)
+      setNotice(null)
+      stopPolling()
+      setActiveJob(null)
+      try {
+        const [vids, cfg] = await Promise.all([api.listVideos(), api.getSettings()])
+        if (cancelled) return
+        setAllVideos(vids)
+        setSettings(cfg)
+        setTtsVoice(cfg.tts_voice || 'th-TH-PremwadeeNeural')
+        setDuckingDb(cfg.ducking_db ?? -12)
+
+        const targetId = videoId ?? vids[0]?.id ?? null
+        if (targetId != null) {
+          if (videoId == null) onSelectVideo(targetId)
+          const detail = await loadVideoDetail(targetId)
+          if (cancelled) return
+          setPreviewMode(detail.output_media_url && detail.status === 'exported' ? 'exported' : 'original')
+        } else {
+          setVideo(null)
+          setSegments([])
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Không thể tải dữ liệu biên tập.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void init()
+    return () => {
+      cancelled = true
+    }
+  }, [videoId, loadVideoDetail, onSelectVideo, stopPolling])
+
+  // Auto-pause video when segment playback reaches end_sec
+  useEffect(() => {
+    const vid = videoRef.current
+    if (!vid) return
+
+    const onTimeUpdate = () => {
+      const stopAt = stopAtSecRef.current
+      if (stopAt != null && vid.currentTime >= stopAt) {
+        vid.pause()
+        stopAtSecRef.current = null
+        setPlayingSegmentIdx(null)
+      }
+    }
+    const onPause = () => {
+      setPlayingSegmentIdx(null)
+    }
+
+    vid.addEventListener('timeupdate', onTimeUpdate)
+    vid.addEventListener('pause', onPause)
+    return () => {
+      vid.removeEventListener('timeupdate', onTimeUpdate)
+      vid.removeEventListener('pause', onPause)
+    }
+  }, [video?.raw_media_url, previewMode])
+
+  function handlePlaySegment(seg: Segment) {
+    setActiveSegmentIdx(seg.index)
+    if (previewMode !== 'original') {
+      setPreviewMode('original')
+      return
+    }
+    const vid = videoRef.current
+    if (!vid) return
+
+    if (playingSegmentIdx === seg.index && !vid.paused) {
+      vid.pause()
+      stopAtSecRef.current = null
+      setPlayingSegmentIdx(null)
+      return
+    }
+
+    stopAtSecRef.current = seg.end_sec
+    vid.currentTime = Math.max(0, seg.start_sec)
+    setPlayingSegmentIdx(seg.index)
+    vid.play().catch(() => {
+      setPlayingSegmentIdx(null)
+      stopAtSecRef.current = null
+    })
+  }
+
+  function handleSegmentTextChange(index: number, nextThText: string) {
+    setActiveSegmentIdx(index)
+    setSegments((prev) =>
+      prev.map((s) => (s.index === index ? { ...s, th_text: nextThText } : s)),
+    )
+    setSegmentsDirty(true)
+  }
+
+  async function handleSaveSegments(): Promise<boolean> {
+    if (!video) return false
+    setSavingSegments(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await api.updateSegments(video.id, segments)
+      setSegments(res.segments)
+      setSegmentsDirty(false)
+      setNotice('Đã lưu phụ đề tiếng Thái và cập nhật kiểm tra thời lượng.')
+      return true
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu phụ đề.')
+      return false
+    } finally {
+      setSavingSegments(false)
+    }
+  }
+
+  function handleBlurChange(next: BlurBox) {
+    setVideo((prev) => (prev ? { ...prev, blur_box: next } : prev))
+  }
+
+  async function handleBlurCommit(next: BlurBox) {
+    if (!video) return
+    setSavingBlur(true)
+    setError(null)
+    try {
+      const updated = await api.updateBlurBox(video.id, next)
+      setVideo(updated)
+      setBlurSavedAt(Date.now())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu tọa độ vùng làm mờ.')
+    } finally {
+      setSavingBlur(false)
+    }
+  }
+
+  function startJobPolling(jobId: string, targetVideoId: number, stage: 'prepare' | 'render') {
+    stopPolling()
+    setActiveJob({
+      id: jobId,
+      video_id: targetVideoId,
+      stage,
+      status: 'running',
+      progress: 5,
+      step: stage === 'prepare' ? 'Đang tải video & tách lời thoại...' : 'Đang tạo giọng Thái & xuất Shorts...',
+      error: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+
+    pollTimerRef.current = window.setInterval(async () => {
+      try {
+        const job = await api.getJob(jobId)
+        setActiveJob(job)
+        if (job.status === 'completed' || job.status === 'failed' || job.status === 'blocked') {
+          stopPolling()
+          const refreshed = await loadVideoDetail(targetVideoId)
+          if (job.status === 'completed') {
+            if (stage === 'render') {
+              setNotice('Xuất Shorts thành công! Bạn có thể xem trước hoặc mở thư mục chứa file.')
+              if (refreshed.output_media_url) setPreviewMode('exported')
+            } else {
+              setNotice('Đã tải video, tách nhạc nền và dịch phụ đề xong. Hãy duyệt lại trước khi xuất.')
+            }
+          } else if (job.status === 'blocked') {
+            setError(
+              'Một số câu tiếng Thái đọc vượt quá 1.30x thời lượng cho phép. Hãy rút gọn các câu được đánh dấu đỏ hoặc chọn "Vẫn xuất".',
+            )
+          } else if (job.status === 'failed') {
+            setError(job.error || 'Tác vụ thất bại.')
+          }
+        }
+      } catch {
+        stopPolling()
+      }
+    }, 1000)
+  }
+
+  async function handlePrepare() {
+    if (!video) return
+    setError(null)
+    setNotice(null)
+    try {
+      const { job_id } = await api.prepareVideo(video.id)
+      startJobPolling(job_id, video.id, 'prepare')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể bắt đầu tải & dịch video.')
+    }
+  }
+
+  async function handleRender(allowOverflow = false) {
+    if (!video) return
+    setError(null)
+    setNotice(null)
+    if (segmentsDirty) {
+      const ok = await handleSaveSegments()
+      if (!ok) return
+    }
+    try {
+      const { job_id } = await api.renderVideo(video.id, {
+        allow_overflow: allowOverflow,
+        tts_voice: ttsVoice,
+        ducking_db: duckingDb,
+      })
+      startJobPolling(job_id, video.id, 'render')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể bắt đầu xuất video.')
+    }
+  }
+
+  async function handleOpenOutputFolder() {
+    if (!video) return
+    try {
+      const res = await api.openOutputFolder(video.id)
+      setNotice(`Đã mở Finder tại: ${res.path}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể mở thư mục xuất.')
+    }
+  }
+
+  const activeSegment =
+    segments.find((s) => s.index === activeSegmentIdx) ?? segments[0] ?? null
+  const isJobRunning = activeJob?.status === 'running' || activeJob?.status === 'queued'
+  const statusMeta = video
+    ? STATUS_META[video.status] ?? {
+        label: video.status,
+        badgeClass: 'bg-slate-800 text-slate-200 border-slate-700',
+      }
+    : null
+
+  const voiceOptions =
+    settings?.tts_provider === 'openai' ? OPENAI_VOICES : EDGE_THAI_VOICES
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center gap-2 py-20 text-sm text-slate-400">
+        <Loader2 className="h-5 w-5 animate-spin" />
+        <span>Đang tải trình biên tập...</span>
+      </div>
+    )
+  }
+
+  if (!video) {
+    return (
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 px-6 py-16 text-center">
+        <Film className="mx-auto h-10 w-10 text-slate-600" />
+        <p className="mt-3 text-sm font-medium text-slate-200">Chưa có video nào để biên tập</p>
+        <p className="mt-1 text-xs text-slate-400">
+          Quét kênh Douyin hoặc dán link video lẻ trước, sau đó quay lại đây.
+        </p>
+        <button
+          type="button"
+          onClick={onBackToFeed}
+          className="mt-4 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>Về Kho Video</span>
+        </button>
+      </div>
+    )
+  }
+
+  const confirmedOverflowSet = new Set(video.overflow_segment_ids)
+
+  return (
+    <div className="space-y-5">
+      {/* Top Bar */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={onBackToFeed}
+            aria-label="Quay lại Kho Video"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-300 transition hover:border-slate-600 hover:text-white"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="truncate text-base font-bold text-white sm:text-lg">
+                {video.title || `Douyin #${video.douyin_id}`}
+              </h1>
+              {statusMeta && (
+                <span
+                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${statusMeta.badgeClass}`}
+                >
+                  {statusMeta.label}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
+              ID: {video.douyin_id} · Thời lượng: {formatDuration(video.duration_sec)} ·{' '}
+              {segments.length} câu thoại
+            </p>
+          </div>
+        </div>
+
+        {/* Quick Video Switcher */}
+        {allVideos.length > 1 && (
+          <select
+            aria-label="Chuyển video đang biên tập"
+            value={String(video.id)}
+            onChange={(e) => onSelectVideo(Number(e.target.value))}
+            className="max-w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none sm:max-w-[240px]"
+          >
+            {allVideos.map((v) => (
+              <option key={v.id} value={String(v.id)}>
+                {(v.title || v.douyin_id).slice(0, 42)} ({STATUS_META[v.status]?.label ?? v.status})
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      {/* Banners & Job Progress */}
+      {activeJob && (
+        <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/10 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-indigo-200">
+            <span className="inline-flex items-center gap-2">
+              {isJobRunning && <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />}
+              <span>{activeJob.step || 'Đang xử lý...'}</span>
+            </span>
+            <span className="tabular-nums">{activeJob.progress}%</span>
+          </div>
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-900">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ${
+                activeJob.status === 'failed'
+                  ? 'bg-rose-500'
+                  : activeJob.status === 'blocked'
+                    ? 'bg-amber-500'
+                    : activeJob.status === 'completed'
+                      ? 'bg-emerald-500'
+                      : 'bg-indigo-500'
+              }`}
+              style={{ width: `${Math.max(5, activeJob.progress)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {(video.status === 'overflow_blocked' || confirmedOverflowSet.size > 0) && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div>
+              <p className="font-semibold text-amber-100">
+                Cảnh báo tràn thời lượng giọng đọc ({video.overflow_segment_ids.length} câu)
+              </p>
+              <p className="mt-0.5 text-xs text-amber-200/90">
+                Câu số {video.overflow_segment_ids.map((id) => `#${id + 1}`).join(', ')} đọc quá dài dù đã tăng tốc tối đa 1.30x. Nên rút gọn câu tiếng Thái trước khi xuất lại.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleRender(true)}
+            disabled={isJobRunning}
+            className="shrink-0 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-2 text-xs font-semibold text-amber-100 transition hover:bg-amber-500/30 disabled:opacity-50"
+          >
+            Vẫn xuất (chấp nhận tràn)
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {notice && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-sm text-emerald-200">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {/* Main 2-Column Workspace */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[360px_1fr] xl:grid-cols-[380px_1fr]">
+        {/* Left: 9:16 Blur Box & Output Video Player */}
+        <div className="space-y-4">
+          {video.output_media_url && (
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-1">
+              <button
+                type="button"
+                onClick={() => setPreviewMode('original')}
+                className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                  previewMode === 'original'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Bản gốc &amp; Vùng mờ
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewMode('exported')}
+                className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                  previewMode === 'exported'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Shorts đã xuất
+              </button>
+            </div>
+          )}
+
+          {previewMode === 'exported' && video.output_media_url ? (
+            <div className="flex flex-col items-center gap-3">
+              <div className="w-full max-w-[340px] aspect-[9/16] overflow-hidden rounded-2xl border border-emerald-500/40 bg-black shadow-2xl">
+                <video
+                  src={video.output_media_url}
+                  controls
+                  playsInline
+                  className="h-full w-full object-contain"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenOutputFolder}
+                className="inline-flex w-full max-w-[340px] items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-500"
+              >
+                <FolderOpen className="h-4 w-4" />
+                <span>Mở thư mục xuất</span>
+              </button>
+            </div>
+          ) : (
+            <BlurBoxPreview
+              videoRef={videoRef}
+              rawMediaUrl={video.raw_media_url}
+              previewFrameUrl={video.preview_frame_url}
+              coverUrl={video.cover_url}
+              blurBox={video.blur_box}
+              subtitleText={activeSegment?.th_text ?? ''}
+              saving={savingBlur}
+              savedAt={blurSavedAt}
+              onChange={handleBlurChange}
+              onCommit={handleBlurCommit}
+            />
+          )}
+        </div>
+
+        {/* Right: Render Controls + Editable Segment Table */}
+        <div className="min-w-0 space-y-4">
+          {/* Render Controls Card */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div>
+                <label htmlFor="editor-voice" className="mb-1.5 block text-xs font-medium text-slate-300">
+                  Giọng đọc tiếng Thái ({settings?.tts_provider ?? 'edge_tts'})
+                </label>
+                {settings?.tts_provider === 'elevenlabs' ? (
+                  <input
+                    id="editor-voice"
+                    type="text"
+                    value={ttsVoice}
+                    onChange={(e) => setTtsVoice(e.target.value)}
+                    placeholder="ElevenLabs Voice ID"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                  />
+                ) : (
+                  <select
+                    id="editor-voice"
+                    value={ttsVoice}
+                    onChange={(e) => setTtsVoice(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
+                  >
+                    {voiceOptions.map((v) => (
+                      <option key={v.value} value={v.value}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-300">
+                  <label htmlFor="editor-ducking" className="inline-flex items-center gap-1.5">
+                    <Volume2 className="h-3.5 w-3.5 text-indigo-400" />
+                    <span>Giảm nhạc nền khi đọc (Ducking)</span>
+                  </label>
+                  <span className="font-semibold text-indigo-300 tabular-nums">
+                    {duckingDb.toFixed(1)} dB
+                  </span>
+                </div>
+                <input
+                  id="editor-ducking"
+                  type="range"
+                  min={-20}
+                  max={-4}
+                  step={0.5}
+                  value={duckingDb}
+                  onChange={(e) => setDuckingDb(Number(e.target.value))}
+                  className="mt-2 h-2 w-full accent-indigo-500"
+                />
+                <div className="mt-1 flex justify-between text-[10px] text-slate-500">
+                  <span>-20 dB (nhỏ rõ)</span>
+                  <span>-12 dB (khuyên dùng)</span>
+                  <span>-4 dB (nhẹ)</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-800 pt-4">
+              <div className="flex flex-wrap items-center gap-2">
+                {!video.raw_media_url && (
+                  <button
+                    type="button"
+                    onClick={handlePrepare}
+                    disabled={isJobRunning}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Tải &amp; Dịch video này</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void handleSaveSegments()}
+                  disabled={savingSegments || !segmentsDirty || segments.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {savingSegments ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  <span>{segmentsDirty ? 'Lưu phụ đề *' : 'Đã lưu phụ đề'}</span>
+                </button>
+
+                {video.output_media_url && (
+                  <button
+                    type="button"
+                    onClick={handleOpenOutputFolder}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>Mở thư mục xuất</span>
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handleRender(false)}
+                disabled={isJobRunning || !video.raw_media_url || segments.length === 0}
+                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isJobRunning ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Sparkles className="h-4 w-4" />
+                )}
+                <span>Xuất Shorts</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Segment Editor Table */}
+          <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/80">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+              <h2 className="text-sm font-semibold text-white">
+                Bảng thoại &amp; Phụ đề tiếng Thái ({segments.length})
+              </h2>
+              <span className="text-xs text-slate-400">
+                Nhấn nút Phát để nghe đúng đoạn gốc · Sửa câu Thái trực tiếp
+              </span>
+            </div>
+
+            {segments.length === 0 ? (
+              <div className="px-5 py-12 text-center text-sm text-slate-400">
+                Chưa có phụ đề. Hãy nhấn &ldquo;Tải &amp; Dịch video này&rdquo; để nhận diện lời thoại tiếng Trung và dịch sang tiếng Thái.
+              </div>
+            ) : (
+              <div className="max-h-[620px] divide-y divide-slate-800/80 overflow-y-auto">
+                {segments.map((seg) => {
+                  const isConfirmedOverflow = confirmedOverflowSet.has(seg.index)
+                  const isEstimatedOverflow = seg.estimated_overflow
+                  const isPlayingThis = playingSegmentIdx === seg.index
+                  const isSelected = activeSegmentIdx === seg.index
+
+                  return (
+                    <div
+                      key={seg.index}
+                      onClick={() => setActiveSegmentIdx(seg.index)}
+                      className={`grid grid-cols-1 gap-3 p-4 transition md:grid-cols-[128px_1fr_1.35fr] ${
+                        isConfirmedOverflow
+                          ? 'bg-rose-500/8'
+                          : isEstimatedOverflow
+                            ? 'bg-amber-500/6'
+                            : isSelected
+                              ? 'bg-slate-800/40'
+                              : 'hover:bg-slate-800/20'
+                      }`}
+                    >
+                      {/* Time + Play Original Segment */}
+                      <div className="flex items-center justify-between gap-2 md:flex-col md:items-start md:justify-start">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handlePlaySegment(seg)
+                            }}
+                            disabled={!video.raw_media_url}
+                            title="Phát đoạn video gốc"
+                            aria-label={`Phát câu ${seg.index + 1}`}
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition disabled:opacity-40 ${
+                              isPlayingThis
+                                ? 'bg-indigo-500 text-white'
+                                : 'border border-slate-700 bg-slate-800 text-slate-200 hover:border-indigo-500 hover:text-white'
+                            }`}
+                          >
+                            {isPlayingThis ? (
+                              <Pause className="h-3.5 w-3.5" />
+                            ) : (
+                              <Play className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <span className="text-xs font-semibold text-slate-300 tabular-nums">
+                            #{seg.index + 1}
+                          </span>
+                        </div>
+
+                        <div className="text-[11px] text-slate-400 tabular-nums">
+                          {formatTimestamp(seg.start_sec)} – {formatTimestamp(seg.end_sec)}
+                        </div>
+                      </div>
+
+                      {/* Chinese Source */}
+                      <div className="min-w-0">
+                        <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500 md:hidden">
+                          Tiếng Trung
+                        </p>
+                        <p className="text-sm leading-relaxed text-slate-300 break-words">
+                          {seg.zh_text || <span className="italic text-slate-500">(Trống)</span>}
+                        </p>
+                      </div>
+
+                      {/* Editable Thai */}
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 md:hidden">
+                            Tiếng Thái
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isConfirmedOverflow ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-200">
+                                <AlertTriangle className="h-3 w-3" />
+                                Tràn giọng đọc (&gt;1.30x)
+                              </span>
+                            ) : isEstimatedOverflow ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                                <AlertTriangle className="h-3 w-3" />
+                                Dễ tràn thời lượng
+                              </span>
+                            ) : null}
+
+                            {seg.max_recommended_chars > 0 && (
+                              <span className="text-[11px] text-slate-500 tabular-nums">
+                                {seg.th_text.trim().length}/{seg.max_recommended_chars} ký tự
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <textarea
+                          rows={2}
+                          value={seg.th_text}
+                          onChange={(e) => handleSegmentTextChange(seg.index, e.target.value)}
+                          onFocus={() => setActiveSegmentIdx(seg.index)}
+                          aria-label={`Phụ đề tiếng Thái câu ${seg.index + 1}`}
+                          className={`w-full resize-y rounded-xl border bg-slate-950 px-3 py-2 text-sm leading-relaxed text-white placeholder-slate-500 focus:outline-none focus:ring-2 ${
+                            isConfirmedOverflow
+                              ? 'border-rose-500/60 focus:border-rose-400 focus:ring-rose-500/30'
+                              : isEstimatedOverflow
+                                ? 'border-amber-500/50 focus:border-amber-400 focus:ring-amber-500/30'
+                                : 'border-slate-700 focus:border-indigo-500 focus:ring-indigo-500/30'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
