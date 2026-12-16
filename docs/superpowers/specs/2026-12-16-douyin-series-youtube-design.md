@@ -2,7 +2,7 @@
 
 ## Cách vận hành đã chọn
 
-Người dùng mở Mac và mở app. Sau lần kết nối Google và chọn kênh YouTube, app tự tìm tác giả mới từ video liên quan, chọn series ẩm thực Trung Quốc, tải từng tập, tạo lời đọc và phụ đề Thái rồi đăng vào playlist của series. Mục tiêu là 10 video mỗi ngày khi đủ nguồn, máy đang chạy và YouTube cho phép đăng. Không yêu cầu duyệt từng tập.
+Người dùng mở Mac và mở app. Sau lần kết nối Google và chọn kênh YouTube, app tự tìm tác giả mới từ video liên quan, đề xuất series ẩm thực Trung Quốc và chờ chủ kênh duyệt từng bộ. Với bộ đã duyệt, app tải từng tập, tạo lời đọc và phụ đề Thái rồi đăng vào playlist của series. Mục tiêu là 10 video mỗi ngày khi đủ nguồn, máy đang chạy và YouTube cho phép đăng. Không yêu cầu duyệt từng tập.
 
 Người dùng chọn phương án A. Với bộ 64 tập, sáu ngày đầu lần lượt đăng các tập 1–10, 11–20 cho tới 51–60. Ngày thứ bảy đăng 61–64. Đề xuất để duyệt là bắt đầu bộ kế tiếp vào ngày thứ tám. Mỗi ngày chỉ có một series. Nếu tác giả bổ sung tập sau khi đã chuyển bộ, xếp các tập mới vào hàng chờ để tiếp tục playlist cũ sau bộ đang chạy.
 
@@ -28,7 +28,7 @@ Chỉ nhận series có mã bộ và tập có số thứ tự đối chiếu đ
 
 Lấy luồng video sạch, chất lượng cao nhất mà nguồn thực sự cung cấp. Khi không có luồng phù hợp, ghi nhận lý do tại tập đó. Bản phân phối từ Douyin có thể đã qua nén. Giữ hình gốc, tách giọng Trung, giữ nhạc và hiệu ứng. Nhận dạng có mốc thời gian bằng Whisper trên máy. Dịch bằng mô hình Trung–Thái chạy tại máy và đọc bằng giọng Thái cục bộ. Đánh giá giọng Kanya có sẵn trên macOS và mô hình dịch với mẫu tên món, nguyên liệu và tên vùng miền trước khi chọn mặc định. Dữ liệu thoại không cần gửi đến dịch vụ dịch hoặc đọc bên ngoài. Phụ đề được ghi vào hình và xuất kèm SRT.
 
-Nếu lời Thái vượt khung, tự dịch ngắn lại rồi tổng hợp và đo lại, tối đa hai lần. Sau đó đưa tập vào mục cần xử lý và tiếp tục chuẩn bị các tập sau. Phần đăng vẫn giữ thứ tự. Dùng bản xem thử để kiểm tra âm lượng, chữ Thái và lời nói có khớp cảnh. Với đích YouTube Shorts, kiểm tra tỷ lệ và thời lượng trước khi đăng; đề xuất đặt nguồn ngang trên nền dọc làm mờ để giữ trọn hình, nguồn quá dài chờ xử lý.
+Nếu lời Thái vượt khung, tự dịch ngắn lại rồi tổng hợp và đo lại, tối đa hai lần. Sau đó đưa tập vào mục cần xử lý và tiếp tục chuẩn bị các tập sau. Phần đăng vẫn giữ thứ tự. Dùng bản xem thử để kiểm tra âm lượng, chữ Thái và lời nói có khớp cảnh. Với đích YouTube Shorts, kiểm tra tỷ lệ và thời lượng trước khi đăng. Với tập đủ ngắn, đề xuất đặt nguồn ngang trên nền dọc làm mờ để giữ trọn hình. Tập vượt thời lượng Shorts được đăng nguyên tập dưới dạng video thường, giữ tỷ lệ nguồn, đúng vị trí trong cùng playlist và tính một lượt trong giới hạn 10 video mỗi ngày.
 
 ## Đăng lên YouTube và phục hồi
 
@@ -38,10 +38,11 @@ Lưu trạng thái mỗi bước bằng SQLite. Mỗi playlist ánh xạ từ k�
 
 Đếm số video đã đăng trong ngày theo múi giờ của Mac, lưu thời điểm UTC. Lượt thêm playlist lại không tăng bộ đếm. Đề xuất đăng lần lượt khi máy mở, dừng ở 10, không bù lượt của ngày tắt máy. Máy ngủ giữa chừng sẽ tiếp tục sau khi mở. Lập danh mục trước và tải dự trữ theo dung lượng còn trống. Máy thử chỉ còn khoảng 17 GiB tại thời điểm khảo sát, vì vậy không tải hàng chục video 4K cùng lúc. Dọn tệp tạm do tác vụ tự tạo sau khi đã xác nhận kết quả, giữ lịch sử, phụ đề và bản xuất theo chính sách dung lượng có thể cấu hình.
 
-## Hai điểm cần chủ kênh xác nhận
+## Duyệt nguồn một lần cho từng series
 
-- Đề xuất giữ đích Shorts theo app hiện có. Tập vượt giới hạn thời lượng sẽ chờ, kéo theo việc tạm dừng đăng các tập sau của cùng bộ. Nếu chủ kênh muốn đăng video YouTube thường trong trường hợp này, cần ghi nhận lựa chọn trước khi triển khai.
-- Phạm vi được phép dịch và đăng lại là cấu hình ở cấp nguồn. Nếu chỉ một số tác giả hoặc series được phép, đề xuất vẫn cho khám phá tác giả mới và chỉ đưa nguồn phù hợp vào lịch đăng. Nếu toàn bộ danh mục khám phá đã được cấp phép thì có thể chạy tự động từ bước chọn bộ.
+Chủ kênh chọn phương án B về nguồn. Khi phát hiện một bộ mới, app hiển thị tên tác giả, liên kết bộ gốc, số tập và các tập mẫu trong mục Chờ duyệt. Chủ kênh duyệt một lần để app tự tải, dịch và đăng cả bộ. Mỗi bộ khác của cùng tác giả cần được duyệt riêng.
+
+Đề xuất lưu quyết định theo mã tác giả, mã bộ và kênh YouTube đích để các tập mới của cùng bộ cũng được xử lý tự động. Có thể thu hồi quyết định để dừng các lượt đăng tiếp theo. App kiểm tra trạng thái duyệt trước khi bắt đầu xử lý và trước khi đăng, kể cả khi tiếp tục tác vụ cũ sau khi mở máy.
 
 ## Nghiệm thu
 
@@ -49,6 +50,7 @@ Lưu trạng thái mỗi bước bằng SQLite. Mỗi playlist ánh xạ từ k�
 2. Hoàn thành một tập thật với dịch và giọng Thái cục bộ. Đo thời gian và dung lượng trên Mac để ước lượng số giờ mở máy cho 10 tập.
 3. Kiểm chứng giới hạn 10/ngày, tình huống bộ kết thúc giữa ngày và trường hợp thiếu tập. Ngắt mạng sau mỗi bước có tác dụng bên ngoài, mở app lại và xác nhận chỉ có một video ở đúng vị trí trong playlist.
 4. Sau khi chủ kênh kết nối Google, kiểm tra bằng một lượt đăng thử riêng tư được cho phép, đối chiếu video và playlist qua API trước khi bật đăng công khai.
-5. Trang trạng thái hiển thị series đang chạy, tập tiếp theo, số đã đăng hôm nay và nguyên nhân đang chờ. Các quyết định chọn model, kích thước bộ đệm, lịch thử lại và giới hạn xử lý song song thuộc phần triển khai dựa trên đo đạc thực tế.
+5. Kiểm tra hai bộ cùng tác giả, chỉ bộ đã duyệt được tự xử lý. Kiểm tra một tập dài giữa hai tập Shorts, cả ba phải xuất hiện theo thứ tự trong cùng playlist và tính ba lượt.
+6. Trang trạng thái hiển thị series đang chạy, tập tiếp theo, số đã đăng hôm nay và nguyên nhân đang chờ. Các quyết định chọn model, kích thước bộ đệm, lịch thử lại và giới hạn xử lý song song thuộc phần triển khai dựa trên đo đạc thực tế.
 
 [Nguồn DTK](https://github.com/Evil0ctal/Douyin_TikTok_Download_API/tree/f8333fe) · [Series dùng để đối chiếu](https://www.douyin.com/collection/7638494259909396518/1)
