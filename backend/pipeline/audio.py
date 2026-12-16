@@ -135,10 +135,10 @@ def build_ducking_volume_expr(
     terms: list[str] = []
     for start, end in merged:
         terms.append(f"between(t,{start:.3f},{end:.3f})*{depth:.6f}")
-        if ramp > 0.0:
+        if ramp >= 0.001:
             r_start = max(0.0, start - ramp)
             r_dur = start - r_start
-            if r_dur > 1e-6:
+            if r_dur >= 0.001:
                 terms.append(
                     f"gte(t,{r_start:.3f})*lt(t,{start:.3f})"
                     f"*({depth:.6f}*(t-{r_start:.3f})/{r_dur:.3f})"

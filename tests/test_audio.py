@@ -41,6 +41,16 @@ def test_ducking_expr_merges_overlapping_and_close_intervals():
     assert "between(t,5.000,6.000)" in expr
 
 
+def test_ducking_expr_avoids_submillisecond_division_by_zero():
+    expr_near_zero = build_ducking_volume_expr([(0.0004, 1.5)], duck_db=-12.0, ramp_sec=0.15)
+    assert "/0.000" not in expr_near_zero
+    assert "between(t,0.000,1.500)" in expr_near_zero
+
+    expr_tiny_ramp = build_ducking_volume_expr([(1.0, 2.0)], duck_db=-12.0, ramp_sec=0.0004)
+    assert "/0.000" not in expr_tiny_ramp
+    assert "between(t,1.000,2.000)" in expr_tiny_ramp
+
+
 def test_mix_dubbed_audio_with_real_ffmpeg(tmp_path: Path):
     bgm = tmp_path / "no_vocals.wav"
     tts = tmp_path / "seg0.wav"
