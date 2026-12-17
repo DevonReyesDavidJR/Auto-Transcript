@@ -5,49 +5,74 @@ import pytest
 
 from backend.models import ScreenNote, Segment
 from backend.pipeline.screen_text import (
-    build_notes, caption_boxes, caption_texts, compose_blur_masks, compose_note_strips, scan_screen,
-    split_captions,
+    compose_blur_masks, compose_note_strips, scan_screen, text_blocks, text_tracks, track_boxes, track_notes,
 )
 from backend.pipeline.video import render_shorts_video
 
 
-def line(text, y=0.4, size=0.08, score=0.99, height=0.04):
-    return dict(text=text, han=text, score=score, size=size, x0=0.2, y0=y, x1=0.8, y1=y + height)
+def line(text, y=0.4, size=0.04, score=0.99, height=0.04, x0=0.2, x1=0.8, color="#FFFFFF"):
+    return dict(text=text, han=text, score=score, size=size, x0=x0, y0=y, x1=x1, y1=y + height, color=color)
 
 
 SAID = [Segment(index=i, start_sec=i * 2, end_sec=i * 2 + 2, zh_text=zh)
         for i, zh in enumerate(("今天去老王面馆", "这家店开了三十年", "味道真的非常好"))]
 
 
-def test_captions_are_split_from_signs_even_when_the_sign_is_spoken():
-    frames = [[line(s.zh_text, y=0.8), line("老王面馆")] for s in SAID for _ in range(4)]
-    frames[1][0] = line("误读", y=0.8)  # a misheard caption still sits in the caption row
-    captions, rest = split_captions(frames, 0.5, SAID)
-    assert all(len(c) == 1 and c[0]["y0"] == 0.8 for c in captions)
-    assert {l["text"] for lines in rest for l in lines} == {"老王面馆"}
-    assert split_captions([[line("老王面馆")]] * 4, 0.5, SAID)[0] == [[]] * 4  # nothing to blur
+def test_every_text_is_blurred_and_only_unspoken_text_is_translated_in_place():
+    """Captions, small labels on one side, signs: all blurred where they are, one Thai each, in place."""
+    frames = [[line(s.zh_text, y=0.8), line("营业时间", y=0.3, x0=0.6, x1=0.9, color="#F7E912"),
+               line("抖掉多余的淀粉", y=0.45, size=0.016, height=0.016, x0=0.7, x1=0.95)] for s in SAID for _ in range(4)]
+    tracks = text_tracks(frames, 0.5)
+    assert len(tracks) == 5  # three captions, the sign, the label
+    boxes = track_boxes(tracks, 0.5)
+    assert {round(b.y_pct, 2) for b in boxes} == {0.79, 0.29, 0.45}
+    notes = track_notes(tracks, 0.5, SAID)
+    assert [n.zh_text for n in notes] == ["营业时间", "抖掉多余的淀粉"]  # the captions are said: the subtitle has them
+    sign, label = notes
+    assert (sign.kind, sign.x_pct, sign.y_pct, sign.color, sign.end_sec) == ("caption", 0.75, 0.32, "#F7E912", 6.0)
+    assert label.x_pct == 0.825 and label.size == 0.016
 
 
-def test_caption_boxes_follow_the_text_and_start_one_sample_early():
-    frames = [[], [], [line("上面", y=0.1)], [line("上面", y=0.1)], [line("下面", y=0.8)], []]
-    first, second = caption_boxes(frames, 0.5)
-    assert (first.start_sec, first.end_sec, second.start_sec, second.end_sec) == (0.5, 2.0, 1.5, 2.5)
+def test_a_stacked_list_is_one_text():
+    rows = [line(t, y=0.3 + k * 0.045, x0=0.6, x1=0.7) for k, t in enumerate(("蒜片", "姜片", "生抽2", "耗油1"))]
+    block, = text_blocks(rows)
+    assert block["text"] == "蒜片 姜片 生抽2 耗油1" and block["y0"] == 0.3
+    note, = track_notes(text_tracks([rows] * 3, 0.5), 0.5, [])
+    assert note.zh_text == "蒜片 姜片 生抽2 耗油1"
+
+
+def test_misreads_flickers_and_fine_print_are_left_alone():
+    frames = [[line("树叶", score=0.85)], [line("一闪", y=0.6)], [line("小字", size=0.008)], [line("抖音号123")], []]
+    tracks = text_tracks(frames, 0.5)
+    assert [t["best"]["text"] for t in tracks] == ["一闪"]  # sure enough to blur
+    assert track_notes(tracks, 0.5, []) == []  # but half a second is no text to translate
+
+
+def test_a_caption_that_changes_its_words_starts_a_new_note():
+    frames = [[line(t, y=0.8)] for t in STEPS for _ in range(4)]
+    notes = track_notes(text_tracks(frames, 0.5), 0.5, [])
+    assert [(n.start_sec, n.end_sec, n.zh_text) for n in notes] == [(0.0, 2.0, STEPS[0]), (2.0, 4.0, STEPS[1]), (4.0, 6.0, STEPS[2])]
+
+
+def test_boxes_follow_the_text_and_start_one_sample_early():
+    frames = [[], [], [line("上面", y=0.1)], [line("上面", y=0.1)], [line("下面", y=0.8)], [line("下面", y=0.8)]]
+    first, second = track_boxes(text_tracks(frames, 0.5), 0.5)
+    assert (first.start_sec, first.end_sec, second.start_sec, second.end_sec) == (0.5, 2.0, 1.5, 3.0)
     assert first.y_pct < 0.1 < 0.14 < first.y_pct + first.h_pct and second.y_pct > 0.75
 
 
-def test_only_text_the_video_wants_seen_gets_a_note():
-    frames = [[line("欢迎光临", y=0.3), line("粤强胶带", y=0.5, size=0.04), line("老王面馆", y=0.6, size=0.04),
-               line("刘器昆", y=0.2, score=0.91), line("抖音精选", y=0.05)]] * 4 + [[line("一闪而过")]] + [[]] * 20
-    notes = build_notes(frames, 0.5, SAID)
-    assert {n.zh_text for n in notes} == {"欢迎光临", "老王面馆"}  # large and held, or small but spoken
-
-
-def test_note_length_is_capped_and_never_covers_a_sign_at_the_top():
-    note, = build_notes([[line("欢迎光临", y=0.05, height=0.1)]] * 40, 0.5, [])
-    assert note.end_sec == 8.0
-    assert note.y_pct == pytest.approx(0.16)
-    crowd = [[line(w, y=0.3 + i / 10) for i, w in enumerate(("牛肉拉面", "营业时间", "禁止吸烟"))]] * 4
-    assert len(build_notes(crowd, 0.5, [])) == 2
+def test_notes_are_placed_where_their_text_was_and_never_on_each_other(tmp_path):
+    pngs = []
+    for i in range(3):
+        pngs.append(tmp_path / f"n{i}.png")
+        Image.new("RGBA", (100, 40), (255, 255, 255, 255)).save(pngs[-1])
+    notes = [ScreenNote(start_sec=0, end_sec=1, zh_text="字", th_text="ก", kind="caption", x_pct=x, y_pct=y)
+             for x, y in ((0.2, 0.3), (0.25, 0.31), (0.8, 0.3))]
+    (strip, _, _), = compose_note_strips(notes, pngs, 500, 1000, tmp_path)
+    with Image.open(strip) as img:
+        alpha = img.getchannel("A")
+    assert alpha.getpixel((100, 300)) and alpha.getpixel((400, 300))  # in place, left and right
+    assert alpha.getpixel((125, 345))  # the one that would cover the first moves just below it
 
 
 def frame_at(video, at, tmp_path):
@@ -70,7 +95,7 @@ def test_rendered_blur_and_notes_appear_only_in_their_window(tmp_path):
     notes = [ScreenNote(start_sec=1, end_sec=2 + i, zh_text="字", th_text="ก") for i in range(2)]
     strips = compose_note_strips(notes, pngs, 540, 960, tmp_path)
     assert [(s, e) for _, s, e in strips] == [(1, 2), (2, 3)]
-    boxes = caption_boxes([[], [], [], [line("字幕", y=0.72)], [], [], [], []], 0.5)  # 1.0 to 2.0
+    boxes = track_boxes(text_tracks([[], [], [], [line("字幕", y=0.72)], [], [], [], []], 0.5), 0.5)  # 1.0 to 2.0
     masks = compose_blur_masks(boxes, 540, 960, tmp_path)
     subtitle = tmp_path / "sub.png"
     Image.new("RGBA", (300, 30), (255, 255, 255, 255)).save(subtitle)
@@ -101,24 +126,9 @@ def test_scan_reads_a_real_frame(tmp_path):
     raw = tmp_path / "raw.mp4"
     subprocess.run(["ffmpeg", "-y", "-loop", "1", "-i", str(tmp_path / "f.png"), "-t", "3", "-pix_fmt", "yuv420p",
                     str(raw)], check=True, capture_output=True)
-    captions, notes, _ = scan_screen(raw, [Segment(index=0, start_sec=0, end_sec=3, zh_text="今天我们来吃面")])
+    captions, notes = scan_screen(raw, [Segment(index=0, start_sec=0, end_sec=3, zh_text="今天我们来吃面")])
     assert [n.zh_text for n in notes] == ["欢迎光临"]
-    assert len(captions) == 1 and captions[0].y_pct < 800 / 960 < captions[0].y_pct + captions[0].h_pct
+    assert len(captions) == 2 and any(c.y_pct < 800 / 960 < c.y_pct + c.h_pct for c in captions)
 
 
 STEPS = ("黑虎虾去头去脚", "再用刀开深一点", "加少许黑胡椒和盐")
-
-
-def test_unspoken_captions_are_blurred_and_read():
-    """ASMR and music videos: caption text that keeps changing in one row is a caption, said aloud or not."""
-    frames = [[line(t, y=0.8), line("老王面馆")] for t in STEPS for _ in range(4)]
-    captions, rest = split_captions(frames, 0.5, [])
-    assert all(len(c) == 1 and c[0]["y0"] == 0.8 for c in captions)
-    assert {l["text"] for lines in rest for l in lines} == {"老王面馆"}  # a sign keeps its words
-    assert caption_texts(captions, 0.5, []) == [(0.0, 2.0, STEPS[0]), (2.0, 4.0, STEPS[1]), (4.0, 6.0, STEPS[2])]
-
-
-def test_caption_texts_skip_what_is_spoken_and_flickers():
-    frames = [[line(s.zh_text, y=0.8)] for s in SAID for _ in range(4)]
-    frames.append([line("一闪而过", y=0.8)])
-    assert caption_texts(frames, 0.5, SAID[:2]) == [(4.0, 6.0, SAID[2].zh_text)]

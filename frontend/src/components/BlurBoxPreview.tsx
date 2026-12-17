@@ -296,19 +296,27 @@ export function BlurBoxPreview({
     const inPlace = isLandscape ? [] : visible.filter((n) => n.kind === 'caption')
     const glosses = visible.filter((n) => !inPlace.includes(n))
     return [
-      ...inPlace.map((n) => (
-        <p
-          key={`${n.start_sec}-${n.zh_text}`}
-          lang="th"
-          className="pointer-events-none absolute inset-x-[6%] z-30 -translate-y-1/2"
-          style={{
-            top: `${n.y_pct * 100}%`,
-            ...subtitleTextStyle(subtitleColor === 'auto' && n.color ? n.color : subColor, subtitleScale),
-          }}
-        >
-          {withBreaks(n.th_text)}
-        </p>
-      )),
+      ...inPlace.map((n) => {
+        // As the export does: about the size of the text it replaces, a little wider so Thai can wrap.
+        const factor = n.size ? Math.min(1.15, Math.max(0.55, (n.size * 1.05) / (0.056 * subtitleScale))) : 1
+        const width = Math.max(0.45, Math.min(0.92, (n.w_pct ?? 0) * 1.6)) * 100
+        const centre = Math.min(100 - width / 2, Math.max(width / 2, (n.x_pct ?? 0.5) * 100))
+        return (
+          <p
+            key={`${n.start_sec}-${n.zh_text}`}
+            lang="th"
+            className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2"
+            style={{
+              top: `${n.y_pct * 100}%`,
+              left: `${centre}%`,
+              width: `${width}%`,
+              ...subtitleTextStyle(subtitleColor === 'auto' && n.color ? n.color : subColor, subtitleScale, factor),
+            }}
+          >
+            {withBreaks(n.th_text)}
+          </p>
+        )
+      }),
       ...glosses.map((n, i) => (
         <div
           key={`${n.start_sec}-${n.zh_text}`}

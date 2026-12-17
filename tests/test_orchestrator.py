@@ -18,7 +18,7 @@ def _no_local_model(monkeypatch):
     translator.shorten.side_effect = lambda seg, attempt, limit: seg.th_text
     monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
     monkeypatch.setattr("backend.pipeline.orchestrator.shutil.disk_usage", lambda p: MagicMock(free=10**12))
-    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda raw, segs: ([], [], []))
+    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda raw, segs: ([], []))
 
 
 def _setup_db_and_video(tmp_path: Path, duration_sec: float = 4.0) -> tuple[AppPaths, Database, int]:
@@ -337,7 +337,7 @@ def test_untranslatable_note_does_not_cost_the_others(tmp_path: Path, monkeypatc
     raw.write_bytes(b"fake")
     db.update_video_status(vid_id, "exported", raw_path=str(raw))
     notes = [ScreenNote(start_sec=i, end_sec=i + 2, zh_text=zh) for i, zh in enumerate(("面馆", "坏字"))]
-    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda *a: ([], notes, []))
+    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda *a: ([], notes))
 
     def translate(segs):
         if any(s.zh_text == "坏字" for s in segs):
@@ -365,7 +365,8 @@ def test_prepare_silent_video_subtitles_its_burned_in_captions(tmp_path: Path, m
 
     def _scan(raw_path, segs):
         scans.append(segs)
-        return [box], [], [(0.0, 2.0, "黑虎虾去头"), (2.0, 4.0, "加少许黑胡椒")]
+        return [box], [ScreenNote(start_sec=0.0, end_sec=2.0, zh_text="黑虎虾去头", kind="caption"),
+                       ScreenNote(start_sec=2.0, end_sec=4.0, zh_text="加少许黑胡椒", kind="caption")]
 
     translator = MagicMock()
     translator.translate_segments.side_effect = lambda segs: [s.model_copy(update={"th_text": "ไทย"}) for s in segs]
@@ -410,3 +411,31 @@ def test_music_only_video_burns_the_captions_thai_and_no_lyrics(tmp_path: Path, 
 
     assert drawn == [("กระเทียมสับ", "#F7E912")]
     assert render_mock.call_args.kwargs["subtitle_pngs"] == []
+
+
+def test_text_is_redrawn_at_its_size_and_low_text_moves_above_speech(tmp_path: Path, monkeypatch):
+    paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=6.0)
+    raw = paths.raw_dir / "999.mp4"
+    raw.write_bytes(b"fake")
+    small = ScreenNote(start_sec=0, end_sec=2, zh_text="抖掉多余的淀粉", th_text="เคาะแป้งออก", kind="caption",
+                       x_pct=0.8, y_pct=0.45, size=0.016, w_pct=0.2)
+    low = ScreenNote(start_sec=3, end_sec=5, zh_text="出锅", th_text="ตักขึ้น", kind="caption", y_pct=0.85, size=0.07)
+    db.update_video_status(vid_id, "review_ready", raw_path=str(raw), captions=[], notes=[small, low])
+    db.replace_segments(vid_id, [Segment(index=0, start_sec=4, end_sec=6, zh_text="好吃", th_text="อร่อย")])
+    sizes: dict[str, int] = {}
+
+    def _fake_png(text, output_path, frame_width, font_path, font_size=48, color=None):
+        sizes[text] = font_size
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"png")
+        return output_path
+
+    placed = []
+    monkeypatch.setattr("backend.pipeline.orchestrator.render_subtitle_png", _fake_png)
+    monkeypatch.setattr("backend.pipeline.orchestrator.compose_note_strips", lambda notes, *a, **k: placed.extend(notes) or [])
+    monkeypatch.setattr("backend.pipeline.orchestrator.render_shorts_video", MagicMock())
+
+    PipelineOrchestrator(db, paths).render_video(vid_id, db.create_job(vid_id, "render"))
+
+    assert sizes["เคาะแป้งออก"] < sizes["อร่อย"] <= sizes["ตักขึ้น"]  # about the size of what it replaces
+    assert [n.y_pct for n in placed] == [0.45, pytest.approx(0.56)]  # out of the speaking subtitle's way

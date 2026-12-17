@@ -20,10 +20,14 @@ export interface ScreenNote {
   end_sec: number
   zh_text: string
   th_text: string
-  /** note: a gloss for a sign; caption: the Thai of a burned-in caption, drawn in its place. */
+  /** caption: the Thai of a Chinese text, drawn in its place; note: an older scan's gloss at the top. */
   kind?: 'note' | 'caption'
-  /** note: top edge; caption: the original caption's centre. */
+  /** note: top edge; caption: the original text's centre. */
   y_pct: number
+  x_pct?: number
+  /** The original text's width and character height (share of the short side); 0 when unknown. */
+  w_pct?: number
+  size?: number
   color?: string
 }
 

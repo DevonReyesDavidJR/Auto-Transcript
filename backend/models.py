@@ -69,11 +69,14 @@ class ScreenNote(BaseModel):
     end_sec: float
     zh_text: str
     th_text: str = ""
-    # note: a sign or label, drawn as a small gloss at y_pct (its top edge), clear of the main subtitle.
-    # caption: a burned-in caption nobody says aloud, drawn in its place: y_pct is the caption's centre.
+    # caption: Chinese text nobody says aloud, its Thai drawn in its place: x_pct, y_pct are its centre.
+    # note: older scans only, a small gloss at the top whose y_pct is its top edge.
     kind: str = Field(default="note", pattern=r"^(note|caption)$")
     y_pct: float = Field(default=0.08, ge=0, le=1)
-    color: str = ""  # caption only: the original caption's colour
+    color: str = ""  # caption only: the original text's colour
+    x_pct: float = Field(default=0.5, ge=0, le=1)
+    w_pct: float = Field(default=0.0, ge=0, le=1)  # the original text's width; 0 when unknown
+    size: float = Field(default=0.0, ge=0, le=1)  # its character height, share of the short side; 0 when unknown
 
 
 class Video(BaseModel):
