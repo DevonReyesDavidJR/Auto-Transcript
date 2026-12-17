@@ -17,6 +17,7 @@ class CaptionBox(BaseModel):
     w_pct: float
     h_pct: float
     color: str = ""  # the caption's text colour, "#RRGGBB"; empty when it could not be read
+    role: str = ""  # what the vision judge says the text is (caption, title, label…); empty when not judged
 
 
 class AppSettings(BaseModel):
@@ -39,6 +40,8 @@ class AppSettings(BaseModel):
     subtitle_color: str = Field(default="auto", pattern=r"^(auto|#[0-9A-Fa-f]{6})$")  # auto = the original caption's colour
     auto_scan_interval_hours: int = 0
     auto_edit: bool = False  # prepare and export every new library video unattended
+    vision_judge: bool = True  # ask a local vision model what each on-screen text is
+    vision_model: str = "qwen2.5vl:7b"
 
 
 class Channel(BaseModel):
@@ -69,11 +72,18 @@ class ScreenNote(BaseModel):
     end_sec: float
     zh_text: str
     th_text: str = ""
-    # note: a sign or label, drawn as a small gloss at y_pct (its top edge), clear of the main subtitle.
-    # caption: a burned-in caption nobody says aloud, drawn in its place: y_pct is the caption's centre.
+    # caption: Chinese text nobody says aloud, its Thai drawn in its place: x_pct, y_pct are its centre.
+    # note: older scans only, a small gloss at the top whose y_pct is its top edge.
     kind: str = Field(default="note", pattern=r"^(note|caption)$")
     y_pct: float = Field(default=0.08, ge=0, le=1)
-    color: str = ""  # caption only: the original caption's colour
+    color: str = ""  # caption only: the original text's colour
+    x_pct: float = Field(default=0.5, ge=0, le=1)
+    w_pct: float = Field(default=0.0, ge=0, le=1)  # the original text's width; 0 when unknown
+    size: float = Field(default=0.0, ge=0, le=1)  # its character height, share of the short side; 0 when unknown
+    h_pct: float = Field(default=0.0, ge=0, le=1)  # the original text block's height; 0 when unknown
+    role: str = ""  # what the vision judge says the text is; empty when not judged
+    # Where the Thai goes: on the original text, or just above or below it when that would cover hands or food.
+    placement: str = Field(default="in_place", pattern=r"^(in_place|above|below)$")
 
 
 class Video(BaseModel):

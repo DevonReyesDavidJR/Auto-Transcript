@@ -543,3 +543,17 @@ def test_delete_never_touches_a_source_outside_the_raw_folder(tmp_path: Path):
     db.update_video_status(video_id, "new", raw_path=str(outside))
     assert client.delete(f"/api/videos/{video_id}").status_code == 200
     assert outside.exists()
+
+
+def test_vision_judge_check_reports_missing_model(tmp_path, monkeypatch):
+    from backend.pipeline.vision_judge import VisionJudge
+
+    def missing(self):
+        self.message = "Bỏ qua AI: chưa có mô hình qwen2.5vl:7b."
+        return False
+
+    monkeypatch.setattr(VisionJudge, "available", missing)
+    client = TestClient(create_app(root_dir=tmp_path))
+    body = client.get("/api/vision-judge/check").json()
+    assert body == {"ok": False, "message": "Bỏ qua AI: chưa có mô hình qwen2.5vl:7b.",
+                    "pull_command": "ollama pull qwen2.5vl:7b"}

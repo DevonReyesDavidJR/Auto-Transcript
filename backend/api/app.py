@@ -682,6 +682,18 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
     def get_settings() -> AppSettings:
         return db.get_settings()
 
+    @app.get("/api/vision-judge/check")
+    def check_vision_judge(model: str = "", base_url: str = "") -> dict[str, Any]:
+        """Whether Ollama answers and has the vision model; the form's unsaved values win over saved ones."""
+        from backend.pipeline.vision_judge import VisionJudge
+
+        settings = db.get_settings()
+        model = model.strip() or settings.vision_model
+        judge = VisionJudge(base_url.strip() or settings.ollama_base_url, model)
+        ok = judge.available()
+        return {"ok": ok, "message": f"Ollama đã sẵn sàng với {model}" if ok else judge.message,
+                "pull_command": f"ollama pull {model}"}
+
     @app.put("/api/settings", response_model=AppSettings)
     def update_settings(payload: dict[str, Any]) -> AppSettings:
         merged = {**db.get_settings().model_dump(), **payload}

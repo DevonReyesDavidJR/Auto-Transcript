@@ -20,6 +20,7 @@ from backend.pipeline.subtitles import (
     render_subtitle_png,
     render_subtitle_pngs_batch,
 )
+from backend.pipeline.vision_judge import VisionJudge
 from backend.pipeline.video import (
     _probe_video_dimensions,
     compute_target_dimensions,
@@ -39,19 +40,6 @@ from backend.providers.ai import (
     get_translation_provider,
 )
 from backend.providers.douyin import get_douyin_provider
-
-
-def _caption_note(start: float, end: float, text: str, captions: list[CaptionBox]) -> ScreenNote:
-    """The Thai for an unspoken caption goes where the caption was, in its colour, over its blur.
-    Captions low in the picture would meet the main subtitle and YouTube's buttons, so those become notes."""
-    boxes = [b for b in captions if b.start_sec < end and b.end_sec > start]
-    if not boxes:
-        return ScreenNote(start_sec=start, end_sec=end, zh_text=text)
-    centre = sorted(b.y_pct + b.h_pct / 2 for b in boxes)[len(boxes) // 2]
-    if centre > NOTE_ZONE - 0.06:  # half a line of room above the main subtitle
-        return ScreenNote(start_sec=start, end_sec=end, zh_text=text)
-    return ScreenNote(start_sec=start, end_sec=end, zh_text=text, kind="caption",
-                      y_pct=round(centre, 4), color=caption_color(boxes))
 
 
 def _clean_thai_subtitle(text: str) -> str:
@@ -146,17 +134,34 @@ class PipelineOrchestrator:
         ]
         self.db.replace_segments(video.id, cleaned)
 
+    def _judge(self, settings: AppSettings) -> VisionJudge | None:
+        """The local vision model, when it is on and installed. Either way self.judge_message says what happened."""
+        if not settings.vision_judge:
+            self.judge_message = ""
+            return None
+        judge = VisionJudge(settings.ollama_base_url, settings.vision_model)
+        available = judge.available()
+        self.judge_message = judge.message
+        if not available:
+            return None
+        self._last_judge = judge
+        return judge
+
+    def _judge_note(self) -> str:
+        judge = getattr(self, "_last_judge", None)
+        message = judge.message if judge is not None else getattr(self, "judge_message", "")
+        self._last_judge, self.judge_message = None, ""
+        return f" ({message})" if message else ""
+
     def _scan_screen(
         self, video_id: int, raw_path: Path, settings: AppSettings, *, with_notes: bool = True, scanned=None
     ) -> list[CaptionBox]:
-        """Locate the original captions, and store a Thai gloss for other text worth reading,
-        including burned-in captions nobody says aloud."""
+        """Locate every Chinese text to blur, and store the Thai that goes in place of each one nobody says aloud."""
         video = self.db.get_video(video_id)
-        captions, notes, unspoken = scanned or scan_screen(raw_path, self.db.get_segments(video_id))
+        captions, notes = scanned or scan_screen(raw_path, self.db.get_segments(video_id), judge=self._judge(settings))
         self.db.update_video_status(video_id, video.status, captions=captions)
         if not with_notes:
             return captions
-        notes = sorted(notes + [_caption_note(s, e, t, captions) for s, e, t in unspoken], key=lambda n: n.start_sec)
         translator = get_translation_provider(settings)
         lines = [
             Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text)
@@ -189,7 +194,7 @@ class PipelineOrchestrator:
             self.db.update_video_status(video_id, "preparing")
             self.db.update_job(job_id, "running", 20, step)
             self._scan_screen(video_id, Path(video.raw_path), self.db.get_settings())
-            self.db.update_job(job_id, "completed", 100, "Đã dò xong chữ trên hình")
+            self.db.update_job(job_id, "completed", 100, "Đã dò xong chữ trên hình" + self._judge_note())
         except Exception as exc:
             self.db.update_job(job_id, "failed", 20, step, error=_job_error(exc))
         finally:
@@ -288,11 +293,12 @@ class PipelineOrchestrator:
                 progress = 60
                 step = "Không có lời nói, đang đọc phụ đề trên hình"
                 self.db.update_job(job_id, "running", progress, step)
-                captions, notes, unspoken = scan_screen(raw_path, [])
+                captions, unspoken = scan_screen(raw_path, [], judge=self._judge(settings))
                 if not unspoken:
                     raise ValueError("Video không có lời nói và không thấy phụ đề chữ Trung trên hình.")
-                segments = [Segment(index=i, start_sec=s, end_sec=e, zh_text=t) for i, (s, e, t) in enumerate(unspoken)]
-                scanned = (captions, notes, [])
+                segments = [Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text)
+                            for i, n in enumerate(unspoken)]
+                scanned = (captions, [])  # their Thai is the subtitle, not a second copy in place
 
             progress = 80
             step = "Đang dịch phụ đề sang tiếng Thái"
@@ -306,8 +312,7 @@ class PipelineOrchestrator:
             step = "Đang dò vùng chữ & dịch chữ trên hình"
             self.db.update_job(job_id, "running", progress, step)
             try:
-                # Series publish unreviewed, so they get no machine-read notes.
-                self._scan_screen(video_id, raw_path, settings, with_notes=not automatic, scanned=scanned)
+                self._scan_screen(video_id, raw_path, settings, scanned=scanned)
             except Exception:
                 # Finished subtitles must survive. Export scans again if the captions are still unknown.
                 logging.getLogger(__name__).warning("Screen text scan failed for video %s", video_id, exc_info=True)
@@ -320,7 +325,7 @@ class PipelineOrchestrator:
                 overflow_segment_ids=[],
             )
 
-            self.db.update_job(job_id, "completed", 100, done)
+            self.db.update_job(job_id, "completed", 100, done + self._judge_note())
         except Exception as exc:
             self.db.update_job(job_id, "failed", progress, step, error=_job_error(exc))
             if video is not None:
@@ -402,14 +407,16 @@ class PipelineOrchestrator:
                 subtitle_pngs.append((png_path, start_sec, end_sec))
 
             def _draw(
-                items: list[tuple[str, Path]], font_size: int, font_path: Path, color: str | None = None
+                items: list[tuple[str, Path]], font_size: int, font_path: Path, color: str | None = None,
+                width: int | None = None,
             ) -> None:
                 if not items:
                     return
+                wrap = width or text_width
                 if render_subtitle_png is _REAL_RENDER_SUBTITLE_PNG:
                     render_subtitle_pngs_batch(
                         items,
-                        frame_width=text_width,
+                        frame_width=wrap,
                         font_path=font_path,
                         font_size=font_size,
                         embed_font=True,
@@ -420,7 +427,7 @@ class PipelineOrchestrator:
                         render_subtitle_png(
                             text,
                             png_path,
-                            frame_width=text_width,
+                            frame_width=wrap,
                             font_path=font_path,
                             font_size=font_size,
                             color=color,
@@ -434,14 +441,25 @@ class PipelineOrchestrator:
                 drawn = [subs_dir / f"note_{i:04d}.png" for i in range(len(notes))]
                 signs = [(n.th_text.strip(), png) for n, png in zip(notes, drawn) if n.kind == "note"]
                 _draw(signs, max(22, round(sub_font_size * 0.8)), NOTE_FONT)
-                # A caption's Thai replaces it: same place, same colour, the subtitle's face and size.
-                by_color: dict[str, list[tuple[str, Path]]] = {}
+                # A text's Thai replaces it: same place, its colour and about its size, the subtitle's face.
+                short_side = min(frame_width, frame_height)
+                groups: dict[tuple[str, int, int], list[tuple[str, Path]]] = {}
                 for n, png in zip(notes, drawn):
-                    if n.kind == "caption":
-                        own = n.color if settings.subtitle_color == "auto" and n.color else sub_color
-                        by_color.setdefault(own, []).append((n.th_text.strip(), png))
-                for own, items in by_color.items():
-                    _draw(items, sub_font_size, SUBTITLE_FONT, own)
+                    if n.kind != "caption":
+                        continue
+                    own = n.color if settings.subtitle_color == "auto" and n.color else sub_color
+                    size = sub_font_size if not n.size else round(
+                        min(sub_font_size * 1.15, max(sub_font_size * 0.55, n.size * short_side * 1.05)))
+                    # Thai runs longer than Chinese: let it wrap a little wider than the original.
+                    width = round(max(0.45 * text_width, min(0.92 * text_width, n.w_pct * frame_width * 1.6)))
+                    groups.setdefault((own, size, width), []).append((n.th_text.strip(), png))
+                for (own, size, width), items in groups.items():
+                    _draw(items, size, SUBTITLE_FONT, own, width=width)
+                # Low text shown while someone speaks moves above the subtitle.
+                said = [(a, b) for _, a, b in subtitle_pngs]
+                notes = [n.model_copy(update={"y_pct": NOTE_ZONE - 0.06})
+                         if n.kind == "caption" and n.y_pct > NOTE_ZONE - 0.06
+                         and any(a < n.end_sec and n.start_sec < b for a, b in said) else n for n in notes]
                 if bands:
                     canvas_w, canvas_h, band = bands
                     note_pngs = compose_note_strips(

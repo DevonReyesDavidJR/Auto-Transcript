@@ -12,7 +12,7 @@ import {
   Wifi,
 } from 'lucide-react'
 import { api } from '../api'
-import type { AppSettings } from '../api'
+import type { AppSettings, VisionJudgeCheck } from '../api'
 import { PRESET_COLORS, subtitleTextStyle } from '../components/SubtitleStyle'
 
 /** What the preview shows when the colour follows the original captions: a typical yellow Douyin caption. */
@@ -391,6 +391,8 @@ export function SettingsPage() {
         </details>
       </section>
 
+      <VisionJudgeSection settings={settings} updateField={updateField} />
+
       {/* 3. Output Resolution & Caption Blur */}
       <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
         <div className="flex items-center gap-2">
@@ -596,5 +598,86 @@ function ColorChoice({
       <span aria-hidden="true" className="h-4 w-4 rounded-full ring-1 ring-black/40" style={{ background: swatch }} />
       {label}
     </button>
+  )
+}
+
+
+function VisionJudgeSection({
+  settings,
+  updateField,
+}: {
+  settings: AppSettings
+  updateField: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void
+}) {
+  const [check, setCheck] = useState<VisionJudgeCheck | null>(null)
+  const [checking, setChecking] = useState(false)
+
+  async function runCheck() {
+    setChecking(true)
+    try {
+      setCheck(await api.checkVisionJudge(settings.vision_model, settings.ollama_base_url))
+    } catch (err) {
+      setCheck({ ok: false, message: err instanceof Error ? err.message : 'Không kiểm tra được.', pull_command: '' })
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  return (
+    <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+      <div>
+        <h2 className="text-sm font-semibold text-zinc-100">AI nhìn hình (chạy trên máy)</h2>
+        <p className="mt-1 text-xs text-zinc-400">
+          Mô hình nhìn khung hình qua Ollama để phán đoán từng vùng chữ: phụ đề, tiêu đề, nhãn hay watermark, có cần
+          làm mờ, có cần dịch, và đặt chữ Thái ở đâu cho không che tay hay món ăn. Tắt hoặc chưa cài thì app chạy
+          như bình thường.
+        </p>
+      </div>
+      <label className="flex items-center gap-2 text-sm text-zinc-200">
+        <input
+          type="checkbox"
+          checked={settings.vision_judge}
+          onChange={(e) => updateField('vision_judge', e.target.checked)}
+        />
+        Dùng AI nhìn hình để phán đoán vùng chữ
+      </label>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="min-w-56 flex-1 text-xs font-medium text-zinc-300">
+          Mô hình nhìn hình
+          <input
+            type="text"
+            value={settings.vision_model}
+            onChange={(e) => updateField('vision_model', e.target.value.trim())}
+            placeholder="qwen2.5vl:7b"
+            className="mt-1.5 block w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={runCheck}
+          disabled={checking}
+          className="rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm font-medium text-zinc-100 hover:bg-white/[0.08] disabled:opacity-50"
+        >
+          {checking ? 'Đang kiểm tra…' : 'Kiểm tra'}
+        </button>
+      </div>
+      {check && (
+        <div role="status" className={`rounded-lg p-3 text-sm ${check.ok ? 'bg-emerald-950 text-emerald-200' : 'bg-amber-950 text-amber-100'}`}>
+          <p>{check.message}</p>
+          {!check.ok && check.pull_command && (
+            <div className="mt-2 flex items-center gap-2">
+              <code className="rounded bg-black/40 px-2 py-1 font-mono text-xs">{check.pull_command}</code>
+              <button
+                type="button"
+                className="text-xs underline"
+                onClick={() => navigator.clipboard?.writeText(check.pull_command)}
+              >
+                Chép lệnh
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
   )
 }

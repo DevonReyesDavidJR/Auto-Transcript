@@ -8,7 +8,6 @@ import pytest
 
 from backend.config import SUBTITLE_FONT
 from backend.models import CaptionBox, Segment
-from backend.pipeline.orchestrator import _caption_note
 from backend.pipeline.screen_text import caption_color, text_color
 from backend.pipeline.subtitles import balanced_thai_lines, outline_for
 from backend.providers.ai.translate import _retranslate_untranslated
@@ -65,18 +64,6 @@ def test_caption_color_is_the_colour_seen_longest():
     boxes = [_box(0, 6, "#F7E912"), _box(6, 7, "#000000"), _box(7, 12, "#F5EA11"), _box(12, 13, "")]
     assert caption_color(boxes) in ("#F7E912", "#F5EA11")
     assert caption_color([_box(0, 1, "")]) == ""
-
-
-def test_unspoken_caption_high_in_the_picture_is_redrawn_in_place():
-    note = _caption_note(1.0, 3.0, "蒜末小米辣", [_box(0.5, 3.5, "#F7E912")])
-    assert note.kind == "caption"
-    assert note.y_pct == pytest.approx(0.22)
-    assert note.color == "#F7E912"
-
-
-def test_unspoken_caption_low_in_the_picture_stays_a_note():
-    note = _caption_note(1.0, 3.0, "蒜末小米辣", [_box(0.5, 3.5, "#F7E912", y=0.8)])
-    assert note.kind == "note"
 
 
 def test_outline_contrasts_with_the_fill():
