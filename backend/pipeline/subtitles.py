@@ -33,6 +33,16 @@ def _load_font(font_path: Path, font_size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(str(font_path), font_size)
 
 
+def outline_for(fill: str) -> str:
+    """Black around light text, white around dark text."""
+    r, g, b = (int(fill[i:i + 2], 16) for i in (1, 3, 5))
+    return "#000000" if 0.299 * r + 0.587 * g + 0.114 * b >= 110 else "#FFFFFF"
+
+
+def _rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    return (int(hex_color[1:3], 16), int(hex_color[3:5], 16), int(hex_color[5:7], 16), alpha)
+
+
 def wrap_thai_text(text: str, max_chars_per_line: int = 24) -> list[str]:
     """Wrap Thai text on word boundaries without splitting syllables or grapheme clusters."""
     if max_chars_per_line < 1:
@@ -64,14 +74,68 @@ def wrap_thai_text(text: str, max_chars_per_line: int = 24) -> list[str]:
     return lines
 
 
+def balanced_thai_lines(text: str, width_of, max_width: float) -> list[str]:
+    """Break on Thai word boundaries into as few lines as fit max_width, then make those lines as even as
+    possible, so a last line never holds one stray word. width_of measures a string in pixels."""
+
+    def greedy(limit: float) -> list[str]:
+        lines: list[str] = []
+        for para in text.splitlines():
+            current = ""
+            for token in word_tokenize(para.strip(), engine="newmm", keep_whitespace=True):
+                if current and width_of((current + token).rstrip()) > limit:
+                    lines.append(current.rstrip())
+                    current = token.lstrip()
+                else:
+                    current += token
+            if current.strip():
+                lines.append(current.rstrip())
+        return lines
+
+    lines = greedy(max_width)
+    low, high = 0.0, max_width
+    while high - low > 2:  # the narrowest limit that still needs no extra line
+        mid = (low + high) / 2
+        if len(greedy(mid)) <= len(lines):
+            high = mid
+        else:
+            low = mid
+    balanced = greedy(high) or [text.strip() or " "]
+    if len(balanced) == 2 and "\n" not in text.strip():
+        # Thai puts a space between clauses: break there when it costs little evenness.
+        flat = text.strip()
+        splits = [(flat[:i].rstrip(), flat[i:].lstrip()) for i, ch in enumerate(flat) if ch == " "]
+        fitting = [pair for pair in splits if all(pair) and max(map(width_of, pair)) <= max_width]
+        if fitting:
+            best = min(fitting, key=lambda pair: max(map(width_of, pair)))
+            if max(map(width_of, best)) <= 1.25 * max(map(width_of, balanced)):
+                return list(best)
+    return balanced
+
+
+def subtitle_layout(text: str, font_path: Path, font_size: int, max_width: float) -> tuple[list[str], int]:
+    """Lines and font size for a subtitle: balanced lines, shrunk to three quarters at most to stay in two."""
+    draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    size = font_size
+    while True:
+        font = _load_font(font_path, size)
+        stroke = max(2, round(size / 10))
+        lines = balanced_thai_lines(text, lambda t: draw.textlength(t, font=font) + 2 * stroke, max_width)
+        if len(lines) <= 2 or size <= font_size * 0.75:
+            return lines, size
+        size = max(round(font_size * 0.75), round(size * 0.94))
+
+
 def render_subtitle_png(
     text: str,
     output_path: Path,
     frame_width: int,
     font_path: Path,
     font_size: int = 48,
+    color: str | None = None,
 ) -> Path:
-    """Render centered Thai subtitle text on a semi-transparent rounded dark pill RGBA PNG."""
+    """Render centered Thai text as an RGBA PNG: with color, outlined text in that colour and no box (the
+    subtitle); without, white text on a semi-transparent rounded dark pill (a note)."""
     if frame_width <= 0:
         raise ValueError("frame_width must be > 0")
 
@@ -82,15 +146,18 @@ def render_subtitle_png(
     max_pill_width = max(64, int(frame_width * 0.92) - 2 * outer_margin)
     max_text_width = max(32, max_pill_width - 2 * pad_x)
 
-    est_chars = max(10, int(max_text_width / max(font_size * 0.55, 1.0)))
-    lines = wrap_thai_text(text, max_chars_per_line=est_chars) or [text.strip() or " "]
-
     current_size = font_size
     dummy_draw = ImageDraw.Draw(Image.new("RGBA", (1, 1), (0, 0, 0, 0)))
 
+    if color:
+        lines, current_size = subtitle_layout(text, font_path, font_size, max_text_width)
     while True:
         font = _load_font(font_path, current_size)
-        stroke_width = max(2, round(current_size / 14))
+        stroke_width = max(2, round(current_size / (10 if color else 14)))
+        if not color:
+            lines = balanced_thai_lines(
+                text, lambda t: dummy_draw.textlength(t, font=font) + 2 * stroke_width, max_text_width
+            )
         bboxes = [
             dummy_draw.textbbox((0, 0), line, font=font, stroke_width=stroke_width)
             for line in lines
@@ -113,12 +180,15 @@ def render_subtitle_png(
     img = Image.new("RGBA", (img_w, img_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    radius = min(22, pill_h // 3)
-    draw.rounded_rectangle(
-        [outer_margin, outer_margin, img_w - outer_margin - 1, img_h - outer_margin - 1],
-        radius=radius,
-        fill=(0, 0, 0, 175),
-    )
+    if not color:
+        radius = min(22, pill_h // 3)
+        draw.rounded_rectangle(
+            [outer_margin, outer_margin, img_w - outer_margin - 1, img_h - outer_margin - 1],
+            radius=radius,
+            fill=(0, 0, 0, 175),
+        )
+    fill = _rgba(color) if color else (255, 255, 255, 255)
+    stroke = _rgba(outline_for(color)) if color else (0, 0, 0, 235)
 
     cursor_y = outer_margin + pad_y
     for line, (x0, y0, x1, y1), line_h in zip(lines, bboxes, line_heights):
@@ -129,14 +199,47 @@ def render_subtitle_png(
             (draw_x, draw_y),
             line,
             font=font,
-            fill=(255, 255, 255, 255),
+            fill=fill,
             stroke_width=stroke_width,
-            stroke_fill=(0, 0, 0, 235),
+            stroke_fill=stroke,
         )
         cursor_y += line_h + line_gap
 
     img.save(output_path, format="PNG")
     return output_path
+
+
+_CAPTION_CSS = """
+#pill {{
+  display: inline-block; max-width: {max_w}px; padding: 0.22em 0.32em;
+  font: 700 {size}px/1.3 {family}; text-align: center; text-wrap: balance;
+  color: {fill}; -webkit-text-stroke: {stroke_w}em {stroke}; paint-order: stroke fill;
+  text-shadow: {shadow};
+}}"""
+
+_NOTE_CSS = """
+#pill {{
+  display: inline-block; max-width: {max_w}px; padding: {pad_y}px {pad_x}px; border-radius: {radius}px;
+  background: rgba(12,16,24,0.78);
+  font: {weight} {size}px/1.4 {family}; text-align: center; text-wrap: balance;
+  color: #ffffff; -webkit-text-stroke: {stroke_px}px #000000; paint-order: stroke fill;
+  text-shadow: 0 2px 6px rgba(0,0,0,0.85);
+}}"""
+
+_SET_JS = """([html, size]) => {
+  const el = document.getElementById('pill');
+  el.innerHTML = html;
+  el.style.fontSize = size + 'px';
+}"""
+
+
+def _break_points(text: str) -> str:
+    """HTML for one subtitle with a break opportunity between Thai words only, so no line splits a word."""
+    lines = []
+    for para in text.splitlines():
+        tokens = word_tokenize(para.strip(), engine="newmm", keep_whitespace=True)
+        lines.append("\u200b".join(html_lib.escape(t) for t in tokens if t))
+    return "<br/>".join(line for line in lines if line) or " "
 
 
 def render_subtitle_pngs_batch(
@@ -145,10 +248,13 @@ def render_subtitle_pngs_batch(
     font_path: Path,
     font_size: int = 48,
     embed_font: bool = False,
+    color: str | None = None,
 ) -> list[Path]:
     """Render all Thai subtitle PNGs in one Chromium page for native HarfBuzz Thai shaping.
 
-    embed_font draws with font_path itself instead of the system's Thai fonts.
+    color: draw outlined text in that colour with no box, at most two balanced lines (the subtitle);
+    without it, white text on a dark pill (a note). embed_font draws with font_path itself instead of the
+    system's Thai fonts.
 
     Falls back to Pillow `render_subtitle_png` automatically if Playwright/Chromium is unavailable.
     """
@@ -166,18 +272,25 @@ def render_subtitle_pngs_batch(
         if exe:
             launch_kwargs["executable_path"] = exe
 
-        max_pill_w = max(120, int(frame_width * 0.90))
-        pad_x = max(24, int(font_size * 0.55))
-        pad_y = max(18, int(font_size * 0.42))
-        radius = max(12, int(font_size * 0.35))
-        stroke_px = max(1.5, round(font_size * 0.045, 1))
-        est_chars = max(12, int((max_pill_w - 2 * pad_x) / max(font_size * 0.55, 1.0)))
-
-        face, family, weight = "", "'Sukhumvit Set','Thonburi','Noto Sans Thai',sans-serif", 700
+        face, family, weight = "", "'Sukhumvit Set','Thonburi','Noto Sans Thai','Leelawadee UI',sans-serif", 700
         if embed_font:
             data = base64.b64encode(font_path.read_bytes()).decode()
-            face = f"<style>@font-face{{font-family:Embedded;src:url(data:font/ttf;base64,{data})}}</style>"
+            face = (f"@font-face{{font-family:Embedded;font-weight:{700 if color else 400};"
+                    f"src:url(data:font/ttf;base64,{data})}}")
             family, weight = "Embedded", 400
+        if color:
+            outline = outline_for(color)
+            css = _CAPTION_CSS.format(
+                max_w=int(frame_width * 0.88), size=font_size, family=family, fill=color, stroke=outline,
+                stroke_w=0.16,  # drawn under the fill, so 0.08em shows around each letter
+                shadow="0 0.05em 0.16em rgba(0,0,0,0.45)" if outline == "#000000" else "none",
+            )
+        else:
+            css = _NOTE_CSS.format(
+                max_w=max(120, int(frame_width * 0.90)), size=font_size, family=family, weight=weight,
+                pad_x=max(24, int(font_size * 0.55)), pad_y=max(18, int(font_size * 0.42)),
+                radius=max(12, int(font_size * 0.35)), stroke_px=max(1.5, round(font_size * 0.045, 1)),
+            )
 
         with sync_playwright() as p:
             browser = p.chromium.launch(**launch_kwargs)
@@ -187,39 +300,31 @@ def render_subtitle_pngs_batch(
                     device_scale_factor=1,
                 )
                 page.set_content(
-                    f"""<!doctype html><html>{face}<body style="margin:0;padding:8px;background:transparent;
-                    display:flex;align-items:flex-start;justify-content:center;">
-                    <div id="pill" style="
-                      display:inline-block;
-                      max-width:{max_pill_w}px;
-                      background:rgba(12,16,24,0.78);
-                      border-radius:{radius}px;
-                      padding:{pad_y}px {pad_x}px;
-                      text-align:center;
-                      font-family:{family};
-                      font-weight:{weight};
-                      font-size:{font_size}px;
-                      line-height:1.40;
-                      color:#ffffff;
-                      -webkit-text-stroke:{stroke_px}px #000000;
-                      paint-order:stroke fill;
-                      text-shadow:0 2px 6px rgba(0,0,0,0.85);
-                      word-break:keep-all;
-                    "></div></body></html>"""
+                    f"""<!doctype html><html lang="th"><style>{face}{css}
+                    body{{margin:0;padding:8px;background:transparent;display:flex;justify-content:center}}
+                    </style><body><div id="pill"></div></body></html>"""
                 )
-                page.evaluate("document.fonts.load('16px Embedded', 'ก')")
+                if embed_font:
+                    page.evaluate("document.fonts.load('700 16px Embedded', 'ก')")
+                    page.evaluate("document.fonts.load('16px Embedded', 'ก')")
                 pill = page.locator("#pill")
                 for text, out_path in items:
-                    lines = wrap_thai_text(text, max_chars_per_line=est_chars) or [text.strip() or " "]
-                    escaped = "<br/>".join(html_lib.escape(line) for line in lines)
-                    page.evaluate("html => { document.getElementById('pill').innerHTML = html; }", escaped)
+                    if color and embed_font:
+                        # Lines are chosen with the same font's metrics, so both renderers break alike.
+                        lines, size = subtitle_layout(text, font_path, font_size, frame_width * 0.88)
+                        html = "<br/>".join(_break_points(line) for line in lines)
+                    else:
+                        html, size = _break_points(text), font_size
+                    page.evaluate(_SET_JS, [html, size])
                     pill.screenshot(path=str(out_path), omit_background=True)
             finally:
                 browser.close()
         return [out_path for _, out_path in items]
     except Exception:
         return [
-            render_subtitle_png(text, out_path, frame_width=frame_width, font_path=font_path, font_size=font_size)
+            render_subtitle_png(
+                text, out_path, frame_width=frame_width, font_path=font_path, font_size=font_size, color=color
+            )
             for text, out_path in items
         ]
 

@@ -19,9 +19,22 @@ _LLM_SYSTEM_PROMPT = (
     "that preserve full meaning, tone, names, numbers, and culinary/cultural terms accurately. "
     "Use natural spoken Thai (not literal word-for-word translation), avoid trailing English periods '.', "
     "and keep each line clean and easy to read on screen. "
+    "Every th_text must be written in Thai script: never copy, rephrase or explain the Chinese, "
+    "and never answer in English or Chinese. "
     "Return ONLY a JSON array with strictly the same number of items in the same order, "
     'each shaped as {"index": <int>, "th_text": "<thai subtitle>"}.'
 )
+
+
+_THAI = re.compile(r"[\u0E00-\u0E7F]")
+_HAN = re.compile(r"[\u4E00-\u9FFF]")
+
+
+def _is_thai_translation(seg: Segment) -> bool:
+    """Chinese in, Thai out: a line still in Chinese or in English is not a translation."""
+    if not _HAN.search(seg.zh_text):
+        return True  # numbers, names in Latin script: nothing to translate
+    return bool(_THAI.search(seg.th_text)) and not _HAN.search(seg.th_text)
 
 
 def _build_llm_payload(segments: list[Segment]) -> str:
@@ -182,7 +195,30 @@ def _translate_in_llm_batches(
                 last_exc = exc
         if last_exc is not None:
             raise last_exc
-    return results
+    return _retranslate_untranslated(results, call_batch)
+
+
+def _retranslate_untranslated(results: list[Segment], call_batch) -> list[Segment]:
+    """Small local models answer some lines in Chinese or English. Ask once more for those alone, then
+    Google Translate; a line that is still not Thai is left empty, so no Chinese reaches the video."""
+    bad = [seg for seg in results if not _is_thai_translation(seg)]
+    if not bad:
+        return results
+    fixed: dict[int, Segment] = {}
+    try:
+        fixed = {s.index: s for s in _parse_llm_translations(call_batch(bad), bad) if _is_thai_translation(s)}
+    except Exception:
+        pass
+    still = [seg for seg in bad if seg.index not in fixed]
+    if still:
+        try:
+            fixed.update((s.index, s) for s in FreeGoogleTranslator().translate_segments(still) if _is_thai_translation(s))
+        except Exception:
+            pass
+    return [
+        fixed.get(seg.index, seg.model_copy(update={"th_text": ""})) if not _is_thai_translation(seg) else seg
+        for seg in results
+    ]
 
 
 class GeminiTranslator(TranslationProvider):

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { formatTimestamp } from '../api'
 import type { BlurBox, CaptionBox, ScreenNote } from '../api'
+import { clauseLines, resolveSubtitleColor, subtitleTextStyle } from './SubtitleStyle'
 
 interface BlurBoxPreviewProps {
   videoRef: RefObject<HTMLVideoElement | null>
@@ -25,6 +26,9 @@ interface BlurBoxPreviewProps {
   captions: CaptionBox[] | null
   notes: ScreenNote[]
   subtitleText: string
+  /** Settings: times the standard size, and "auto" or "#RRGGBB". */
+  subtitleScale?: number
+  subtitleColor?: string
   downloadingPreview?: boolean
   onDownloadPreview?: () => void
   onChange: (next: BlurBox) => void
@@ -105,6 +109,8 @@ export function BlurBoxPreview({
   captions,
   notes,
   subtitleText,
+  subtitleScale = 1,
+  subtitleColor = 'auto',
   downloadingPreview = false,
   onDownloadPreview,
   onChange,
@@ -269,11 +275,36 @@ export function BlurBoxPreview({
       ))
   }
 
+  const subColor = resolveSubtitleColor(subtitleColor, captions)
+
+  function withBreaks(text: string) {
+    return clauseLines(text, subtitleScale).map((line, i) => (
+      <span key={i} className="block">
+        {line}
+      </span>
+    ))
+  }
+
   function renderNotes(time: number) {
     if (!showSubPreview) return null
-    return notes
-      .filter((n) => n.th_text.trim() && n.start_sec <= time && time < n.end_sec)
-      .map((n, i) => (
+    const visible = notes.filter((n) => n.th_text.trim() && n.start_sec <= time && time < n.end_sec)
+    const inPlace = isLandscape ? [] : visible.filter((n) => n.kind === 'caption')
+    const glosses = visible.filter((n) => !inPlace.includes(n))
+    return [
+      ...inPlace.map((n) => (
+        <p
+          key={`${n.start_sec}-${n.zh_text}`}
+          lang="th"
+          className="pointer-events-none absolute inset-x-[6%] z-30 -translate-y-1/2"
+          style={{
+            top: `${n.y_pct * 100}%`,
+            ...subtitleTextStyle(subtitleColor === 'auto' && n.color ? n.color : subColor, subtitleScale),
+          }}
+        >
+          {withBreaks(n.th_text)}
+        </p>
+      )),
+      ...glosses.map((n, i) => (
         <div
           key={`${n.start_sec}-${n.zh_text}`}
           lang="th"
@@ -284,23 +315,21 @@ export function BlurBoxPreview({
             {n.th_text}
           </span>
         </div>
-      ))
+      )),
+    ]
   }
 
   function renderSubtitle() {
     if (!showSubPreview) return null
     return (
-      <div
-        style={{ top: isLandscape ? '86%' : '75%' }}
-        className="pointer-events-none absolute inset-x-3 z-30 flex -translate-y-1/2 justify-center"
+      // Same place as the export: its bottom edge at 70% of the picture.
+      <p
+        lang="th"
+        style={{ ...(isLandscape ? { top: '78%' } : { bottom: '30%' }), ...subtitleTextStyle(subColor, subtitleScale) }}
+        className="pointer-events-none absolute inset-x-[6%] z-30"
       >
-        <div
-          className="max-w-[92%] rounded-lg bg-black/60 px-3 py-1.5 text-center text-sm font-bold leading-snug text-amber-300 shadow-lg"
-          style={{ textShadow: '0 1px 3px rgba(0,0,0,0.95), 0 0 6px rgba(0,0,0,0.8)' }}
-        >
-          {subtitleText.trim() || 'ตัวอย่างคำบรรยายภาษาไทย'}
-        </div>
-      </div>
+        {withBreaks(subtitleText.trim() || 'ตัวอย่างคำบรรยายภาษาไทย')}
+      </p>
     )
   }
 
@@ -445,7 +474,7 @@ export function BlurBoxPreview({
 
       {/* Adaptive Aspect-Ratio Stage: sized only from the real video / extracted frame */}
       <div
-        style={{ aspectRatio: dims ? `${dims.w} / ${dims.h}` : '16 / 9' }}
+        style={{ aspectRatio: dims ? `${dims.w} / ${dims.h}` : '16 / 9', containerType: 'size' }}
         className={`relative mx-auto w-full ${hasRealMedia ? stageMaxW : 'max-w-full'} overflow-hidden rounded-xl border border-white/[0.1] bg-black`}
       >
         {renderMedia(false)}
@@ -530,6 +559,7 @@ export function BlurBoxPreview({
               style={{
                 aspectRatio: `${modalAspect}`,
                 width: `min(100%, calc(72vh * ${modalAspect}))`,
+                containerType: 'size',
               }}
               className="relative mx-auto overflow-hidden rounded-2xl border border-slate-700 bg-black"
             >

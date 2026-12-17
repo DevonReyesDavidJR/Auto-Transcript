@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from backend.models import CaptionBox, ScreenNote, Segment
@@ -27,6 +28,7 @@ _TOP = 0.08  # below the YouTube app's own top bar
 _NOTE_BAND = 0.09  # height a note usually takes
 _BLUR_SOFTNESS = 0.02  # fade width as a share of the frame's short side
 _STRIP = 0.62  # notes live above this line, the main subtitle below it
+NOTE_ZONE = _STRIP
 
 
 @lru_cache(maxsize=1)
@@ -50,10 +52,51 @@ def _spoken(segments: list[Segment], at: float, margin: float) -> str:
     return _han("".join(s.zh_text for s in segments if s.start_sec - margin <= at <= s.end_sec + margin))
 
 
+def text_color(rgb: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> str:
+    """The fill colour of the text in a box, "#RRGGBB", or "" when it does not stand out from what is around it.
+
+    Text colours are the ones found inside the box and hardly at all in a band around it. Of those, the fill
+    is the one that touches the background least: an outline sits between it and the picture.
+    """
+    height, width = rgb.shape[:2]
+    pad = max(2, (y1 - y0) // 2)
+    ox0, oy0, ox1, oy1 = max(0, x0 - pad), max(0, y0 - pad), min(width, x1 + pad), min(height, y1 + pad)
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return ""
+    bins = (rgb[oy0:oy1, ox0:ox1] >> 5).astype(np.int32)
+    keys = bins[..., 0] * 64 + bins[..., 1] * 8 + bins[..., 2]
+    inside = np.zeros(keys.shape, bool)
+    inside[y0 - oy0:y1 - oy0, x0 - ox0:x1 - ox0] = True
+    in_count = np.bincount(keys[inside], minlength=512) / inside.sum()
+    ring = ~inside
+    out_count = np.bincount(keys[ring], minlength=512) / max(1, ring.sum())
+    # A thick outline can take more of the box than the fill, so even a small share counts. Text colours are
+    # (nearly) absent around the caption: a white cup or a hand reaching into the box is not.
+    candidates = [k for k in np.argsort(in_count)[::-1][:10] if in_count[k] >= 0.015 and in_count[k] > 10 * out_count[k]]
+    if not candidates:
+        return ""
+    text = np.isin(keys, candidates)
+    background = ~text
+    touches = background.copy()  # a pixel touches the background when one of its 4 neighbours is background
+    touches[1:] |= background[:-1]
+    touches[:-1] |= background[1:]
+    touches[:, 1:] |= background[:, :-1]
+    touches[:, :-1] |= background[:, 1:]
+    edge = {k: (touches & (keys == k) & inside).sum() / max(1, ((keys == k) & inside).sum()) for k in candidates}
+    fill = min(edge, key=edge.get)
+    r, g, b = (int(v) for v in rgb[oy0:oy1, ox0:ox1][(keys == fill) & inside].mean(axis=0))
+    if min(r, g, b) >= 220 and max(r, g, b) - min(r, g, b) < 24:
+        r = g = b = 255  # compression tints white, the caption meant white
+    elif max(r, g, b) <= 40:
+        r = g = b = 0
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
 def read_frame(path: Path) -> list[dict]:
     """Chinese lines in one frame. Box edges are fractions of the frame, size is the character size."""
     with Image.open(path) as img:
         width, height = img.size
+        rgb = np.asarray(img.convert("RGB"))
     result = _engine()(str(path))
     lines = []
     for box, text, score in zip(result.boxes if result.boxes is not None else (), result.txts or (), result.scores or ()):
@@ -63,7 +106,8 @@ def read_frame(path: Path) -> list[dict]:
         xs, ys = [float(p[0]) for p in box], [float(p[1]) for p in box]
         w, h = max(xs) - min(xs), max(ys) - min(ys)
         lines.append(dict(text=text.strip(), han=han, score=float(score), size=min(w, h) / min(width, height),
-                          x0=min(xs) / width, y0=min(ys) / height, x1=max(xs) / width, y1=max(ys) / height))
+                          x0=min(xs) / width, y0=min(ys) / height, x1=max(xs) / width, y1=max(ys) / height,
+                          color=text_color(rgb, int(min(xs)), int(min(ys)), int(max(xs)) + 1, int(max(ys)) + 1)))
     return lines
 
 
@@ -125,7 +169,7 @@ def caption_boxes(captions: list[list[dict]], every: float) -> list[CaptionBox]:
             x, y = max(0.0, line["x0"] - 0.015), max(0.0, line["y0"] - pad_y)
             box = CaptionBox(start_sec=start, end_sec=end, x_pct=round(x, 4), y_pct=round(y, 4),
                              w_pct=round(min(1.0, line["x1"] + 0.015) - x, 4),
-                             h_pct=round(min(1.0, line["y1"] + pad_y) - y, 4))
+                             h_pct=round(min(1.0, line["y1"] + pad_y) - y, 4), color=line.get("color", ""))
             same = next((b for b in reversed(boxes[-6:]) if b.end_sec >= i * every and all(
                 abs(getattr(b, k) - getattr(box, k)) < 0.01 for k in ("x_pct", "y_pct", "w_pct", "h_pct"))), None)
             if same:
@@ -218,6 +262,20 @@ def _slices(items):
             yield start, end, active
 
 
+def caption_color(boxes: list[CaptionBox]) -> str:
+    """The colour the original captions are mostly written in, weighted by time on screen; "" if unknown."""
+    votes: dict[str, float] = {}
+    for box in boxes:
+        if box.color:
+            votes[box.color] = votes.get(box.color, 0.0) + max(0.1, box.end_sec - box.start_sec)
+    if not votes:
+        return ""
+    # Near colours (JPEG noise, antialiasing) vote together.
+    def near(a: str, b: str) -> bool:
+        return all(abs(int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) <= 40 for i in (1, 3, 5))
+    return max(votes, key=lambda c: sum(w for other, w in votes.items() if near(c, other)))
+
+
 def compose_blur_masks(boxes: list[CaptionBox], width: int, height: int, out_dir: Path) -> list[tuple[Path, float, float]]:
     """Full-frame masks, opaque where the original caption is at that moment and fading out softly around it."""
     masks = []
@@ -257,7 +315,8 @@ def compose_note_strips(
         for note in sorted(active, key=lambda n: n.y_pct):
             with Image.open(image_of[id(note)]) as src:
                 img = src.convert("RGBA")
-            y = max(round(note.y_pct * height), below)
+            top = note.y_pct * height - (img.height / 2 if note.kind == "caption" else 0)
+            y = max(round(top), below, 0)
             if y + img.height > strip_h:
                 continue  # never run into the main subtitle
             strip.paste(img, ((width - img.width) // 2, y), img)

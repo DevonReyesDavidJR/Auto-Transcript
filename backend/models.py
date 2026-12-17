@@ -16,6 +16,7 @@ class CaptionBox(BaseModel):
     y_pct: float
     w_pct: float
     h_pct: float
+    color: str = ""  # the caption's text colour, "#RRGGBB"; empty when it could not be read
 
 
 class AppSettings(BaseModel):
@@ -34,6 +35,8 @@ class AppSettings(BaseModel):
     ollama_model: str = "qwen2.5:7b"
     output_resolution: str = "1080p"  # "original" | "1080p" | "2160p"
     default_blur_box: BlurBox = Field(default_factory=BlurBox)
+    subtitle_scale: float = Field(default=1.0, ge=0.6, le=1.8)  # times the standard size
+    subtitle_color: str = Field(default="auto", pattern=r"^(auto|#[0-9A-Fa-f]{6})$")  # auto = the original caption's colour
     auto_scan_interval_hours: int = 0
     auto_edit: bool = False  # prepare and export every new library video unattended
 
@@ -66,7 +69,11 @@ class ScreenNote(BaseModel):
     end_sec: float
     zh_text: str
     th_text: str = ""
-    y_pct: float = Field(default=0.08, ge=0, le=0.5)  # top edge, kept clear of the main subtitle
+    # note: a sign or label, drawn as a small gloss at y_pct (its top edge), clear of the main subtitle.
+    # caption: a burned-in caption nobody says aloud, drawn in its place: y_pct is the caption's centre.
+    kind: str = Field(default="note", pattern=r"^(note|caption)$")
+    y_pct: float = Field(default=0.08, ge=0, le=1)
+    color: str = ""  # caption only: the original caption's colour
 
 
 class Video(BaseModel):

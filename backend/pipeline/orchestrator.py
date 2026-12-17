@@ -6,10 +6,16 @@ import shutil
 
 from PIL import Image
 
-from backend.config import NOTE_FONT, AppPaths, resolve_thai_font
+from backend.config import NOTE_FONT, SUBTITLE_FONT, AppPaths
 from backend.db import Database
 from backend.models import AppSettings, CaptionBox, DouyinVideoMeta, ScreenNote, Segment, Video
-from backend.pipeline.screen_text import compose_blur_masks, compose_note_strips, scan_screen
+from backend.pipeline.screen_text import (
+    NOTE_ZONE,
+    caption_color,
+    compose_blur_masks,
+    compose_note_strips,
+    scan_screen,
+)
 from backend.pipeline.subtitles import (
     render_subtitle_png,
     render_subtitle_pngs_batch,
@@ -27,12 +33,26 @@ from backend.pipeline.video import (
 
 _REAL_RENDER_SUBTITLE_PNG = render_subtitle_png
 # What is left of a line once fillers ("嗯", "啦啦") and non-Chinese noise ("the。") are gone; empty means no speech.
+_HAN = re.compile(r"[\u4E00-\u9FFF]")
 _FILLER = re.compile(r"[^一-鿿]|[嗯啊哦呃啦哈呀嘿哎唉噢呐]")
 from backend.providers.ai import (
     get_asr_provider,
     get_translation_provider,
 )
 from backend.providers.douyin import get_douyin_provider
+
+
+def _caption_note(start: float, end: float, text: str, captions: list[CaptionBox]) -> ScreenNote:
+    """The Thai for an unspoken caption goes where the caption was, in its colour, over its blur.
+    Captions low in the picture would meet the main subtitle and YouTube's buttons, so those become notes."""
+    boxes = [b for b in captions if b.start_sec < end and b.end_sec > start]
+    if not boxes:
+        return ScreenNote(start_sec=start, end_sec=end, zh_text=text)
+    centre = sorted(b.y_pct + b.h_pct / 2 for b in boxes)[len(boxes) // 2]
+    if centre > NOTE_ZONE - 0.06:  # half a line of room above the main subtitle
+        return ScreenNote(start_sec=start, end_sec=end, zh_text=text)
+    return ScreenNote(start_sec=start, end_sec=end, zh_text=text, kind="caption",
+                      y_pct=round(centre, 4), color=caption_color(boxes))
 
 
 def _clean_thai_subtitle(text: str) -> str:
@@ -137,8 +157,7 @@ class PipelineOrchestrator:
         self.db.update_video_status(video_id, video.status, captions=captions)
         if not with_notes:
             return captions
-        notes = sorted(notes + [ScreenNote(start_sec=s, end_sec=e, zh_text=t) for s, e, t in unspoken],
-                       key=lambda n: n.start_sec)
+        notes = sorted(notes + [_caption_note(s, e, t, captions) for s, e, t in unspoken], key=lambda n: n.start_sec)
         translator = get_translation_provider(settings)
         lines = [
             Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text)
@@ -357,12 +376,18 @@ class PipelineOrchestrator:
                     captions = self._scan_screen(video_id, raw_path, settings, with_notes=False)
             bands = text_bands(frame_width, frame_height)
             text_width = bands[0] if bands else frame_width
-            sub_font_size = max(28, min(110, round(min(text_width, frame_height) * 0.044)))
-            font_path = resolve_thai_font()
+            # 5.6% of the short side: 60 px on a 1080 px wide Short, readable on a phone at arm's length.
+            sub_font_size = max(30, min(180, round(min(text_width, frame_height) * 0.056 * settings.subtitle_scale)))
+            known = video.captions if video.captions is not None else captions
+            sub_color = settings.subtitle_color
+            if sub_color == "auto":
+                sub_color = caption_color(known or []) or "#FFFFFF"
             subs_dir = work_dir / "subtitles"
             subs_dir.mkdir(parents=True, exist_ok=True)
 
-            non_empty = [seg for seg in sorted(segments, key=lambda s: s.start_sec) if seg.th_text.strip()]
+            # A line a translator left in Chinese is not a subtitle (older translations were not checked).
+            non_empty = [seg for seg in sorted(segments, key=lambda s: s.start_sec)
+                         if seg.th_text.strip() and not _HAN.search(seg.th_text)]
             render_items: list[tuple[str, Path]] = []
             subtitle_pngs: list[tuple[Path, float, float]] = []
             for idx, seg in enumerate(non_empty):
@@ -376,7 +401,9 @@ class PipelineOrchestrator:
                 render_items.append((seg.th_text.strip(), png_path))
                 subtitle_pngs.append((png_path, start_sec, end_sec))
 
-            def _draw(items: list[tuple[str, Path]], font_size: int, font_path: Path, embed_font: bool = False) -> None:
+            def _draw(
+                items: list[tuple[str, Path]], font_size: int, font_path: Path, color: str | None = None
+            ) -> None:
                 if not items:
                     return
                 if render_subtitle_png is _REAL_RENDER_SUBTITLE_PNG:
@@ -385,7 +412,8 @@ class PipelineOrchestrator:
                         frame_width=text_width,
                         font_path=font_path,
                         font_size=font_size,
-                        embed_font=embed_font,
+                        embed_font=True,
+                        color=color,
                     )
                 else:
                     for text, png_path in items:
@@ -395,24 +423,29 @@ class PipelineOrchestrator:
                             frame_width=text_width,
                             font_path=font_path,
                             font_size=font_size,
+                            color=color,
                         )
 
-            _draw(render_items, sub_font_size, font_path)
+            _draw(render_items, sub_font_size, SUBTITLE_FONT, sub_color)
 
-            notes = [n for n in video.notes if n.th_text.strip() and n.end_sec > n.start_sec]
+            notes = [n for n in video.notes if n.th_text.strip() and n.end_sec > n.start_sec and not _HAN.search(n.th_text)]
             note_pngs: list[tuple[Path, float, float]] = []
             if notes:
                 drawn = [subs_dir / f"note_{i:04d}.png" for i in range(len(notes))]
-                _draw(
-                    [(n.th_text.strip(), png) for n, png in zip(notes, drawn)],
-                    max(22, round(sub_font_size * 0.8)),
-                    NOTE_FONT,
-                    embed_font=True,
-                )
+                signs = [(n.th_text.strip(), png) for n, png in zip(notes, drawn) if n.kind == "note"]
+                _draw(signs, max(22, round(sub_font_size * 0.8)), NOTE_FONT)
+                # A caption's Thai replaces it: same place, same colour, the subtitle's face and size.
+                by_color: dict[str, list[tuple[str, Path]]] = {}
+                for n, png in zip(notes, drawn):
+                    if n.kind == "caption":
+                        own = n.color if settings.subtitle_color == "auto" and n.color else sub_color
+                        by_color.setdefault(own, []).append((n.th_text.strip(), png))
+                for own, items in by_color.items():
+                    _draw(items, sub_font_size, SUBTITLE_FONT, own)
                 if bands:
                     canvas_w, canvas_h, band = bands
                     note_pngs = compose_note_strips(
-                        [n.model_copy(update={"y_pct": 0.08}) for n in notes], drawn, canvas_w, canvas_h, subs_dir,
+                        [n.model_copy(update={"y_pct": 0.08, "kind": "note"}) for n in notes], drawn, canvas_w, canvas_h, subs_dir,
                         strip_h=int(band * 0.6),  # the subtitle takes the lower part of the top band
                     )
                 else:
