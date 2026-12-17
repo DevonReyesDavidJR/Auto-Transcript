@@ -143,13 +143,13 @@ def steps(system: str, payload: Path, run_cmd: RunCmd = run_streaming, download:
 
     def libraries_run(layout: Layout, report: Report) -> None:
         report(None, "Đang cài thư viện")
-        check(layout, [layout.uv, "sync", "--frozen"], report, "uv sync")
+        check(layout, [layout.uv, "sync", "--frozen", "--no-dev"], report, "uv sync")
         if windows:
             # onnxruntime and onnxruntime-directml install the same folder: swapping one for the other can break it.
             probe = [layout.venv_python, "-c", "import onnxruntime; onnxruntime.get_available_providers()"]
             if call(layout, probe, report)[0] != 0:
                 report(None, "Đang cài lại thư viện OCR (onnxruntime-directml)")
-                check(layout, [layout.uv, "sync", "--frozen", "--reinstall-package", "onnxruntime-directml"], report, "uv sync")
+                check(layout, [layout.uv, "sync", "--frozen", "--no-dev", "--reinstall-package", "onnxruntime-directml"], report, "uv sync")
         for old in layout.runtime.glob("synced-*"):
             old.unlink()
         marker = synced_marker(layout)
@@ -202,12 +202,21 @@ def steps(system: str, payload: Path, run_cmd: RunCmd = run_streaming, download:
             raise
 
     # 4. chromium -----------------------------------------------------------------------------
+    # Playwright needs the exact browser revision its version pins, so the step is redone after
+    # every app update; `playwright install` is quick when that revision is already there.
+    def chromium_marker(layout: Layout) -> Path:
+        return layout.browser / f"installed-{_version(layout.app)}"
+
     def chromium_done(layout: Layout) -> bool:
-        return any(layout.browser.glob("chromium-*/INSTALLATION_COMPLETE"))
+        return _version(layout.app) is not None and chromium_marker(layout).is_file()
 
     def chromium_run(layout: Layout, report: Report) -> None:
         report(None, "Đang tải Chromium")
         check(layout, [layout.venv_python, "-m", "playwright", "install", "chromium"], report, "Cài Chromium")
+        layout.browser.mkdir(parents=True, exist_ok=True)
+        for old in layout.browser.glob("installed-*"):
+            old.unlink()
+        chromium_marker(layout).write_text("", encoding="utf-8")
 
     # 5. models -------------------------------------------------------------------------------
     def warmed_marker(layout: Layout) -> Path:

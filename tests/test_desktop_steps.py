@@ -153,7 +153,7 @@ def test_libraries_step_repairs_onnxruntime_on_windows(tmp_path):
     assert check["args"][0] == str(layout.venv_python)
     repair = run.find("--reinstall-package onnxruntime-directml")
     assert len(repair) == 1
-    assert repair[0]["args"] == [str(layout.uv), "sync", "--frozen", "--reinstall-package", "onnxruntime-directml"]
+    assert repair[0]["args"] == [str(layout.uv), "sync", "--frozen", "--no-dev", "--reinstall-package", "onnxruntime-directml"]
     _make_venv_python(layout)
     assert step.done(layout)
 
@@ -172,7 +172,7 @@ def test_libraries_step_has_no_onnxruntime_check_on_the_mac(tmp_path):
     _ready_app(layout)
     run = FakeRun()
     by_key(steps("Darwin", tmp_path / "payload", run_cmd=run, download=no_download))["libraries"].run(layout, noop_report)
-    assert [c["args"][1:] for c in run.calls] == [["sync", "--frozen"]]
+    assert [c["args"][1:] for c in run.calls] == [["sync", "--frozen", "--no-dev"]]
     assert run.calls[0]["creationflags"] == 0
 
 
@@ -266,15 +266,27 @@ def test_ffmpeg_falls_back_to_the_one_on_the_machine(tmp_path, monkeypatch):
 
 def test_chromium_installs_into_the_root(tmp_path):
     layout = Layout(tmp_path / "root", system="Darwin")
+    _ready_app(layout)
     run = FakeRun()
     step = by_key(steps("Darwin", tmp_path / "payload", run_cmd=run, download=no_download))["chromium"]
     assert not step.done(layout)
     step.run(layout, noop_report)
     assert run.calls[0]["args"] == [str(layout.venv_python), "-m", "playwright", "install", "chromium"]
     assert run.calls[0]["env"]["PLAYWRIGHT_BROWSERS_PATH"] == str(layout.browser)
+    assert step.done(layout)
+
+
+def test_chromium_is_installed_again_after_an_update(tmp_path):
+    layout = Layout(tmp_path / "root", system="Darwin")
+    _ready_app(layout)
     (layout.browser / "chromium-1187").mkdir(parents=True)
     (layout.browser / "chromium-1187" / "INSTALLATION_COMPLETE").write_text("", encoding="utf-8")
+    step = by_key(steps("Darwin", tmp_path / "payload", run_cmd=FakeRun(), download=no_download))["chromium"]
+    assert not step.done(layout)
+    step.run(layout, noop_report)
     assert step.done(layout)
+    (layout.app / "VERSION").write_text("9.9.9", encoding="utf-8")
+    assert not step.done(layout)
 
 
 def test_models_step_reports_warmup_progress(tmp_path):
