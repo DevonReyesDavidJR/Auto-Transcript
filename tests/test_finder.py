@@ -122,7 +122,8 @@ def test_notes_roundtrip_and_scan_needs_a_downloaded_video(tmp_path, monkeypatch
     app, client = make(tmp_path, monkeypatch, None)
     video_id = app.state.db.upsert_video(meta(1))
     note = {"start_sec": 1, "end_sec": 3, "zh_text": "面馆", "th_text": "ร้านบะหมี่", "y_pct": 0.08}
-    assert client.put(f"/api/videos/{video_id}/notes", json={"notes": [note]}).json() == [note]
+    sent, note = note, {**note, "kind": "note", "color": ""}  # a sign's gloss unless marked a caption
+    assert client.put(f"/api/videos/{video_id}/notes", json={"notes": [sent]}).json() == [note]
     app.state.db.upsert_video(meta(1))  # a rescan keeps the edits
     assert client.get(f"/api/videos/{video_id}").json()["notes"] == [note]
     assert client.post(f"/api/videos/{video_id}/screen-scan").status_code == 400

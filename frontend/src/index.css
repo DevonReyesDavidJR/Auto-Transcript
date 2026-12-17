@@ -80,3 +80,10 @@
   font-family: 'Itim';
   src: url('../../backend/assets/Itim-Regular.ttf');
 }
+
+/* Same face the exported subtitles use. */
+@font-face {
+  font-family: 'Kanit';
+  font-weight: 700;
+  src: url('../../backend/assets/Kanit-Bold.ttf');
+}

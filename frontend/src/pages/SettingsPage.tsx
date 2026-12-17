@@ -8,10 +8,15 @@ import {
   Save,
   ShieldCheck,
   Sliders,
+  Type,
   Wifi,
 } from 'lucide-react'
 import { api } from '../api'
 import type { AppSettings } from '../api'
+import { PRESET_COLORS, subtitleTextStyle } from '../components/SubtitleStyle'
+
+/** What the preview shows when the colour follows the original captions: a typical yellow Douyin caption. */
+const AUTO_EXAMPLE = '#F7E912'
 
 export function SettingsPage() {
   const [settings, setSettings] = useState<AppSettings | null>(null)
@@ -428,6 +433,168 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+
+      <SubtitleSection settings={settings} updateField={updateField} />
     </form>
+  )
+}
+
+function SubtitleSection({
+  settings,
+  updateField,
+}: {
+  settings: AppSettings
+  updateField: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void
+}) {
+  const scale = settings.subtitle_scale ?? 1
+  const mode = settings.subtitle_color || 'auto'
+  const isPreset = PRESET_COLORS.some((c) => c.value === mode)
+  const shown = mode === 'auto' ? AUTO_EXAMPLE : mode
+  const px1080 = Math.round(1080 * 0.056 * scale)
+
+  return (
+    <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+      <div className="flex items-center gap-2">
+        <Type className="h-4 w-4 text-amber-400" />
+        <h2 className="text-sm font-semibold text-zinc-100">4. Phụ đề tiếng Thái</h2>
+      </div>
+
+      <div className="grid gap-6 sm:grid-cols-[minmax(0,13rem)_1fr]">
+        {/* A 9:16 frame at the export's proportions: the size in cqmin matches the exported pixels. */}
+        <div
+          aria-label="Xem trước phụ đề"
+          role="img"
+          className="relative mx-auto aspect-[9/16] w-full max-w-[13rem] overflow-hidden rounded-xl ring-1 ring-white/10"
+          style={{
+            containerType: 'size',
+            // A kitchen wall above a wok: light behind the top caption, dark behind the subtitle.
+            background:
+              'radial-gradient(42% 22% at 50% 64%, #d98a3a 0%, #8a4a1c 55%, transparent 100%),' +
+              'radial-gradient(70% 34% at 50% 64%, #1d1916 0%, #1d1916 70%, transparent 71%),' +
+              'linear-gradient(#ddd5c9 0%, #cfc6b8 36%, #3a342e 36%, #24201c 100%)',
+          }}
+        >
+          <p lang="th" className="absolute inset-x-[6%] top-[22.6%] -translate-y-1/2" style={subtitleTextStyle(shown, scale)}>
+            ผัดจนกระเทียมหอม
+          </p>
+          <p lang="th" className="absolute inset-x-[6%] bottom-[30%]" style={subtitleTextStyle(shown, scale)}>
+            {/* The export breaks at the space between clauses. */}
+            วันนี้มาทำปลาผัดกระเทียมกัน
+            <br />
+            เนื้อปลานุ่มละลายในปาก
+          </p>
+        </div>
+
+        <div className="space-y-6">
+          <div>
+            <div className="mb-2 flex items-baseline justify-between gap-3">
+              <label htmlFor="subtitle-scale" className="text-xs font-medium text-zinc-300">
+                Cỡ chữ
+              </label>
+              <span className="flex items-baseline gap-3 text-xs tabular-nums text-zinc-400">
+                {Math.round(scale * 100)}% ({px1080} px trên video 1080p)
+                {scale !== 1 && (
+                  <button
+                    type="button"
+                    onClick={() => updateField('subtitle_scale', 1)}
+                    className="rounded text-amber-300 hover:text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+                  >
+                    Về cỡ chuẩn
+                  </button>
+                )}
+              </span>
+            </div>
+            <input
+              id="subtitle-scale"
+              type="range"
+              min={0.6}
+              max={1.8}
+              step={0.05}
+              value={scale}
+              onChange={(e) => updateField('subtitle_scale', Number(e.target.value))}
+              className="w-full accent-amber-400"
+            />
+            <div aria-hidden="true" className="mt-1 flex justify-between text-[11px] text-zinc-500">
+              <span>Nhỏ</span>
+              <span>Rất lớn</span>
+            </div>
+          </div>
+
+          <fieldset>
+            <legend className="mb-2 text-xs font-medium text-zinc-300">Màu chữ</legend>
+            <div role="radiogroup" aria-label="Màu chữ" className="flex flex-wrap gap-2">
+              <ColorChoice
+                checked={mode === 'auto'}
+                onSelect={() => updateField('subtitle_color', 'auto')}
+                swatch={`conic-gradient(${AUTO_EXAMPLE} 0 25%, #ffffff 0 50%, #ff4d4d 0 75%, #45c6ff 0)`}
+                label="Theo phụ đề gốc"
+              />
+              {PRESET_COLORS.map((c) => (
+                <ColorChoice
+                  key={c.value}
+                  checked={mode === c.value}
+                  onSelect={() => updateField('subtitle_color', c.value)}
+                  swatch={c.value}
+                  label={c.label}
+                />
+              ))}
+              <label
+                className={`relative inline-flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-xs transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-amber-400 ${
+                  mode !== 'auto' && !isPreset
+                    ? 'border-amber-400/70 bg-amber-400/10 text-zinc-50'
+                    : 'border-white/10 text-zinc-300 hover:border-white/25'
+                }`}
+              >
+                <input
+                  type="color"
+                  value={mode !== 'auto' && !isPreset ? mode : '#FF6A3D'}
+                  onChange={(e) => updateField('subtitle_color', e.target.value.toUpperCase())}
+                  className="h-4 w-4 cursor-pointer rounded-full border-0 bg-transparent p-0"
+                />
+                Tự chọn
+              </label>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-zinc-400">
+              {mode === 'auto'
+                ? 'Mỗi video dùng lại màu phụ đề Trung của chính nó (khung xem trước minh hoạ chữ vàng). Video không có phụ đề gốc dùng chữ trắng.'
+                : 'Mọi video dùng màu này.'}{' '}
+              Viền đen hoặc trắng được chọn theo màu chữ để chữ luôn nổi trên hình.
+            </p>
+          </fieldset>
+
+          <p className="text-xs leading-relaxed text-zinc-400">
+            Phụ đề Trung không có trong lời nói (tên bước, chú thích) được thay bằng tiếng Thái ngay tại chỗ cũ, cùng màu.
+            Lời nói hiện ở phía dưới, tối đa hai dòng, ngắt đúng chỗ giữa các từ.
+          </p>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function ColorChoice({
+  checked,
+  onSelect,
+  swatch,
+  label,
+}: {
+  checked: boolean
+  onSelect: () => void
+  swatch: string
+  label: string
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      onClick={onSelect}
+      className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400 ${
+        checked ? 'border-amber-400/70 bg-amber-400/10 text-zinc-50' : 'border-white/10 text-zinc-300 hover:border-white/25'
+      }`}
+    >
+      <span aria-hidden="true" className="h-4 w-4 rounded-full ring-1 ring-black/40" style={{ background: swatch }} />
+      {label}
+    </button>
   )
 }

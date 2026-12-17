@@ -10,6 +10,8 @@ export interface CaptionBox {
   y_pct: number
   w_pct: number
   h_pct: number
+  /** The caption's text colour, "#RRGGBB"; empty when it could not be read. */
+  color?: string
 }
 
 /** Thai gloss for Chinese text seen in the picture. */
@@ -18,7 +20,11 @@ export interface ScreenNote {
   end_sec: number
   zh_text: string
   th_text: string
+  /** note: a gloss for a sign; caption: the Thai of a burned-in caption, drawn in its place. */
+  kind?: 'note' | 'caption'
+  /** note: top edge; caption: the original caption's centre. */
   y_pct: number
+  color?: string
 }
 
 export interface FindFilter {
@@ -57,6 +63,10 @@ export interface AppSettings {
   ollama_model: string
   output_resolution: string
   default_blur_box: BlurBox
+  /** Times the standard subtitle size (5.6% of the frame's short side). */
+  subtitle_scale: number
+  /** "auto" = the original caption's colour, else "#RRGGBB". */
+  subtitle_color: string
   auto_scan_interval_hours: number
   auto_edit: boolean
 }

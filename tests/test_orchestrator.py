@@ -52,7 +52,7 @@ def test_render_subtitle_only_does_not_block_long_thai_lines(
         [Segment(index=0, start_sec=0.0, end_sec=1.5, zh_text="今天我们做一道地道的家常菜", th_text=long_th)],
     )
 
-    def _fake_png(text, output_path, frame_width, font_path, font_size=48):
+    def _fake_png(text, output_path, frame_width, font_path, font_size=48, color=None):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(b"png")
         return output_path
@@ -60,9 +60,6 @@ def test_render_subtitle_only_does_not_block_long_thai_lines(
     render_mock = MagicMock()
     monkeypatch.setattr("backend.pipeline.orchestrator.render_subtitle_png", _fake_png)
     monkeypatch.setattr("backend.pipeline.orchestrator.render_shorts_video", render_mock)
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.resolve_thai_font", lambda: tmp_path / "font.ttf"
-    )
 
     orch = PipelineOrchestrator(db, paths)
     job_id = db.create_job(vid_id, "render")
@@ -159,7 +156,7 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
         ],
     )
 
-    def _fake_png(text, output_path, frame_width, font_path, font_size=48):
+    def _fake_png(text, output_path, frame_width, font_path, font_size=48, color=None):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(b"png")
         return output_path
@@ -183,9 +180,6 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr("backend.pipeline.orchestrator.render_subtitle_png", _fake_png)
     monkeypatch.setattr("backend.pipeline.orchestrator.render_shorts_video", _fake_render)
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.resolve_thai_font", lambda: tmp_path / "font.ttf"
-    )
 
     orch = PipelineOrchestrator(db, paths)
     job_id = db.create_job(vid_id, "render")
@@ -244,7 +238,7 @@ def test_render_video_error_captures_failed_job_state(tmp_path: Path, monkeypatc
         [Segment(index=0, start_sec=0.0, end_sec=1.5, zh_text="你好", th_text="สวัสดี")],
     )
 
-    def _fake_png(text, output_path, frame_width, font_path, font_size=48):
+    def _fake_png(text, output_path, frame_width, font_path, font_size=48, color=None):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(b"png")
         return output_path
@@ -252,9 +246,6 @@ def test_render_video_error_captures_failed_job_state(tmp_path: Path, monkeypatc
     render_mock = MagicMock(side_effect=RuntimeError("ffmpeg encoder failed"))
     monkeypatch.setattr("backend.pipeline.orchestrator.render_subtitle_png", _fake_png)
     monkeypatch.setattr("backend.pipeline.orchestrator.render_shorts_video", render_mock)
-    monkeypatch.setattr(
-        "backend.pipeline.orchestrator.resolve_thai_font", lambda: tmp_path / "font.ttf"
-    )
 
     orch = PipelineOrchestrator(db, paths)
     job_id = db.create_job(vid_id, "render")

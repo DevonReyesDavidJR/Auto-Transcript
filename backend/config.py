@@ -9,8 +9,11 @@ DEFAULT_SCAN_LIMIT = 30
 
 # Handwritten face, so notes on signs never look like the spoken subtitle.
 NOTE_FONT = PROJECT_ROOT / "backend" / "assets" / "Itim-Regular.ttf"
+# Bold loopless Thai, bundled so the subtitle looks the same on every machine.
+SUBTITLE_FONT = PROJECT_ROOT / "backend" / "assets" / "Kanit-Bold.ttf"
 
 _THAI_FONT_CANDIDATES = (
+    SUBTITLE_FONT,
     PROJECT_ROOT / "backend" / "assets" / "NotoSansThai-Bold.ttf",
     Path("/System/Library/Fonts/Supplemental/SukhumvitSet.ttc"),
     Path("/System/Library/Fonts/Thonburi.ttc"),

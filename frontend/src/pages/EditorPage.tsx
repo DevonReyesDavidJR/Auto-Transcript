@@ -43,6 +43,7 @@ export function EditorPage({
   const [notes, setNotes] = useState<ScreenNote[]>([])
   const [notesDirty, setNotesDirty] = useState(false)
   const [outputResolution, setOutputResolution] = useState('1080p')
+  const [subtitleLook, setSubtitleLook] = useState({ scale: 1, color: 'auto' })
   const [whisperModel, setWhisperModel] = useState('paraformer-zh')
   const [translator, setTranslator] = useState('local')
 
@@ -113,6 +114,7 @@ export function EditorPage({
         if (cancelled) return
         setAllVideos(vids)
         setOutputResolution(cfg.output_resolution || '1080p')
+        setSubtitleLook({ scale: cfg.subtitle_scale ?? 1, color: cfg.subtitle_color || 'auto' })
         setWhisperModel(cfg.whisper_model || 'paraformer-zh')
         setTranslator(cfg.translation_provider || 'local')
 
@@ -607,6 +609,8 @@ export function EditorPage({
               captions={video.captions}
               notes={notes}
               subtitleText={activeSegment?.th_text ?? ''}
+              subtitleScale={subtitleLook.scale}
+              subtitleColor={subtitleLook.color}
               downloadingPreview={downloadingPreview}
               onDownloadPreview={() => void handleDownloadPreview(video.id)}
               onChange={(next) => void handleBlurToggle(next)}
