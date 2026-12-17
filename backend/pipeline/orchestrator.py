@@ -19,7 +19,6 @@ from backend.pipeline.screen_text import (
 from backend.pipeline.subtitles import (
     render_subtitle_png,
     render_subtitle_pngs_batch,
-    write_srt,
 )
 from backend.pipeline.video import (
     _probe_video_dimensions,
@@ -462,16 +461,6 @@ class PipelineOrchestrator:
                 self._ensure_thai_title(video, settings)
                 stem = self._output_stem(video_id)
             output_mp4 = self.paths.outputs_dir / f"{stem}.mp4"
-            # The .srt holds what the video shows: the spoken lines, or with them off, the captions' Thai.
-            # Beside the .mp4, players (VLC, PotPlayer, Windows Media Player) would load it on their own and
-            # show the same Thai again in white under the burned-in line, so it gets a folder of its own.
-            srt_dir = self.paths.outputs_dir / "phu-de-srt"
-            srt_dir.mkdir(parents=True, exist_ok=True)
-            output_srt = srt_dir / f"{stem}.srt"
-            write_srt(spoken or [
-                Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text, th_text=n.th_text)
-                for i, n in enumerate(sorted(notes, key=lambda n: n.start_sec)) if n.kind == "caption"
-            ], output_srt)
             render_shorts_video(
                 raw_video=raw_path,
                 segments=segments,
