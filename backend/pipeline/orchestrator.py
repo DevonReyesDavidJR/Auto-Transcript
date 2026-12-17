@@ -413,7 +413,7 @@ class PipelineOrchestrator:
                     canvas_w, canvas_h, band = bands
                     note_pngs = compose_note_strips(
                         [n.model_copy(update={"y_pct": 0.08}) for n in notes], drawn, canvas_w, canvas_h, subs_dir,
-                        strip_h=band,
+                        strip_h=int(band * 0.6),  # the subtitle takes the lower part of the top band
                     )
                 else:
                     note_pngs = compose_note_strips(notes, drawn, frame_width, frame_height, subs_dir)

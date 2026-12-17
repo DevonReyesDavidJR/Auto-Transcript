@@ -43,7 +43,8 @@ def text_bands(vid_w: int, vid_h: int) -> tuple[int, int, int] | None:
         return None
     canvas_w, canvas_h = canvas
     band = (canvas_h - min(canvas_h, round(vid_h * canvas_w / vid_w))) // 2
-    return (canvas_w, canvas_h, band) if band >= 0.12 * canvas_h else None
+    # The top band holds the text, under YouTube's top bar (8%): thinner bands leave too little room.
+    return (canvas_w, canvas_h, band) if band >= 0.2 * canvas_h else None
 
 
 def probe_media_duration(path: Path) -> float:
@@ -342,7 +343,9 @@ def render_shorts_video(
     src_w, src_h = _probe_video_dimensions(raw_video)
     vid_w, vid_h = compute_target_dimensions(src_w, src_h, output_resolution)
     needs_upscale = (vid_w != src_w) or (vid_h != src_h)
-    resolved_sub_y = sub_y_pct if sub_y_pct is not None else (0.86 if vid_w > vid_h else 0.75)
+    # sub_y_pct is where the subtitle's bottom edge sits. 0.70 keeps it above the channel name, title and
+    # buttons YouTube Shorts lays over the lower part of the screen.
+    resolved_sub_y = sub_y_pct if sub_y_pct is not None else 0.70
 
     with tempfile.TemporaryDirectory(prefix="subs_stream_") as tmp_dir:
         cmd_inputs: list[str] = ["ffmpeg", "-y", "-i", str(raw_video)]
@@ -381,11 +384,11 @@ def render_shorts_video(
             )
             current_v = "vblur"
 
-        def _add_text(width: int, sub_y: float) -> None:
+        def _add_text(width: int, sub_bottom: str) -> None:
             nonlocal current_v
             if any(e > s for _, s, e in subtitle_pngs):
                 subs = _add_stream("subs", subtitle_pngs, width)
-                filter_parts.append(f"[{current_v}]{subs}overlay=0:H*{sub_y:.4f}-h/2:eof_action=pass[vout]")
+                filter_parts.append(f"[{current_v}]{subs}overlay=0:{sub_bottom}-h:eof_action=pass[vout]")
                 current_v = "vout"
             if note_pngs:
                 notes = _add_stream("notes", note_pngs, width)
@@ -396,7 +399,7 @@ def render_shorts_video(
         canvas = portrait_canvas(vid_w, vid_h)
         bands = text_bands(vid_w, vid_h)
         if not bands:
-            _add_text(vid_w, resolved_sub_y)
+            _add_text(vid_w, f"H*{resolved_sub_y:.4f}")
         if canvas:
             # Fill to 9:16 with a blurred copy of the frame. The caption blur is already in place.
             # shortcut: a landscape source is first upscaled to vid_w then shrunk into the canvas; size it once if export time matters.
@@ -411,8 +414,9 @@ def render_shorts_video(
             )
             current_v = "vcanvas"
         if bands:
-            # Thai subtitles in the middle of the bottom band, notes in the top band: readable, off the picture.
-            _add_text(out_w, 1 - bands[2] / 2 / out_h)
+            # Text goes in the top band, off the picture and clear of YouTube's overlay at the bottom:
+            # notes at its top, the subtitle resting just above the picture.
+            _add_text(out_w, str(bands[2] - out_h // 80))
 
         common_tail: list[str] = []
         if filter_parts:

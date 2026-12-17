@@ -81,7 +81,7 @@ def test_rendered_blur_and_notes_appear_only_in_their_window(tmp_path):
         assert [lit(at, 100) for at in shot] == [False, True, True, False]
         assert [lit(at, 170) for at in shot] == [False, True, False, False]
         assert [lit(at, 710, 210) for at in shot] == [True, False, True, True]  # blurred only while captioned
-        assert lit(1.5, 864) is bool(subs)
+        assert lit(1.5, 850) is bool(subs)  # sub_y_pct=0.9 is its bottom edge (864), 30 px tall
 
 
 def test_scan_reads_a_real_frame(tmp_path):
