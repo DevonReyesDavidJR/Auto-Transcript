@@ -106,7 +106,7 @@ jobs:
 
   mac:
     needs: version
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       TAG: ${{ needs.version.outputs.tag }}
     steps:
