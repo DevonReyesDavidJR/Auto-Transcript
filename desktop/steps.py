@@ -4,8 +4,10 @@ Stdlib only: the launcher is built on its own and never imports `backend`.
 """
 
 import os
+import queue
 import shutil
 import subprocess
+import threading
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -33,17 +35,48 @@ class Step:
     run: Callable[[Layout, Report], None]
 
 
-def run_streaming(args: list[str], *, cwd: str, env: dict[str, str], creationflags: int, on_line: Callable[[str], None]) -> int:
-    """Run a command, passing each line of its output (stdout and stderr) to `on_line`; return the exit code."""
+STALLED = -2  # run_streaming's exit code when a command printed nothing for `idle_timeout` seconds
+MODEL_IDLE_TIMEOUT = 600.0
+
+
+def run_streaming(
+    args: list[str], *, cwd: str, env: dict[str, str], creationflags: int, on_line: Callable[[str], None],
+    idle_timeout: float | None = None,
+) -> int:
+    """Run a command, passing each line of its output (stdout and stderr) to `on_line`; return the exit code.
+
+    With `idle_timeout`, a command that prints nothing for that long is killed and STALLED is returned.
+    """
     with subprocess.Popen(
         args, cwd=cwd, env=env, creationflags=creationflags,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace",
     ) as proc:
         assert proc.stdout is not None
-        for line in proc.stdout:
+        if idle_timeout is None:
+            for line in proc.stdout:
+                on_line(line.rstrip("\r\n"))
+            return proc.wait()
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def pump() -> None:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+        while True:
+            try:
+                line = lines.get(timeout=idle_timeout)
+            except queue.Empty:
+                proc.kill()
+                proc.wait()
+                on_line(f"Không có phản hồi trong {idle_timeout:.0f} giây, đã dừng.")
+                return STALLED
+            if line is None:
+                return proc.wait()
             on_line(line.rstrip("\r\n"))
-        return proc.wait()
 
 
 USER_AGENT = "DouyinThaiStudio/1 (+https://github.com/DevonReyesDavidJR/Auto-Transcript)"
@@ -101,7 +134,10 @@ def steps(system: str, payload: Path, run_cmd: RunCmd = run_streaming, download:
     payload_uv = payload / "uv" / ("uv.exe" if windows else "uv")
     exe = ".exe" if windows else ""
 
-    def call(layout: Layout, args: list[str | Path], report: Report, on_line: Callable[[str], None] | None = None) -> tuple[int, str]:
+    def call(
+        layout: Layout, args: list[str | Path], report: Report, on_line: Callable[[str], None] | None = None,
+        idle_timeout: float | None = None,
+    ) -> tuple[int, str]:
         """Run in `app` with the root's env, append output to logs/launcher.log; return (exit code, last line)."""
         layout.logs.mkdir(parents=True, exist_ok=True)
         last = ""
@@ -119,6 +155,7 @@ def steps(system: str, payload: Path, run_cmd: RunCmd = run_streaming, download:
             code = run_cmd(
                 [str(a) for a in args], cwd=str(layout.app), env=child_env(layout, os.environ),
                 creationflags=flags, on_line=line,
+                **({"idle_timeout": idle_timeout} if idle_timeout is not None else {}),
             )
             log.write(f"[exit {code}]\n")
         return code, last
@@ -162,15 +199,74 @@ def steps(system: str, payload: Path, run_cmd: RunCmd = run_streaming, download:
         marker = synced_marker(layout)
         return layout.venv_python.is_file() and marker is not None and marker.is_file()
 
+    def real_python(layout: Layout) -> Path:
+        """Newest installed 3.12 patch folder. uv also makes a `cpython-3.12-…` junction (symlink on the
+        Mac); Windows refuses to follow a junction a normal user made ("untrusted mount point",
+        os error 448), so the venv is built on the real folder instead."""
+        found: list[tuple[tuple[int, ...], Path]] = []
+        for folder in layout.python_dir.glob("cpython-3.12.*"):
+            if folder.is_symlink() or os.path.isjunction(folder) or not folder.is_dir():
+                continue
+            patch = folder.name.split("-")[1]
+            exe = folder / "python.exe" if windows else folder / "bin" / "python3"
+            if exe.is_file() and all(part.isdigit() for part in patch.split(".")):
+                found.append((tuple(int(part) for part in patch.split(".")), exe))
+        if not found:
+            raise RuntimeError(f"Không tìm thấy Python 3.12 trong {layout.python_dir}")
+        return max(found)[1]
+
+    def python_version(exe: Path) -> str:
+        folder = exe.parent if windows else exe.parent.parent
+        return folder.name.split("-")[1]
+
+    def drop_minor_version_links(layout: Layout) -> None:
+        for link in layout.python_dir.glob("cpython-3.12-*"):
+            if link.is_symlink() or os.path.isjunction(link):
+                try:
+                    os.unlink(link)
+                except OSError:
+                    os.rmdir(link)  # a junction; rmdir removes the link, not its target
+
+    def drop_venv_not_built_on(layout: Layout, python: Path) -> None:
+        cfg = layout.venv / "pyvenv.cfg"
+        if not cfg.is_file():
+            return
+        home = next((line.split("=", 1)[1].strip() for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines()
+                     if line.split("=", 1)[0].strip() == "home"), "")
+        real_home = python.parent
+        if os.path.normcase(os.path.normpath(home)) not in {
+            os.path.normcase(os.path.normpath(str(real_home))),
+            os.path.normcase(os.path.normpath(str(real_home.parent))),
+        }:
+            report_line = f"Rebuilding venv: it was made from {home or 'an unknown Python'}\n"
+            _append_log(layout, report_line)
+            shutil.rmtree(layout.venv)
+
     def libraries_run(layout: Layout, report: Report) -> None:
+        report(None, "Đang cài Python")
+        drop_minor_version_links(layout)
+        code, last = call(layout, [layout.uv, "python", "install", "3.12"], report)
+        drop_minor_version_links(layout)
+        try:
+            python = real_python(layout)
+        except RuntimeError:
+            if code != 0:
+                raise RuntimeError(last or f"uv python install thất bại (mã {code})") from None
+            raise
+        if code != 0:
+            # Python itself is there; uv only tripped over its own minor-version link.
+            _append_log(layout, f"uv python install exited {code} ({last}); using {python}\n")
+        drop_venv_not_built_on(layout, python)
+        # An exact patch version keeps uv from pointing the venv back at the minor-version link.
+        version = python_version(python)
         report(None, "Đang cài thư viện")
-        check(layout, [layout.uv, "sync", "--frozen", "--no-dev"], report, "uv sync")
+        check(layout, [layout.uv, "sync", "--frozen", "--no-dev", "--python", version], report, "uv sync")
         if windows:
             # onnxruntime and onnxruntime-directml install the same folder: swapping one for the other can break it.
             probe = [layout.venv_python, "-c", "import onnxruntime; onnxruntime.get_available_providers()"]
             if call(layout, probe, report)[0] != 0:
                 report(None, "Đang cài lại thư viện OCR (onnxruntime-directml)")
-                check(layout, [layout.uv, "sync", "--frozen", "--no-dev", "--reinstall-package", "onnxruntime-directml"], report, "uv sync")
+                check(layout, [layout.uv, "sync", "--frozen", "--no-dev", "--python", version, "--reinstall-package", "onnxruntime-directml"], report, "uv sync")
         for old in layout.runtime.glob("synced-*"):
             old.unlink()
         marker = synced_marker(layout)
@@ -248,20 +344,30 @@ def steps(system: str, payload: Path, run_cmd: RunCmd = run_streaming, download:
 
     def models_run(layout: Layout, report: Report) -> None:
         error: list[str] = []
+        current: list = [None, "Đang tải mô hình"]  # fraction, message of the model being fetched
 
         def on_line(text: str) -> None:
             kind, _, rest = text.partition(" ")
             if kind == "PROGRESS":
                 fraction, _, message = rest.partition(" ")
                 try:
-                    report(float(fraction), message)
+                    current[:] = [float(fraction), message]
                 except ValueError:
-                    pass
+                    return
+                report(*current)
             elif kind == "ERROR":
                 error.append(rest)
+            else:
+                # Download progress from Hugging Face / ModelScope, so a 1 GB model does not look frozen.
+                report(current[0], f"{current[1]}: {text[:120]}")
 
         report(None, "Đang tải mô hình")
-        code, last = call(layout, [layout.venv_python, "-m", "backend.warmup"], report, on_line)
+        code, last = call(layout, [layout.venv_python, "-m", "backend.warmup"], report, on_line, MODEL_IDLE_TIMEOUT)
+        if code == STALLED:
+            raise RuntimeError(
+                f"{current[1]} bị đứng: {MODEL_IDLE_TIMEOUT / 60:.0f} phút không nhận thêm dữ liệu. "
+                "Bấm Thử lại để tải tiếp phần còn thiếu."
+            )
         if code != 0:
             raise RuntimeError(error[-1] if error else last or f"Tải mô hình thất bại (mã {code})")
         layout.models.mkdir(parents=True, exist_ok=True)
