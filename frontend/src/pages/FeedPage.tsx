@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { STATUS_META, api, formatDuration, formatLikes } from '../api'
 import type { Channel, JobState, Video } from '../api'
+import { runBatch } from '../batch'
 
 interface FeedPageProps {
   initialChannelId?: number | null
@@ -20,6 +21,16 @@ interface FeedPageProps {
 }
 
 type SortKey = 'likes' | 'newest' | 'duration'
+type Stage = 'prepare' | 'translate' | 'render'
+
+const STAGES: Record<Stage, { label: string; doing: string; start: string }> = {
+  prepare: { label: 'Chuẩn bị', doing: 'Đang chuẩn bị', start: 'Đang khởi chạy tác vụ tải & dịch...' },
+  translate: { label: 'Dịch lại', doing: 'Đang dịch lại', start: 'Đang khởi chạy dịch lại...' },
+  render: { label: 'Xuất video', doing: 'Đang xuất', start: 'Đang khởi chạy xuất video...' },
+}
+
+const videoName = (v: Video) => v.th_title || v.title || `Douyin #${v.douyin_id}`
+const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms))
 
 export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProps) {
   const [channels, setChannels] = useState<Channel[]>([])
@@ -33,9 +44,13 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
   const [statusFilter, setStatusFilter] = useState<string>('')
   const [sortBy, setSortBy] = useState<SortKey>('likes')
 
-  // Active prepare jobs keyed by videoId
+  // Active jobs keyed by videoId
   const [activeJobs, setActiveJobs] = useState<Record<number, JobState>>({})
-  const pollTimersRef = useRef<Record<number, number>>({})
+  const mountedRef = useRef(true)
+  const videosRef = useRef<Video[]>([])
+
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [batch, setBatch] = useState<{ stage: Stage; done: number; total: number } | null>(null)
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -62,13 +77,15 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
   }, [loadData])
 
   useEffect(() => {
-    const timers = pollTimersRef.current
+    mountedRef.current = true
     return () => {
-      for (const timerId of Object.values(timers)) {
-        window.clearInterval(timerId)
-      }
+      mountedRef.current = false
     }
   }, [])
+
+  useEffect(() => {
+    videosRef.current = videos
+  }, [videos])
 
   const channelNameById = useMemo(() => {
     const map = new Map<number, string>()
@@ -105,54 +122,117 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
     }
   }
 
+  function markStarted(videoId: number, jobId: string, stage: Stage) {
+    const status = stage === 'prepare' ? 'preparing' : stage === 'render' ? 'rendering' : null
+    if (status) setVideos((prev) => prev.map((v) => (v.id === videoId ? { ...v, status } : v)))
+    setActiveJobs((prev) => ({
+      ...prev,
+      [videoId]: {
+        id: jobId,
+        video_id: videoId,
+        stage,
+        status: 'running',
+        progress: 5,
+        step: STAGES[stage].start,
+        error: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    }))
+  }
+
+  /** Poll until the job ends, keeping the card's progress bar current; then refresh that video. */
+  async function waitJob(videoId: number, jobId: string): Promise<JobState> {
+    for (;;) {
+      await sleep(1000)
+      if (!mountedRef.current) throw new Error('Đã rời trang')
+      const job = await api.getJob(jobId)
+      setActiveJobs((prev) => ({ ...prev, [videoId]: job }))
+      if (job.status === 'completed' || job.status === 'failed' || job.status === 'blocked') {
+        const updated = await api.getVideo(videoId)
+        setVideos((prev) => prev.map((v) => (v.id === videoId ? updated : v)))
+        return job
+      }
+    }
+  }
+
   async function handlePrepare(video: Video) {
     setError(null)
     try {
       const { job_id } = await api.prepareVideo(video.id)
-      setVideos((prev) =>
-        prev.map((v) => (v.id === video.id ? { ...v, status: 'preparing' } : v)),
-      )
-      setActiveJobs((prev) => ({
-        ...prev,
-        [video.id]: {
-          id: job_id,
-          video_id: video.id,
-          stage: 'prepare',
-          status: 'running',
-          progress: 5,
-          step: 'Đang khởi chạy tác vụ tải & dịch...',
-          error: null,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-      }))
-
-      if (pollTimersRef.current[video.id]) {
-        window.clearInterval(pollTimersRef.current[video.id])
+      markStarted(video.id, job_id, 'prepare')
+      const job = await waitJob(video.id, job_id)
+      if (job.status === 'failed' && job.error) {
+        setError(`Video "${video.title || video.douyin_id}": ${job.error}`)
       }
-
-      pollTimersRef.current[video.id] = window.setInterval(async () => {
-        try {
-          const job = await api.getJob(job_id)
-          setActiveJobs((prev) => ({ ...prev, [video.id]: job }))
-          if (job.status === 'completed' || job.status === 'failed' || job.status === 'blocked') {
-            window.clearInterval(pollTimersRef.current[video.id])
-            delete pollTimersRef.current[video.id]
-            const updated = await api.getVideo(video.id)
-            setVideos((prev) => prev.map((v) => (v.id === video.id ? updated : v)))
-            if (job.status === 'failed' && job.error) {
-              setError(`Video "${video.title || video.douyin_id}": ${job.error}`)
-            }
-          }
-        } catch {
-          window.clearInterval(pollTimersRef.current[video.id])
-          delete pollTimersRef.current[video.id]
-        }
-      }, 1000)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể bắt đầu tải & dịch video.')
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Không thể bắt đầu tải & dịch video.')
+      }
     }
   }
+
+  function toggleSelected(videoId: number) {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(videoId)) next.add(videoId)
+      return next
+    })
+  }
+
+  async function handleBatch(stage: Stage) {
+    const ids = sortedVideos.filter((v) => selected.has(v.id)).map((v) => v.id)
+    if (ids.length === 0) return
+    if (
+      stage !== 'render' &&
+      !window.confirm(
+        `${STAGES[stage].label} sẽ thay toàn bộ phụ đề, kể cả phần đã sửa, của ${ids.length} video. Tiếp tục?`,
+      )
+    )
+      return
+    setError(null)
+    let provider = ''
+    if (stage === 'translate') {
+      try {
+        provider = (await api.getSettings()).translation_provider || 'local'
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Không đọc được cài đặt.')
+        return
+      }
+    }
+    let current = ids[0]
+    setBatch({ stage, done: 0, total: ids.length })
+    const { failed } = await runBatch(ids, {
+      isBusy: (id) => {
+        const v = videosRef.current.find((x) => x.id === id)
+        return !v || v.status === 'preparing' || v.status === 'rendering'
+      },
+      start: async (id) => {
+        current = id
+        const { job_id } =
+          stage === 'prepare'
+            ? await api.prepareVideo(id)
+            : stage === 'translate'
+              ? await api.retranslateVideo(id, provider)
+              : await api.renderVideo(id, {})
+        markStarted(id, job_id, stage)
+        return job_id
+      },
+      wait: (jobId) => waitJob(current, jobId),
+      onProgress: (done, total) => setBatch({ stage, done, total }),
+      cancelled: () => !mountedRef.current,
+    })
+    if (!mountedRef.current) return
+    setBatch(null)
+    setSelected(new Set())
+    const lines = Object.entries(failed).map(([id, msg]) => {
+      const v = videosRef.current.find((x) => x.id === Number(id))
+      return `• ${v ? videoName(v) : `#${id}`}: ${msg}`
+    })
+    if (lines.length) setError(`${lines.length}/${ids.length} video lỗi:\n${lines.join('\n')}`)
+  }
+
+  const allSelected = sortedVideos.length > 0 && sortedVideos.every((v) => selected.has(v.id))
 
   return (
     <div className="space-y-6">
@@ -169,7 +249,10 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
           <select
             aria-label="Lọc theo kênh"
             value={channelFilter}
-            onChange={(e) => setChannelFilter(e.target.value)}
+            onChange={(e) => {
+              setChannelFilter(e.target.value)
+              setSelected(new Set())
+            }}
             className="rounded-lg border border-white/[0.1] bg-[#121216] px-3 py-2 text-sm text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none"
           >
             <option value="">Tất cả kênh</option>
@@ -183,7 +266,10 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
           <select
             aria-label="Lọc theo trạng thái"
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value)
+              setSelected(new Set())
+            }}
             className="rounded-lg border border-white/[0.1] bg-[#121216] px-3 py-2 text-sm text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none"
           >
             <option value="">Tất cả trạng thái</option>
@@ -224,7 +310,53 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
       {error && (
         <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-          <span>{error}</span>
+          <span className="whitespace-pre-line">{error}</span>
+        </div>
+      )}
+
+      {(selected.size > 0 || batch) && (
+        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2.5 rounded-xl border border-white/[0.1] bg-[#16161b]/95 px-4 py-3 text-sm backdrop-blur">
+          {batch ? (
+            <span className="inline-flex items-center gap-2 font-medium text-zinc-100 tabular-nums">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              {STAGES[batch.stage].doing} {Math.min(batch.done + 1, batch.total)}/{batch.total}
+            </span>
+          ) : (
+            <span className="font-medium text-zinc-100 tabular-nums">Đã chọn {selected.size} video</span>
+          )}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelected(allSelected ? new Set() : new Set(sortedVideos.map((v) => v.id)))}
+              disabled={!!batch}
+              className="rounded-lg border border-white/[0.1] px-3 py-1.5 text-zinc-200 transition-colors hover:bg-white/[0.06] disabled:opacity-45"
+            >
+              {allSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+            </button>
+            {(Object.keys(STAGES) as Stage[]).map((stage) => (
+              <button
+                key={stage}
+                type="button"
+                onClick={() => void handleBatch(stage)}
+                disabled={!!batch}
+                className={`rounded-lg px-3 py-1.5 font-semibold transition-colors disabled:opacity-45 ${
+                  stage === 'render'
+                    ? 'bg-zinc-50 text-zinc-950 hover:bg-white'
+                    : 'border border-white/[0.1] text-zinc-100 hover:bg-white/[0.06]'
+                }`}
+              >
+                {STAGES[stage].label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setSelected(new Set())}
+              disabled={!!batch}
+              className="rounded-lg px-3 py-1.5 text-zinc-400 transition-colors hover:text-zinc-100 disabled:opacity-45"
+            >
+              Bỏ chọn
+            </button>
+          </div>
         </div>
       )}
 
@@ -278,6 +410,17 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
                       <Film className="h-10 w-10" />
                     </div>
                   )}
+
+                  <label className="absolute right-2 top-2 flex h-9 w-9 cursor-pointer items-center justify-center">
+                    <input
+                      type="checkbox"
+                      checked={selected.has(video.id)}
+                      onChange={() => toggleSelected(video.id)}
+                      disabled={!!batch}
+                      aria-label={`Chọn video ${videoName(video)}`}
+                      className="h-5 w-5 cursor-pointer accent-amber-400"
+                    />
+                  </label>
 
                   {/* Top status badge */}
                   <div className="absolute left-3 top-3">
