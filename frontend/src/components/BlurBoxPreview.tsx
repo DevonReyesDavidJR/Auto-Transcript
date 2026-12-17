@@ -32,6 +32,9 @@ interface BlurBoxPreviewProps {
   downloadingPreview?: boolean
   onDownloadPreview?: () => void
   onChange: (next: BlurBox) => void
+  /** Whether the spoken lines go in the video; off for a soundtrack that is only music. */
+  speechSubtitles?: boolean
+  onSpeechSubtitlesChange?: (enabled: boolean) => void
 }
 
 interface ControlsProps {
@@ -114,6 +117,8 @@ export function BlurBoxPreview({
   downloadingPreview = false,
   onDownloadPreview,
   onChange,
+  speechSubtitles = true,
+  onSpeechSubtitlesChange,
 }: BlurBoxPreviewProps) {
   const modalVideoRef = useRef<HTMLVideoElement | null>(null)
   const modalStartRef = useRef(0)
@@ -320,7 +325,7 @@ export function BlurBoxPreview({
   }
 
   function renderSubtitle() {
-    if (!showSubPreview) return null
+    if (!showSubPreview || !speechSubtitles) return null
     return (
       // Same place as the export: its bottom edge at 70% of the picture.
       <p
@@ -423,15 +428,32 @@ export function BlurBoxPreview({
     <div className="flex flex-col gap-3">
       {/* Top toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#121216] px-3 py-2.5">
-        <label className="flex items-center gap-2.5 text-sm font-medium text-slate-200">
-          <input
-            type="checkbox"
-            checked={blurBox.enabled}
-            onChange={() => onChange({ enabled: !blurBox.enabled })}
-            className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500"
-          />
-          <span>Tự làm mờ chữ Trung</span>
-        </label>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <label className="flex items-center gap-2.5 text-sm font-medium text-slate-200">
+            <input
+              type="checkbox"
+              checked={blurBox.enabled}
+              onChange={() => onChange({ enabled: !blurBox.enabled })}
+              className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500"
+            />
+            <span>Tự làm mờ chữ Trung</span>
+          </label>
+
+          {onSpeechSubtitlesChange && (
+            <label
+              className="flex items-center gap-2.5 text-sm font-medium text-slate-200"
+              title="Tắt khi âm thanh chỉ là nhạc nền: lời bài hát không phải lời của video"
+            >
+              <input
+                type="checkbox"
+                checked={speechSubtitles}
+                onChange={() => onSpeechSubtitlesChange(!speechSubtitles)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500"
+              />
+              <span>Phụ đề lời nói</span>
+            </label>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
@@ -471,6 +493,12 @@ export function BlurBoxPreview({
           </button>
         </div>
       </div>
+
+      {!speechSubtitles && (
+        <p className="text-xs text-zinc-400">
+          Lời nói không được chèn vào video, chỉ còn chữ Thái thay cho phụ đề trên hình. Dùng cho video chỉ có nhạc nền.
+        </p>
+      )}
 
       {/* Adaptive Aspect-Ratio Stage: sized only from the real video / extracted frame */}
       <div

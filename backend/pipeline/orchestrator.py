@@ -386,7 +386,8 @@ class PipelineOrchestrator:
             subs_dir.mkdir(parents=True, exist_ok=True)
 
             # A line a translator left in Chinese is not a subtitle (older translations were not checked).
-            non_empty = [seg for seg in sorted(segments, key=lambda s: s.start_sec)
+            spoken = segments if video.speech_subtitles else []  # off: the soundtrack is only music
+            non_empty = [seg for seg in sorted(spoken, key=lambda s: s.start_sec)
                          if seg.th_text.strip() and not _HAN.search(seg.th_text)]
             render_items: list[tuple[str, Path]] = []
             subtitle_pngs: list[tuple[Path, float, float]] = []
@@ -462,7 +463,11 @@ class PipelineOrchestrator:
                 stem = self._output_stem(video_id)
             output_mp4 = self.paths.outputs_dir / f"{stem}.mp4"
             output_srt = self.paths.outputs_dir / f"{stem}.srt"
-            write_srt(segments, output_srt)
+            # The .srt holds what the video shows: the spoken lines, or with them off, the captions' Thai.
+            write_srt(spoken or [
+                Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text, th_text=n.th_text)
+                for i, n in enumerate(sorted(notes, key=lambda n: n.start_sec)) if n.kind == "caption"
+            ], output_srt)
             render_shorts_video(
                 raw_video=raw_path,
                 segments=segments,

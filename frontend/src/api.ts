@@ -110,6 +110,8 @@ export interface Video {
   preview_frame_path: string | null
   output_path: string | null
   blur_box: BlurBox
+  /** Off when the soundtrack is only music: the spoken lines are then left out of the export. */
+  speech_subtitles: boolean
   overflow_segment_ids: number[]
   created_at: string
   updated_at: string
@@ -261,6 +263,11 @@ export const api = {
     request<VideoDetail>(`/api/videos/${videoId}/blur-box`, {
       method: 'PUT',
       body: JSON.stringify(blurBox),
+    }),
+  updateSpeechSubtitles: (videoId: number, enabled: boolean) =>
+    request<VideoDetail>(`/api/videos/${videoId}/speech-subtitles`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
     }),
   prepareVideo: (videoId: number, whisperModel?: string) =>
     request<{ job_id: string }>(`/api/videos/${videoId}/prepare`, {
