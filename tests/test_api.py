@@ -331,19 +331,21 @@ def test_lifespan_open_output_folder_and_spa_fallback(tmp_path: Path, monkeypatc
 
 
 
-def test_series_approval_is_scoped_and_automation_opt_in(tmp_path):
+def test_series_approval_and_automation_are_opt_in(tmp_path):
+    from backend.series import LOCAL
     app = create_app(root_dir=tmp_path)
     client = TestClient(app)
     studio = app.state.studio
     studio.store.register(dict(mix_id="42", author_id="id", title="food", author="chef", total=2))
-    assert client.get("/api/series").json()["enabled"] is False
-    assert client.post("/api/series/42/approval", json={"approved": True}).status_code == 409
-    studio.store.set(channel="c", channel_title="test")
-    assert client.post("/api/series/42/approval", json={"approved": True, "channel":"c"}).is_success
-    assert studio.store.approved("c", "42")
-    assert not studio.store.approved("other", "42")
-    assert client.post("/api/series/42/approval", json={"approved": False, "channel":"c"}).is_success
-    assert not studio.store.approved("c", "42")
+    status = client.get("/api/series").json()
+    assert status["enabled"] is False and "channel" not in status
+    assert client.post("/api/series/99/approval", json={"approved": True}).status_code == 404
+    assert client.post("/api/series/42/approval", json={"approved": True}).is_success
+    assert studio.store.approved(LOCAL, "42")
+    assert client.post("/api/series/42/approval", json={"approved": False}).is_success
+    assert not studio.store.approved(LOCAL, "42")
+    assert client.post("/api/series/run", json={"enabled": True}).json()["enabled"] is True
+    assert client.post("/api/series/connect", json={}).status_code in (404, 405)
 
 
 def test_update_thai_title_and_unicode_media_url(tmp_path):

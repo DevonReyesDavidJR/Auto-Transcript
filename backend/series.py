@@ -1,4 +1,4 @@
-"""Durable catalogue and per-destination publication order."""
+"""Durable catalogue and the order approved series are exported in."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
@@ -10,6 +10,8 @@ if os.name == "nt":
     import msvcrt
 else:
     import fcntl
+
+LOCAL = "local"  # Exports stay on this computer; the channel column predates that.
 
 
 def _try_lock(handle) -> bool:
@@ -43,7 +45,7 @@ class SeriesStore:
                     PRIMARY KEY(channel,mix_id)
                 );
                 CREATE TABLE IF NOT EXISTS published (
-                    channel TEXT, mix_id TEXT, number INTEGER, day TEXT, youtube_id TEXT,
+                    channel TEXT, mix_id TEXT, number INTEGER, day TEXT, youtube_id TEXT,  -- now the output file name
                     published_at TEXT, PRIMARY KEY(channel,mix_id,number)
                 );
                 CREATE TABLE IF NOT EXISTS studio_state (
@@ -61,6 +63,16 @@ class SeriesStore:
                 # Windows does not promise prompt release when the handle closes.
                 if acquired and os.name == "nt":
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+    def adopt_local(self):
+        """Keep approvals and progress made while series were posted to a YouTube channel."""
+        old = self.state().get("channel", "")
+        if not old or old == LOCAL:
+            return
+        with self.db._connect() as conn:
+            for table in ("approvals", "published"):
+                conn.execute(f"UPDATE OR IGNORE {table} SET channel=? WHERE channel=?", (LOCAL, old))
+            conn.execute("DELETE FROM studio_state WHERE key IN ('channel','channel_title','privacy')")
 
     def set(self, **values):
         with self.db._connect() as conn:
@@ -127,7 +139,7 @@ class SeriesStore:
 
     def count(self, channel, day):
         with self.db._connect() as conn:
-            return conn.execute("SELECT count(DISTINCT youtube_id) FROM published WHERE channel=? AND day=?",
+            return conn.execute("SELECT count(*) FROM published WHERE channel=? AND day=?",
                                 (channel, day)).fetchone()[0]
 
     def next_episode(self, channel: str, day: str):
@@ -153,8 +165,8 @@ class SeriesStore:
             return {**mix, "number": number, "douyin_id": row[0] if row else None,
                     "caption": row[1] if row else ""}
 
-    def complete(self, channel, entry, day, youtube_id):
+    def complete(self, channel, entry, day, output_name):
         with self.db._connect() as conn:
             conn.execute("INSERT OR IGNORE INTO published VALUES (?,?,?,?,?,?)",
-                         (channel, entry["mix_id"], entry["number"], day, youtube_id,
+                         (channel, entry["mix_id"], entry["number"], day, output_name,
                           datetime.now(timezone.utc).isoformat()))

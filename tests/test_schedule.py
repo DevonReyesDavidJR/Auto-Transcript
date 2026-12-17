@@ -46,31 +46,40 @@ def test_incomplete_and_conflicting_order(store):
         assert first and not second
 
 
-def test_worker_resume_without_render_or_duplicate(store, tmp_path, monkeypatch):
+def test_worker_exports_in_order_without_rerendering(store, tmp_path):
     from backend.automation import Studio
     from backend.config import AppPaths
-    from backend.providers.ai import local
+    from backend.series import LOCAL
     from unittest.mock import Mock
     paths = AppPaths(tmp_path)
     paths.ensure_dirs()
     runner = Studio(store.db, paths, Mock())
     add(store, "44", 2)
-    store.approve("channel", "44", True)
-    store.set(enabled="1", channel="channel", privacy="private")
+    store.approve(LOCAL, "44", True)
+    store.set(enabled="1")
     video = paths.outputs_dir / "441_thai.mp4"
     video.write_bytes(b"already rendered")
     store.set(rendered_441="1")
-    monkeypatch.setattr(local, "translate_text", lambda _: "อาหาร")
-    youtube = Mock()
-    youtube.publish.side_effect = [RuntimeError("processing"), "remote"]
-    youtube.uploaded_day.return_value = "yesterday"
-    monkeypatch.setattr(runner, "youtube", lambda: youtube)
     runner.tick()
-    assert store.next_episode("channel", "today")["number"] == 1
-    runner.tick()
-    assert store.count("channel", "yesterday") == 1
-    assert store.next_episode("channel", "today")["number"] == 2
-    store.approve("channel", "44", False)
-    runner.tick()
-    assert youtube.publish.call_count == 2
+    assert store.count(LOCAL, __import__("backend.automation").automation.today()) == 1
+    assert store.next_episode(LOCAL, "tomorrow")["number"] == 2
+    assert "441_thai.mp4" in store.state()["message"]
     assert not runner.pipeline.prepare_video.called
+    store.approve(LOCAL, "44", False)
+    runner.tick()
+    assert store.next_episode(LOCAL, "tomorrow") is None
+
+
+def test_youtube_era_progress_moves_to_local(store, tmp_path):
+    from backend.automation import Studio
+    from backend.config import AppPaths
+    from backend.series import LOCAL
+    from unittest.mock import Mock
+    add(store, "55", 3)
+    store.approve("UCchannel", "55", True)
+    store.complete("UCchannel", store.next_episode("UCchannel", "d"), "d", "yt1")
+    store.set(channel="UCchannel", channel_title="Kênh", privacy="public")
+    Studio(store.db, AppPaths(tmp_path), Mock())
+    assert store.approved(LOCAL, "55")
+    assert store.next_episode(LOCAL, "e")["number"] == 2
+    assert "channel" not in store.state()
