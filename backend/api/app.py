@@ -210,6 +210,14 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         app_bundle=Path(app_bundle) if app_bundle else None,
     )
 
+    def _check_and_prefetch(refresh: bool) -> dict[str, Any]:
+        """A newer version is downloaded straight away, so "Khởi động lại" only has to install it."""
+        status = updater.status(refresh=refresh)
+        if status["newer"] and status["can_install"]:
+            updater.prefetch()
+            status = updater.status()
+        return status
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         db.recover_stale_jobs()
@@ -237,7 +245,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
             if current_version(paths.root) == "dev":
                 return
             while not stop_event.is_set():
-                await asyncio.to_thread(updater.status, True)
+                await asyncio.to_thread(_check_and_prefetch, True)
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=CACHE_SECONDS)
                 except asyncio.TimeoutError:
@@ -716,7 +724,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
 
     @app.get("/api/update")
     def update_status(refresh: int = 0) -> dict[str, Any]:
-        return updater.status(refresh=bool(refresh))
+        return _check_and_prefetch(bool(refresh))
 
     @app.post("/api/update")
     def update_start() -> dict[str, Any]:

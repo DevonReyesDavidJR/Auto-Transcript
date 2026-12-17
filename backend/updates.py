@@ -1,14 +1,12 @@
-"""Check GitHub for a newer release, download it and hand over to its installer.
+"""Check GitHub for a newer release, download it on its own, and install it when asked.
 
-Kept free of FastAPI so the launcher and tests can use it directly.
+The shared, library-free part (versions, assets, install command) lives in `desktop.update`.
 """
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
-import re
-import shlex
 import subprocess
 import threading
 import time
@@ -17,22 +15,32 @@ from typing import Any, Callable
 import httpx
 
 
-REPO = "DevonReyesDavidJR/Auto-Transcript"
-WINDOWS_ASSET = "DouyinThaiSubtitles-Setup.exe"
-MAC_ASSET = "DouyinThaiSubtitles-mac.dmg"
-MAC_APP_NAME = "DouyinThaiSubtitles.app"
-LATEST_RELEASE_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
-UPDATE_EXIT_CODE = 75
-CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+from desktop.update import (  # noqa: F401  (re-exported: the API and tests use these names)
+    CREATE_BREAKAWAY_FROM_JOB,
+    LATEST_RELEASE_URL,
+    MAC_APP_NAME,
+    MAC_ASSET,
+    REPO,
+    UPDATE_EXIT_CODE,
+    WINDOWS_ASSET,
+    HEADERS as _HEADERS,
+    _mac_script,
+    _spawn_kwargs,
+    asset_name,
+    asset_url,
+    install_command,
+    is_newer,
+    spawn_installer,
+)
+
 CACHE_SECONDS = 6 * 3600
 ERROR_CACHE_SECONDS = 15 * 60
-_HEADERS = {"Accept": "application/vnd.github+json", "User-Agent": "DouyinThaiStudio-updater"}
-_VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
 _STATE_MESSAGES = {
     "downloading": "Đang tải bản mới…",
-    "waiting": "Đang chờ công việc đang chạy xong rồi mới cập nhật",
-    "installing": "Đang cài bản mới, ứng dụng sẽ tự mở lại",
+    "ready": "Bản mới đã tải xong. Bấm Khởi động lại để cập nhật.",
+    "waiting": "Sẽ khởi động lại để cập nhật khi việc đang chạy xong",
+    "installing": "Đang khởi động lại để cập nhật…",
 }
 
 
@@ -42,119 +50,6 @@ def current_version(code_root: Path) -> str:
     except OSError:
         return "dev"
     return version or "dev"
-
-
-def _parse(version: str) -> tuple[int, int, int] | None:
-    match = _VERSION_RE.match(version.strip())
-    return tuple(int(part) for part in match.groups()) if match else None  # type: ignore[return-value]
-
-
-def is_newer(latest: str, current: str) -> bool:
-    if current == "dev":
-        return False
-    latest_parts, current_parts = _parse(latest), _parse(current)
-    if latest_parts is None or current_parts is None:
-        return False
-    return latest_parts > current_parts
-
-
-def asset_name(system: str) -> str | None:
-    return {"Windows": WINDOWS_ASSET, "Darwin": MAC_ASSET}.get(system)
-
-
-_MAC_SCRIPT_BODY = r"""
-mkdir -p "$(dirname "$LOG")"
-exec >>"$LOG" 2>&1
-say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
-MOUNT=""
-detach() {
-  if [ -n "$MOUNT" ]; then
-    hdiutil detach "$MOUNT" -force >/dev/null 2>&1
-    rmdir "$MOUNT" 2>/dev/null
-  fi
-}
-trap detach EXIT
-fail() {
-  say "FAILED: $*"
-  rm -rf "$BUNDLE.new"
-  if [ -d "$BUNDLE" ]; then
-    say "Opening the old app again"
-    open "$BUNDLE"
-  fi
-  exit 1
-}
-
-say "Update: waiting for the app (pid $PID) to close"
-while kill -0 "$PID" 2>/dev/null; do sleep 1; done
-# A run cut short between the two moves leaves the app only at .old: put it back first.
-if [ ! -d "$BUNDLE" ] && [ -d "$BUNDLE.old" ]; then mv "$BUNDLE.old" "$BUNDLE"; fi
-rm -rf "$BUNDLE.old" "$BUNDLE.new"
-
-MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/douyinthai-update.XXXXXX")" || fail "no temporary folder for the dmg"
-say "Attaching $DMG at $MOUNT"
-hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG" || fail "hdiutil attach failed"
-[ -d "$MOUNT/$APP_NAME" ] || fail "$APP_NAME is not in the dmg"
-say "Copying the new app to $BUNDLE.new"
-ditto "$MOUNT/$APP_NAME" "$BUNDLE.new" || fail "ditto failed"
-xattr -dr com.apple.quarantine "$BUNDLE.new" || say "xattr failed (ignored)"
-mv "$BUNDLE" "$BUNDLE.old" || fail "could not move the old app aside"
-if ! mv "$BUNDLE.new" "$BUNDLE"; then
-  mv "$BUNDLE.old" "$BUNDLE"
-  fail "could not move the new app into place"
-fi
-rm -rf "$BUNDLE.old"
-say "Installed; opening the new app"
-open "$BUNDLE"
-"""
-
-
-def _mac_script(dmg: Path, root: Path, app_bundle: Path, pid: int) -> str:
-    """Waits for the launcher `pid`, copies the app out of the dmg next to the old one, swaps the
-    two only once the copy is whole, and always opens an app again. Logs to <root>/logs/update.log."""
-    values = {
-        "DMG": str(dmg),
-        "BUNDLE": str(app_bundle),
-        "APP_NAME": MAC_APP_NAME,
-        "LOG": str(Path(root) / "logs" / "update.log"),
-    }
-    header = ["#!/bin/bash"] + [f"{key}={shlex.quote(value)}" for key, value in values.items()]
-    header.append(f"PID={int(pid)}")
-    return "\n".join(header) + "\n" + _MAC_SCRIPT_BODY.lstrip("\n")
-
-
-def install_command(
-    system: str, installer: Path, root: Path, app_bundle: Path | None, pid: int
-) -> list[str]:
-    if system == "Windows":
-        return [
-            str(installer),
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/CLOSEAPPLICATIONS",
-            f"/DIR={root}",
-        ]
-    if system == "Darwin":
-        if app_bundle is None:
-            raise ValueError("Không biết ứng dụng đang nằm ở đâu để thay bản mới")
-        script = Path(installer).parent / "install-update.sh"
-        script.write_text(_mac_script(Path(installer), Path(root), Path(app_bundle), pid), encoding="utf-8")
-        return ["/bin/bash", str(script)]
-    raise ValueError(f"Không hỗ trợ cập nhật trên {system}")
-
-
-def _spawn_kwargs(system: str) -> dict[str, Any]:
-    if system == "Windows":
-        detached = 0x00000008  # DETACHED_PROCESS
-        new_group = 0x00000200  # CREATE_NEW_PROCESS_GROUP
-        return {"creationflags": detached | new_group, "close_fds": True}
-    return {
-        "start_new_session": True,
-        "close_fds": True,
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-    }
 
 
 class Updater:
@@ -194,6 +89,8 @@ class Updater:
         self._check_error: str = ""
         self._checked_at: float | None = None
         self._thread: threading.Thread | None = None
+        self._install_requested = False
+        self._ready_tag: str | None = None
         self.state = "idle"
         self.progress = 0.0
         self.error = ""
@@ -224,13 +121,7 @@ class Updater:
             self._checked_at = self._clock()
 
     def _asset_url(self) -> str | None:
-        name = asset_name(self.system)
-        if self._release is None or name is None:
-            return None
-        for asset in self._release.get("assets") or []:
-            if asset.get("name") == name and asset.get("browser_download_url"):
-                return str(asset["browser_download_url"])
-        return None
+        return asset_url(self._release, self.system)
 
     def status(self, refresh: bool = False) -> dict[str, Any]:
         self._check(refresh)
@@ -252,6 +143,7 @@ class Updater:
             "state": state,
             "progress": progress,
             "message": message,
+            "install_requested": self._install_requested,
         }
 
     # ----- installing -----
@@ -263,15 +155,37 @@ class Updater:
                 self.progress = progress
             self.error = error
 
-    def start(self) -> None:
+    def _latest_tag(self) -> str | None:
+        return str(self._release.get("tag_name")) if self._release else None
+
+    def _launch(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="app-update", daemon=True)
+        self._thread.start()
+
+    def prefetch(self) -> None:
+        """Download a newer release in the background; it waits as "ready" until start()."""
+        current = current_version(self.code_root)
+        latest = self._latest_tag()
+        if not latest or not is_newer(latest, current) or self.root is None or self._asset_url() is None:
+            return
         with self._lock:
+            if self.state in ("downloading", "waiting", "installing", "error"):
+                return  # an error waits for the user's click instead of retrying every check
+            if self.state == "ready" and self._ready_tag == latest:
+                return
+            self.state, self.progress, self.error = "downloading", 0.0, ""
+            self._launch()
+
+    def start(self) -> None:
+        """Install and restart: right away if already downloaded, else once the download ends."""
+        with self._lock:
+            self._install_requested = True
             if self.state in ("downloading", "waiting", "installing"):
                 return
-            self.state = "downloading"
-            self.progress = 0.0
+            if self.state != "ready":
+                self.state, self.progress = "downloading", 0.0
             self.error = ""
-            self._thread = threading.Thread(target=self._run, name="app-update", daemon=True)
-            self._thread.start()
+            self._launch()
 
     def join(self, timeout: float | None = None) -> None:
         if self._thread is not None:
@@ -291,34 +205,34 @@ class Updater:
                     if total:
                         self._set("downloading", min(done / total, 1.0))
         partial.replace(target)
-        self._set("downloading", 1.0)
 
     def _run(self) -> None:
         try:
             self._check(refresh=False)
             url = self._asset_url()
             name = asset_name(self.system)
+            latest = self._latest_tag()
             if self.root is None or url is None or name is None:
                 raise RuntimeError("Bản này không tự cập nhật được trên máy này")
             installer = self.root / "cache" / "updates" / name
-            self._download(url, installer)
+            if not (self._ready_tag == latest and installer.is_file()):
+                self._download(url, installer)
+                self._ready_tag = latest
+            with self._lock:
+                if not self._install_requested:
+                    self.state, self.progress = "ready", 1.0
+                    return
+                self.state, self.progress = "waiting" if self._has_jobs() else "installing", 1.0
             while self._has_jobs():
                 self._set("waiting")
                 time.sleep(self.poll_interval)
             self._set("installing")
             pid = self._pid if self._pid is not None else os.getppid()
             command = install_command(self.system, installer, self.root, self.app_bundle, pid)
-            kwargs = _spawn_kwargs(self.system)
-            if self.system == "Windows":
-                # The venv python.exe keeps the server in a kill-on-close job: leave it, or the
-                # installer dies with the server. Not every job allows that, so fall back.
-                try:
-                    self._spawn(command, **{**kwargs, "creationflags": kwargs["creationflags"] | CREATE_BREAKAWAY_FROM_JOB})
-                except OSError:
-                    self._spawn(command, **kwargs)
-            else:
-                self._spawn(command, **kwargs)
+            spawn_installer(self._spawn, self.system, command)
         except Exception as exc:
+            with self._lock:
+                self._install_requested = False
             self._set("error", error=f"Cập nhật không thành công: {exc}")
             return
         self._exit(UPDATE_EXIT_CODE)

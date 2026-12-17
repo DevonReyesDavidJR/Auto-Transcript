@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import re
 import sys
+import threading
 import time
 
 import httpx
@@ -428,3 +429,84 @@ def test_windows_installer_breaks_away_from_the_server_job(tmp_path):
     assert calls[0] & 0x01000000  # CREATE_BREAKAWAY_FROM_JOB asked first
     assert not calls[1] & 0x01000000  # refused: plain detached spawn
     assert exits == [75]
+
+
+def _counting_stream(counter):
+    @contextmanager
+    def stream(method, url, **kwargs):
+        counter.append(url)
+        yield _StreamResponse()
+    return stream
+
+
+def test_prefetch_downloads_and_waits_for_restart(tmp_path):
+    downloads, spawned, exits = [], [], []
+    updater = Updater(
+        _code_root(tmp_path), tmp_path, "Windows", get=_FakeGet(), stream=_counting_stream(downloads),
+        spawn=lambda cmd, **kw: spawned.append(cmd), exit=exits.append, poll_interval=0,
+    )
+    updater.status()
+    updater.prefetch()
+    updater.join(5)
+    status = updater.status()
+    assert status["state"] == "ready"
+    assert status["message"] == "Bản mới đã tải xong. Bấm Khởi động lại để cập nhật."
+    assert (tmp_path / "cache" / "updates" / WINDOWS_ASSET).read_bytes() == b"abcdef"
+    assert spawned == [] and exits == []
+    updater.prefetch()  # a later check does not download again
+    updater.join(5)
+    assert len(downloads) == 1
+
+    updater.start()  # "Khởi động lại": no second download
+    updater.join(5)
+    assert len(downloads) == 1
+    assert spawned and exits == [75]
+
+
+def test_restart_clicked_during_the_download_installs_when_it_ends(tmp_path):
+    gate = threading.Event()
+    spawned, exits = [], []
+
+    @contextmanager
+    def slow_stream(method, url, **kwargs):
+        gate.wait(5)
+        yield _StreamResponse()
+
+    updater = Updater(
+        _code_root(tmp_path), tmp_path, "Windows", get=_FakeGet(), stream=slow_stream,
+        spawn=lambda cmd, **kw: spawned.append(cmd), exit=exits.append, poll_interval=0,
+    )
+    updater.status()
+    updater.prefetch()
+    updater.start()
+    assert updater.status()["install_requested"] is True
+    gate.set()
+    updater.join(5)
+    assert exits == [75] and spawned
+
+
+def test_prefetch_does_nothing_without_a_newer_release(tmp_path):
+    downloads = []
+    updater = Updater(_code_root(tmp_path, "v1.3.0"), tmp_path, "Windows", get=_FakeGet(), stream=_counting_stream(downloads))
+    updater.status()
+    updater.prefetch()
+    updater.join(5)
+    assert downloads == [] and updater.status()["state"] == "idle"
+
+
+def test_failed_prefetch_is_not_retried_by_itself(tmp_path):
+    calls = []
+
+    @contextmanager
+    def broken(method, url, **kwargs):
+        calls.append(url)
+        raise httpx.ReadError("reset")
+        yield  # pragma: no cover
+
+    updater = Updater(_code_root(tmp_path), tmp_path, "Windows", get=_FakeGet(), stream=broken)
+    updater.status()
+    updater.prefetch()
+    updater.join(5)
+    updater.prefetch()
+    updater.join(5)
+    assert len(calls) == 1 and updater.status()["state"] == "error"
