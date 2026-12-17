@@ -1,6 +1,7 @@
 import os
 import sys
 import zipfile
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -337,3 +338,30 @@ def test_default_root_per_os(tmp_path):
     assert default_root("Darwin", Path("/Applications/X.app/Contents/MacOS/X"), tmp_path / "home") == (
         tmp_path / "home" / "Library" / "Application Support" / "DouyinThaiSubtitles"
     )
+
+
+def test_download_names_itself_and_falls_back_to_curl(tmp_path, monkeypatch):
+    import urllib.error
+
+    import desktop.steps as steps_mod
+
+    seen = {}
+
+    def refuse(request, timeout):
+        seen["ua"] = request.get_header("User-agent")
+        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+
+    def fake_curl(args, **kwargs):
+        seen["curl"] = args
+        Path(args[args.index("-o") + 1]).write_bytes(b"zip")
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(steps_mod.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(steps_mod.shutil, "which", lambda name: "/usr/bin/curl" if name == "curl" else None)
+    monkeypatch.setattr(steps_mod.subprocess, "run", fake_curl)
+    dest = tmp_path / "Phần mềm" / "ffmpeg.zip"
+    steps_mod.download_file("https://example.test/ffmpeg.zip", dest, noop_report)
+    assert seen["ua"] and "Python-urllib" not in seen["ua"]
+    assert seen["curl"][0] == "/usr/bin/curl" and "https://example.test/ffmpeg.zip" in seen["curl"]
+    assert dest.read_bytes() == b"zip"
+    assert not dest.with_name("ffmpeg.zip.part").exists()

@@ -46,18 +46,39 @@ def run_streaming(args: list[str], *, cwd: str, env: dict[str, str], creationfla
         return proc.wait()
 
 
+USER_AGENT = "DouyinThaiStudio/1 (+https://github.com/DevonReyesDavidJR/Auto-Transcript)"
+
+
 def download_file(url: str, dest: Path, report: Report) -> None:
-    """Download to `dest` (via `<dest>.part`), reporting progress from Content-Length."""
+    """Download to `dest` (via `<dest>.part`), reporting progress from Content-Length.
+
+    Some hosts refuse Python's downloader; then the system curl (macOS, Windows 10+) gets a try.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
-    with urllib.request.urlopen(url, timeout=60) as response, open(part, "wb") as out:
-        total = int(response.headers.get("Content-Length") or 0)
-        got = 0
-        while chunk := response.read(1 << 20):
-            out.write(chunk)
-            got += len(chunk)
-            message = f"Đang tải {dest.name}: {got / 1e6:.0f} MB"
-            report(min(got / total, 1.0) if total else None, message + (f" / {total / 1e6:.0f} MB" if total else ""))
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(request, timeout=60) as response, open(part, "wb") as out:
+            total = int(response.headers.get("Content-Length") or 0)
+            got = 0
+            while chunk := response.read(1 << 20):
+                out.write(chunk)
+                got += len(chunk)
+                message = f"Đang tải {dest.name}: {got / 1e6:.0f} MB"
+                report(min(got / total, 1.0) if total else None, message + (f" / {total / 1e6:.0f} MB" if total else ""))
+    except OSError:
+        curl = shutil.which("curl")
+        if not curl:
+            raise
+        report(None, f"Đang tải {dest.name}")
+        flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
+        result = subprocess.run(
+            [curl, "-fsSL", "--retry", "2", "--connect-timeout", "30", "-o", str(part), url],
+            capture_output=True, text=True, **flags,
+        )
+        if result.returncode != 0:
+            part.unlink(missing_ok=True)
+            raise
     os.replace(part, dest)
 
 
