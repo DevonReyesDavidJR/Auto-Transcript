@@ -62,27 +62,64 @@ def asset_name(system: str) -> str | None:
     return {"Windows": WINDOWS_ASSET, "Darwin": MAC_ASSET}.get(system)
 
 
+_MAC_SCRIPT_BODY = r"""
+mkdir -p "$(dirname "$LOG")"
+exec >>"$LOG" 2>&1
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
+MOUNT=""
+detach() {
+  if [ -n "$MOUNT" ]; then
+    hdiutil detach "$MOUNT" -force >/dev/null 2>&1
+    rmdir "$MOUNT" 2>/dev/null
+  fi
+}
+trap detach EXIT
+fail() {
+  say "FAILED: $*"
+  rm -rf "$BUNDLE.new"
+  if [ -d "$BUNDLE" ]; then
+    say "Opening the old app again"
+    open "$BUNDLE"
+  fi
+  exit 1
+}
+
+say "Update: waiting for the app (pid $PID) to close"
+while kill -0 "$PID" 2>/dev/null; do sleep 1; done
+# A run cut short between the two moves leaves the app only at .old: put it back first.
+if [ ! -d "$BUNDLE" ] && [ -d "$BUNDLE.old" ]; then mv "$BUNDLE.old" "$BUNDLE"; fi
+rm -rf "$BUNDLE.old" "$BUNDLE.new"
+
+MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/douyinthai-update.XXXXXX")" || fail "no temporary folder for the dmg"
+say "Attaching $DMG at $MOUNT"
+hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG" || fail "hdiutil attach failed"
+[ -d "$MOUNT/$APP_NAME" ] || fail "$APP_NAME is not in the dmg"
+say "Copying the new app to $BUNDLE.new"
+ditto "$MOUNT/$APP_NAME" "$BUNDLE.new" || fail "ditto failed"
+xattr -dr com.apple.quarantine "$BUNDLE.new" || say "xattr failed (ignored)"
+mv "$BUNDLE" "$BUNDLE.old" || fail "could not move the old app aside"
+if ! mv "$BUNDLE.new" "$BUNDLE"; then
+  mv "$BUNDLE.old" "$BUNDLE"
+  fail "could not move the new app into place"
+fi
+rm -rf "$BUNDLE.old"
+say "Installed; opening the new app"
+open "$BUNDLE"
+"""
+
+
 def _mac_script(dmg: Path, root: Path, app_bundle: Path, pid: int) -> str:
-    mount = shlex.quote(str(Path(dmg).parent / "mnt"))
-    bundle = shlex.quote(str(app_bundle))
-    source = shlex.quote(str(Path(dmg).parent / "mnt" / MAC_APP_NAME))
-    return "\n".join(
-        [
-            "#!/bin/bash",
-            f"while kill -0 {int(pid)} 2>/dev/null; do sleep 1; done",
-            f"hdiutil detach {mount} -force >/dev/null 2>&1",
-            f"mkdir -p {mount}",
-            f"hdiutil attach -nobrowse -mountpoint {mount} {shlex.quote(str(dmg))} || exit 1",
-            f"if [ -d {source} ]; then",
-            f"  rm -rf {bundle}",
-            f"  ditto {source} {bundle}",
-            "fi",
-            f"hdiutil detach {mount}",
-            f"xattr -dr com.apple.quarantine {bundle}",
-            f"open {bundle}",
-            "",
-        ]
-    )
+    """Waits for the launcher `pid`, copies the app out of the dmg next to the old one, swaps the
+    two only once the copy is whole, and always opens an app again. Logs to <root>/logs/update.log."""
+    values = {
+        "DMG": str(dmg),
+        "BUNDLE": str(app_bundle),
+        "APP_NAME": MAC_APP_NAME,
+        "LOG": str(Path(root) / "logs" / "update.log"),
+    }
+    header = ["#!/bin/bash"] + [f"{key}={shlex.quote(value)}" for key, value in values.items()]
+    header.append(f"PID={int(pid)}")
+    return "\n".join(header) + "\n" + _MAC_SCRIPT_BODY.lstrip("\n")
 
 
 def install_command(

@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -221,8 +222,99 @@ def test_mac_script_quotes_paths(tmp_path):
     assert "'/Applications/Douyin Thai.app'" in text
     assert "xattr -dr com.apple.quarantine" in text
     assert "4321" in text
-    assert "hdiutil attach -nobrowse -mountpoint" in text
+    assert "hdiutil attach -nobrowse -readonly -mountpoint" in text
     assert "ditto" in text and "open " in text
+
+
+_FAKE_TOOLS = {
+    "hdiutil": """#!/bin/bash
+echo "hdiutil $*" >> "$FAKE_CALLS"
+if [ "$1" = attach ]; then
+  [ -n "$FAKE_ATTACH_FAILS" ] && exit 1
+  mkdir -p "$5/DouyinThaiSubtitles.app/Contents" && echo new > "$5/DouyinThaiSubtitles.app/Contents/version"
+elif [ "$1" = detach ]; then
+  rm -rf "$2/DouyinThaiSubtitles.app"
+fi
+""",
+    "ditto": """#!/bin/bash
+echo "ditto $*" >> "$FAKE_CALLS"
+if [ -n "$FAKE_DITTO_FAILS" ]; then mkdir -p "$2"; exit 1; fi
+cp -R "$1" "$2"
+""",
+    "open": """#!/bin/bash
+echo "$1" >> "$FAKE_OPENED"
+cat "$1/Contents/version" >> "$FAKE_OPENED"
+""",
+    "xattr": "#!/bin/bash\nexit 0\n",
+}
+
+
+def _run_mac_script(tmp_path, **fail):
+    import os
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in _FAKE_TOOLS.items():
+        (bin_dir / name).write_text(body, encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    root = tmp_path / "Phần mềm" / "Douyin Thai"
+    dmg = root / "cache" / "updates" / MAC_ASSET
+    dmg.parent.mkdir(parents=True)
+    dmg.write_bytes(b"dmg")
+    bundle = tmp_path / "Ứng dụng" / "Douyin Thai.app"
+    (bundle / "Contents").mkdir(parents=True)
+    (bundle / "Contents" / "version").write_text("old\n", encoding="utf-8")
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    cmd = install_command("Darwin", dmg, root, bundle, gone.pid)
+    (tmp_path / "tmp").mkdir()
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "TMPDIR": str(tmp_path / "tmp"),
+        "FAKE_CALLS": str(tmp_path / "calls.txt"),
+        "FAKE_OPENED": str(tmp_path / "opened.txt"),
+        **{f"FAKE_{key.upper()}_FAILS": "1" for key, value in fail.items() if value},
+    }
+    result = subprocess.run(cmd, env=env, timeout=60)
+    opened = (tmp_path / "opened.txt").read_text(encoding="utf-8").split("\n") if (tmp_path / "opened.txt").exists() else []
+    calls = (tmp_path / "calls.txt").read_text(encoding="utf-8")
+    log = (root / "logs" / "update.log").read_text(encoding="utf-8")
+    return result.returncode, bundle, opened, calls, log
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the Mac bash script")
+def test_mac_script_swaps_in_the_new_app_and_opens_it(tmp_path):
+    code, bundle, opened, calls, log = _run_mac_script(tmp_path)
+    assert code == 0
+    assert (bundle / "Contents" / "version").read_text(encoding="utf-8") == "new\n"
+    assert not Path(f"{bundle}.new").exists() and not Path(f"{bundle}.old").exists()
+    assert opened[:2] == [str(bundle), "new"]
+    assert "-readonly" in calls and "hdiutil detach" in calls
+    assert not list((tmp_path / "tmp").iterdir())  # mountpoint removed
+    assert re.search(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d .*", log, re.M)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the Mac bash script")
+def test_mac_script_keeps_and_reopens_the_old_app_when_copying_fails(tmp_path):
+    code, bundle, opened, calls, log = _run_mac_script(tmp_path, ditto=True)
+    assert code != 0
+    assert (bundle / "Contents" / "version").read_text(encoding="utf-8") == "old\n"
+    assert not Path(f"{bundle}.new").exists()
+    assert opened[:2] == [str(bundle), "old"]
+    assert "hdiutil detach" in calls
+    assert "FAILED: ditto failed" in log
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the Mac bash script")
+def test_mac_script_reopens_the_old_app_when_the_dmg_does_not_attach(tmp_path):
+    code, bundle, opened, calls, log = _run_mac_script(tmp_path, attach=True)
+    assert code != 0
+    assert (bundle / "Contents" / "version").read_text(encoding="utf-8") == "old\n"
+    assert opened[:2] == [str(bundle), "old"]
+    assert "ditto" not in calls
+    assert "FAILED" in log
 
 
 def test_has_active_jobs(tmp_path):
