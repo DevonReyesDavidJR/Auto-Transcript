@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import os
 import re
 import subprocess
 from threading import Lock
@@ -91,6 +92,8 @@ def parse_iesdouyin_router_data(html: str) -> dict[str, Any] | None:
 
 
 def _find_playwright_chromium() -> str | None:
+    if os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        return None  # Playwright resolves its own browser from that folder
     patterns = (
         "Library/Caches/ms-playwright/chromium-*/chrome-*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
         "Library/Caches/ms-playwright/chromium-*/chrome-*/chrome",

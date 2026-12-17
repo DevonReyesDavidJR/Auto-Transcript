@@ -30,6 +30,7 @@ from backend.config import (
 )
 from backend.db import Database
 from backend.finder import Finder
+from backend.legacy import legacy_locations, remove_location
 from backend.models import AppSettings, BlurBox, Channel, DouyinVideoMeta, JobState, ScreenNote, Segment, Video
 from backend.pipeline.orchestrator import PipelineOrchestrator
 from backend.pipeline.video import extract_preview_frame, extract_remote_preview_frame
@@ -42,6 +43,7 @@ from backend.providers.douyin import (
 )
 from backend.providers.douyin.base import DouyinVerificationRequired
 from backend.providers.douyin.cookie_provider import MOBILE_USER_AGENT
+from backend.updates import CACHE_SECONDS, Updater, current_version
 
 
 _CORS_ORIGINS = [
@@ -178,8 +180,10 @@ def _scan_channel_sync(
     }
 
 
-def create_app(root_dir: Path | None = None) -> FastAPI:
-    paths = AppPaths(root_dir or PROJECT_ROOT)
+def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> FastAPI:
+    if data_root is None and os.environ.get("DOUYIN_THAI_DATA_ROOT"):
+        data_root = Path(os.environ["DOUYIN_THAI_DATA_ROOT"])
+    paths = AppPaths(root_dir or PROJECT_ROOT, data_root=data_root)
     paths.ensure_dirs()
     db = Database(paths.db_path)
     db.init_db()
@@ -187,6 +191,24 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
 
     studio = Studio(db, paths, orchestrator)
     finder = Finder(studio)
+    install_root = os.environ.get("DOUYIN_THAI_ROOT")
+    app_bundle = os.environ.get("DOUYIN_THAI_APP_BUNDLE")
+
+    def _work_in_progress() -> bool:
+        # A Series episode downloads its source before any job row exists, and sits between its
+        # prepare and render jobs; a Find scan has no job row at all.
+        if db.has_active_jobs() or finder._lock.locked():
+            return True
+        with studio.store.lock("worker") as idle:
+            return not idle
+
+    updater = Updater(
+        paths.root,
+        Path(install_root) if install_root else None,
+        platform.system(),
+        has_jobs=_work_in_progress,
+        app_bundle=Path(app_bundle) if app_bundle else None,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -210,10 +232,22 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
                     except (DouyinAuthError, DouyinFetchError):
                         break
 
+        async def _update_check_loop() -> None:
+            # A dev checkout never updates, so it never needs to ask GitHub.
+            if current_version(paths.root) == "dev":
+                return
+            while not stop_event.is_set():
+                await asyncio.to_thread(updater.status, True)
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=CACHE_SECONDS)
+                except asyncio.TimeoutError:
+                    pass
+
         task = asyncio.create_task(_auto_scan_loop())
         jobs = [asyncio.create_task(worker(studio, scan)) for scan in (True, False)]
         jobs.append(asyncio.create_task(find_worker(finder)))
         jobs.append(asyncio.create_task(auto_edit_worker(db, orchestrator, studio)))
+        jobs.append(asyncio.create_task(_update_check_loop()))
         try:
             yield
         finally:
@@ -234,6 +268,8 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
     app.state.paths = paths
     app.state.db = db
     app.state.orchestrator = orchestrator
+    app.state.updater = updater
+    app.state.finder = finder
 
     app.add_middleware(
         CORSMiddleware,
@@ -677,6 +713,39 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         return job
 
     # --- Settings & Douyin Connection Test ---
+
+    @app.get("/api/update")
+    def update_status(refresh: int = 0) -> dict[str, Any]:
+        return updater.status(refresh=bool(refresh))
+
+    @app.post("/api/update")
+    def update_start() -> dict[str, Any]:
+        if not updater.status()["can_install"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Bản này không tự cập nhật được: hãy cài bản mới từ trang phát hành trên GitHub.",
+            )
+        updater.start()
+        return updater.status()
+
+    def _legacy_args() -> tuple[dict[str, str], Path, Path]:
+        root = os.environ.get("DOUYIN_THAI_ROOT")
+        if not root:
+            raise HTTPException(status_code=404, detail="Chỉ có trong bản cài đặt của app.")
+        return dict(os.environ), Path.home(), Path(root)
+
+    @app.get("/api/legacy-locations")
+    def list_legacy_locations() -> list[dict[str, Any]]:
+        if not os.environ.get("DOUYIN_THAI_ROOT"):
+            return []
+        return legacy_locations(*_legacy_args())
+
+    @app.delete("/api/legacy-locations/{key}", status_code=204)
+    def delete_legacy_location(key: str) -> None:
+        try:
+            remove_location(key, *_legacy_args())
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Không có thư mục này.") from None
 
     @app.get("/api/settings", response_model=AppSettings)
     def get_settings() -> AppSettings:

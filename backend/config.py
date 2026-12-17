@@ -28,10 +28,11 @@ _THAI_FONT_CANDIDATES = (
 @dataclass(frozen=True)
 class AppPaths:
     root: Path
+    data_root: Path | None = None
 
     @property
     def data_dir(self) -> Path:
-        return self.root / "data"
+        return (self.data_root or self.root) / "data"
 
     @property
     def db_path(self) -> Path:

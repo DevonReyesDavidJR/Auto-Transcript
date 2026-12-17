@@ -12,7 +12,7 @@ import {
   Wifi,
 } from 'lucide-react'
 import { api } from '../api'
-import type { AppSettings, VisionJudgeCheck } from '../api'
+import type { AppSettings, LegacyLocation, UpdateStatus, VisionJudgeCheck } from '../api'
 import { PRESET_COLORS, subtitleTextStyle } from '../components/SubtitleStyle'
 
 /** What the preview shows when the colour follows the original captions: a typical yellow Douyin caption. */
@@ -437,6 +437,8 @@ export function SettingsPage() {
       </section>
 
       <SubtitleSection settings={settings} updateField={updateField} />
+      <VersionSection />
+      <LegacySection />
     </form>
   )
 }
@@ -677,6 +679,165 @@ function VisionJudgeSection({
             </div>
           )}
         </div>
+      )}
+    </section>
+  )
+}
+
+function VersionSection() {
+  const [status, setStatus] = useState<UpdateStatus | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [checked, setChecked] = useState(false)
+
+  useEffect(() => {
+    api.getUpdate().then(setStatus).catch(() => undefined)
+  }, [])
+
+  async function runCheck() {
+    setChecking(true)
+    try {
+      setStatus(await api.getUpdate(true))
+    } catch (err) {
+      setStatus((prev) =>
+        prev ? { ...prev, newer: false, message: err instanceof Error ? err.message : 'Không kiểm tra được.' } : prev,
+      )
+    } finally {
+      setChecking(false)
+      setChecked(true)
+    }
+  }
+
+  let result = ''
+  if (checked && status) {
+    if (status.newer) result = `Có bản mới ${status.latest}`
+    else if (status.message) result = status.message
+    else result = 'Đã là bản mới nhất'
+  }
+
+  return (
+    <section className="space-y-3 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+      <h2 className="text-sm font-semibold text-zinc-100">Phiên bản</h2>
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="text-sm text-zinc-300">Đang dùng {status?.current ?? '…'}</p>
+        <button
+          type="button"
+          onClick={runCheck}
+          disabled={checking}
+          className="rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm font-medium text-zinc-100 hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 disabled:opacity-50"
+        >
+          {checking ? 'Đang kiểm tra…' : 'Kiểm tra cập nhật'}
+        </button>
+        {result && (
+          <p role="status" className="text-sm text-zinc-300">
+            {result}
+          </p>
+        )}
+      </div>
+    </section>
+  )
+}
+
+function formatGb(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+}
+
+function LegacySection() {
+  const [locations, setLocations] = useState<LegacyLocation[]>([])
+  const [error, setError] = useState('')
+  const [removing, setRemoving] = useState('')
+
+  async function load() {
+    try {
+      setLocations(await api.listLegacy())
+    } catch {
+      setLocations([])
+    }
+  }
+
+  useEffect(() => {
+    void load()
+  }, [])
+
+  if (locations.length === 0) return null
+
+  async function remove(location: LegacyLocation) {
+    if (!window.confirm(`Xoá ${location.label}? Không hoàn tác được.`)) return
+    setError('')
+    setRemoving(location.key)
+    try {
+      await api.removeLegacy(location.key)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không xoá được.')
+    } finally {
+      setRemoving('')
+      await load()
+    }
+  }
+
+  async function removeAll() {
+    const list = locations.map((l) => `• ${l.label} (${formatGb(l.size_bytes)})`).join('\n')
+    if (!window.confirm(`Xoá tất cả thư mục cũ dưới đây? Không hoàn tác được.\n\n${list}`)) return
+    setError('')
+    setRemoving('all')
+    const failed: string[] = []
+    for (const location of locations) {
+      try {
+        await api.removeLegacy(location.key)
+      } catch {
+        failed.push(location.label)
+      }
+    }
+    if (failed.length) setError(`Không xoá được: ${failed.join(', ')}. Hãy đóng các app đang dùng chúng rồi thử lại.`)
+    setRemoving('')
+    await load()
+  }
+
+  const total = locations.reduce((sum, l) => sum + l.size_bytes, 0)
+
+  return (
+    <section id="old-folders" className="space-y-3 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-semibold text-zinc-100">Thư mục cũ</h2>
+        <p className="mt-1 text-xs text-zinc-400">
+            Bản trước để video, thư viện và mô hình rải rác trên ổ đĩa. Bản này không dùng chúng nữa; xoá để lấy lại
+            chỗ trống. Ollama và mô hình của nó không nằm trong danh sách này.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={removeAll}
+          disabled={removing !== ''}
+          className="rounded-lg bg-red-500/90 px-3 py-2 text-sm font-semibold text-white hover:bg-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300 disabled:opacity-50"
+        >
+          {removing === 'all' ? 'Đang xoá…' : `Xoá tất cả (${formatGb(total)})`}
+        </button>
+      </div>
+      <ul className="divide-y divide-white/[0.06]">
+        {locations.map((location) => (
+          <li key={location.key} className="flex flex-wrap items-center gap-3 py-2.5">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm text-zinc-100">{location.label}</p>
+              <p className="truncate text-xs text-zinc-500" title={location.path}>
+                {location.path}
+              </p>
+            </div>
+            <span className="text-sm tabular-nums text-zinc-300">{formatGb(location.size_bytes)}</span>
+            <button
+              type="button"
+              onClick={() => remove(location)}
+              disabled={removing !== ''}
+              className="rounded-lg border border-red-400/40 px-3 py-1.5 text-sm font-medium text-red-200 hover:bg-red-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 disabled:opacity-50"
+            >
+              {removing === location.key ? 'Đang xoá…' : 'Xoá'}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {error && (
+        <p role="alert" className="text-sm text-red-300">
+          {error}
+        </p>
       )}
     </section>
   )

@@ -1,0 +1,178 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+    # Every merge into the main branch ships a new patch release (v1.2.9 -> v1.2.10).
+    branches:
+      - feature/douyin-series-v2
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+  workflow_dispatch:
+
+# One release at a time, so two quick merges never pick the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # all tags, to find the latest version
+      - id: pick
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+          else
+            latest="$(git tag --list 'v*' --sort=-v:refname | head -n1)"
+            latest="${latest:-v0.0.0}"
+            IFS=. read -r major minor patch <<< "${latest#v}"
+            tag="v${major}.${minor}.$((patch + 1))"
+          fi
+          echo "Releasing $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Backend and launcher tests
+        run: |
+          python -m pip install uv
+          choco install ffmpeg -y --no-progress
+          uv run pytest -q tests/test_api.py tests/test_schedule.py tests/test_series.py tests/test_finder.py tests/test_screen_text.py tests/test_updates.py tests/test_legacy.py tests/test_packaging.py tests/test_desktop_steps.py tests/test_desktop_main.py
+
+      - name: Download uv and the WebView2 installer
+        run: |
+          New-Item -ItemType Directory -Force build\uvbin | Out-Null
+          Invoke-WebRequest https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip -OutFile build\uv.zip
+          Expand-Archive build\uv.zip -DestinationPath build\uvzip -Force
+          Copy-Item (Get-ChildItem build\uvzip -Recurse -Filter uv.exe | Select-Object -First 1).FullName build\uvbin\uv.exe
+          Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile build\MicrosoftEdgeWebview2Setup.exe
+
+      - name: Build the launcher
+        run: |
+          python -m pip install pyinstaller pywebview pillow
+          python -c "from PIL import Image; Image.open('packaging/icon.png').save('build/icon.ico', sizes=[(256,256),(64,64),(48,48),(32,32),(16,16)])"
+          python packaging/build_payload.py --version $env:TAG --uv build\uvbin\uv.exe --out build\payload
+          pyinstaller --noconfirm --onedir --windowed --name DouyinThaiSubtitles --icon build\icon.ico --paths . --add-data "build\payload;payload" --add-data "desktop\setup_page.html;." desktop\main.py
+
+      - name: Self-test the launcher (libraries, FFmpeg with NVENC, server)
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "Phần mềm\Douyin Thai"
+          $p = Start-Process dist\DouyinThaiSubtitles\DouyinThaiSubtitles.exe -ArgumentList "--self-test", "--root", "`"$root`"" -Wait -PassThru
+          Get-Content (Join-Path $root "logs\self-test.log") -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
+
+      - name: Build and try the installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$($env:TAG.TrimStart('v'))" packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $dir = Join-Path $env:RUNNER_TEMP "Cài thử\Douyin Thai"
+          # Quoted as a whole, as the updater's subprocess.list2cmdline does: "/DIR=C:\...\Cài thử\Douyin Thai".
+          # Wait for Setup alone: -Wait would also wait for the app a silent install opens (first run, ~3 GB).
+          $setup = Start-Process dist\DouyinThaiSubtitles-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "`"/DIR=$dir`"" -PassThru
+          $null = $setup.Handle  # keep the handle, or ExitCode reads empty after the exit
+          $setup.WaitForExit()
+          if ($setup.ExitCode -ne 0) { throw "Setup failed with exit code $($setup.ExitCode)" }
+          if (-not (Test-Path (Join-Path $dir "launcher\DouyinThaiSubtitles.exe"))) { throw "Launcher not installed" }
+          Start-Sleep -Seconds 5
+          # Stop the app Setup opened and everything it started (uv, python, the server) from the test install.
+          Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Get-Process DouyinThaiSubtitles -ErrorAction SilentlyContinue | Stop-Process -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/DouyinThaiSubtitles-Setup.exe
+
+  mac:
+    needs: version
+    runs-on: macos-14
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Launcher tests
+        run: |
+          python -m pip install uv
+          uv run pytest -q tests/test_updates.py tests/test_legacy.py tests/test_packaging.py tests/test_desktop_steps.py tests/test_desktop_main.py
+
+      - name: Download uv
+        run: |
+          mkdir -p build/uvbin
+          curl -fsSL https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-apple-darwin.tar.gz | tar -xz -C build
+          cp build/uv-aarch64-apple-darwin/uv build/uvbin/uv
+
+      - name: Build the app
+        run: |
+          python -m pip install pyinstaller pywebview pillow
+          python packaging/build_payload.py --version "$TAG" --uv build/uvbin/uv --out build/payload
+          pyinstaller --noconfirm --onedir --windowed --name DouyinThaiSubtitles --icon packaging/icon.png \
+            --osx-bundle-identifier vn.douyinthai.studio --paths . --add-data "build/payload:payload" --add-data "desktop/setup_page.html:." desktop/main.py
+
+      - name: Self-test the app (libraries, FFmpeg with VideoToolbox, server)
+        run: |
+          root="$RUNNER_TEMP/Phần mềm/Douyin Thai"
+          status=0
+          dist/DouyinThaiSubtitles.app/Contents/MacOS/DouyinThaiSubtitles --self-test --root "$root" || status=$?
+          cat "$root/logs/self-test.log" || true
+          exit $status
+
+      - name: Make the dmg
+        run: packaging/mac/make_dmg.sh dist/DouyinThaiSubtitles.app dist/DouyinThaiSubtitles-mac.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/DouyinThaiSubtitles-mac.dmg
+
+  publish:
+    needs: [version, windows, mac]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: "Douyin → Thai Studio ${{ needs.version.outputs.tag }}"
+          files: |
+            assets/DouyinThaiSubtitles-Setup.exe
+            assets/DouyinThaiSubtitles-mac.dmg
+          body: |
+            ## Cài lần đầu
+            **Windows:** tải **`DouyinThaiSubtitles-Setup.exe`** rồi mở. Nếu hiện "Windows đã bảo vệ máy tính của bạn", bấm **Thông tin thêm** → **Vẫn chạy**.
+
+            **Mac (chip Apple):** tải **`DouyinThaiSubtitles-mac.dmg`**, mở ra và kéo app vào **Applications**. Lần đầu mở: chuột phải vào app → **Mở** → **Mở** (hoặc Cài đặt hệ thống → Quyền riêng tư & Bảo mật → **Vẫn mở**).
+
+            Lần mở đầu tiên app tự tải Python, thư viện AI (~3 GB), FFmpeg, Chromium và mô hình vào thư mục của app.
+
+            ## Các bản sau
+            App tự báo khi có bản mới; bấm **Cập nhật** trong app. Video, cài đặt và mô hình được giữ nguyên.

@@ -6,6 +6,8 @@ import { EditorPage } from './pages/EditorPage'
 import { FeedPage } from './pages/FeedPage'
 import { FindPage } from './pages/FindPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { UpdateBanner } from './components/UpdateBanner'
+import { LegacyNotice } from './components/LegacyNotice'
 
 type TabKey = 'find' | 'series' | 'channels' | 'feed' | 'editor' | 'settings'
 
@@ -91,6 +93,8 @@ export function App() {
           </nav>
         </div>
       </header>
+      <UpdateBanner />
+      {activeTab !== 'settings' && <LegacyNotice onOpen={() => setActiveTab('settings')} />}
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
