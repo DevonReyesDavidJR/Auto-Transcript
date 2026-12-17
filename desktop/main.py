@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import platform
+import secrets
 import shutil
 import socket
 import subprocess
@@ -325,20 +326,71 @@ def _log(layout: Layout, text: str) -> None:
 
 # --- single instance --------------------------------------------------------------------------
 
-def port_answers(port: int) -> bool:
+BEACON_GREETING = "DouyinThaiStudio launcher "
+
+
+class Beacon:
+    """A socket this launcher keeps open while it runs. The lock holds its port and a random
+    token, and the socket greets every caller with that token: a second launch sees the open app
+    during first-run steps too, while a crash leaves a stale lock that a port reused by another
+    program cannot confirm."""
+
+    def __init__(self, lock: Path) -> None:
+        self.lock = lock
+        self.token = secrets.token_hex(16)
+        self._greeting = (BEACON_GREETING + self.token + "\n").encode("ascii")
+        self._stop = threading.Event()
+        self._sock = socket.socket()
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen()
+        self._sock.settimeout(0.2)
+        lock.write_text(f"{self._sock.getsockname()[1]} {self.token}", encoding="utf-8")
+        self._thread = threading.Thread(target=self._serve, name="launcher-beacon", daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            with conn:
+                try:
+                    conn.sendall(self._greeting)
+                except OSError:
+                    pass
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+        self._sock.close()
+        self.lock.unlink(missing_ok=True)
+
+
+def beacon_answers(port: int, token: str) -> bool:
+    expected = (BEACON_GREETING + token + "\n").encode("ascii")
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
+        with socket.create_connection(("127.0.0.1", port), timeout=1) as conn:
+            received = b""
+            while len(received) < len(expected) and not received.endswith(b"\n"):
+                chunk = conn.recv(256)
+                if not chunk:
+                    break
+                received += chunk
+    except OSError:  # refused, timed out, reset
         return False
+    return received == expected
 
 
 def other_instance(layout: Layout) -> bool:
     try:
-        port = int((layout.root / LOCK_NAME).read_text(encoding="utf-8").strip())
+        port_text, token = (layout.root / LOCK_NAME).read_text(encoding="utf-8").split()
+        port = int(port_text)
     except (OSError, ValueError):
         return False
-    return 0 < port < 65536 and port_answers(port)
+    return 0 < port < 65536 and beacon_answers(port, token)
 
 
 def show_message(text: str) -> None:
@@ -370,13 +422,7 @@ def run_app(layout: Layout, payload: Path, notify: Callable[[str], None], gui: C
     if other_instance(layout):
         notify(ALREADY_OPEN)
         return 0
-    # The lock holds the port of a socket this launcher keeps open while it runs, so a second
-    # launch sees it during first-run steps too, and a crash leaves only a stale (dead) port.
-    beacon = socket.socket()
-    beacon.bind(("127.0.0.1", 0))
-    beacon.listen()
-    lock = layout.root / LOCK_NAME
-    lock.write_text(str(beacon.getsockname()[1]), encoding="utf-8")
+    beacon = Beacon(layout.root / LOCK_NAME)
     api = JsApi()
     session: list[Session] = []
 
@@ -400,7 +446,6 @@ def run_app(layout: Layout, payload: Path, notify: Callable[[str], None], gui: C
     finally:
         closed()
         beacon.close()
-        lock.unlink(missing_ok=True)
     return 0
 
 

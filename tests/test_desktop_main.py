@@ -1,6 +1,7 @@
 import json
 import socket
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -219,20 +220,81 @@ def listening_socket():
     return s
 
 
+def launch(root, tmp_path):
+    messages, windows = [], []
+
+    def gui(html, js_api, started, closed):
+        windows.append(html)
+        closed()
+
+    code = main_mod.main(["--root", str(root), "--payload", str(tmp_path / "payload")], notify=messages.append, gui=gui)
+    assert code == 0
+    return messages, windows
+
+
 def test_second_launch_reports_the_open_app(tmp_path):
     root = tmp_path / "Phần mềm root"
     root.mkdir()
-    with listening_socket() as other:
-        (root / "launcher.lock").write_text(str(other.getsockname()[1]), encoding="utf-8")
-        messages, windows = [], []
-        code = main_mod.main(
-            ["--root", str(root), "--payload", str(tmp_path / "payload")],
-            notify=messages.append,
-            gui=lambda *args: windows.append(args),
-        )
-    assert code == 0
+    beacon = main_mod.Beacon(root / "launcher.lock")
+    try:
+        messages, windows = launch(root, tmp_path)
+    finally:
+        beacon.close()
     assert messages == ["Douyin → Thai Studio đang mở ở một cửa sổ khác."]
     assert windows == []
+    assert not (root / "launcher.lock").exists()
+
+
+@pytest.mark.parametrize("token", ["", " abc123"])
+def test_lock_port_taken_by_another_program_is_ignored(tmp_path, token):
+    root = tmp_path / "root"
+    root.mkdir()
+    stop = threading.Event()
+    with listening_socket() as other:
+        other.settimeout(0.1)
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = other.accept()
+                except OSError:
+                    continue
+                with conn:
+                    conn.sendall(b"HTTP/1.0 200 OK\r\n\r\nsomething else\n")
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        (root / "launcher.lock").write_text(f"{other.getsockname()[1]}{token}", encoding="utf-8")
+        try:
+            messages, windows = launch(root, tmp_path)
+        finally:
+            stop.set()
+            thread.join()
+    assert messages == []
+    assert len(windows) == 1
+
+
+@pytest.mark.parametrize("token", ["", " abc123"])
+def test_lock_port_that_says_nothing_is_ignored(tmp_path, token):
+    root = tmp_path / "root"
+    root.mkdir()
+    with listening_socket() as other:  # accepts (backlog) but never answers
+        (root / "launcher.lock").write_text(f"{other.getsockname()[1]}{token}", encoding="utf-8")
+        messages, windows = launch(root, tmp_path)
+    assert messages == []
+    assert len(windows) == 1
+
+
+def test_lock_with_the_wrong_token_is_ignored(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    beacon = main_mod.Beacon(root / "launcher.lock")
+    try:
+        port = (root / "launcher.lock").read_text(encoding="utf-8").split()[0]
+        (root / "launcher.lock").write_text(f"{port} not-the-token", encoding="utf-8")
+        assert main_mod.other_instance(Layout(root, system="Linux")) is False
+    finally:
+        beacon.close()
 
 
 def test_stale_lock_is_ignored(tmp_path):
