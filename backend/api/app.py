@@ -30,6 +30,7 @@ from backend.config import (
 )
 from backend.db import Database
 from backend.finder import Finder
+from backend.legacy import legacy_locations, remove_location
 from backend.models import AppSettings, BlurBox, Channel, DouyinVideoMeta, JobState, ScreenNote, Segment, Video
 from backend.pipeline.orchestrator import PipelineOrchestrator
 from backend.pipeline.video import extract_preview_frame, extract_remote_preview_frame
@@ -726,6 +727,25 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
             )
         updater.start()
         return updater.status()
+
+    def _legacy_args() -> tuple[dict[str, str], Path, Path]:
+        root = os.environ.get("DOUYIN_THAI_ROOT")
+        if not root:
+            raise HTTPException(status_code=404, detail="Chỉ có trong bản cài đặt của app.")
+        return dict(os.environ), Path.home(), Path(root)
+
+    @app.get("/api/legacy-locations")
+    def list_legacy_locations() -> list[dict[str, Any]]:
+        if not os.environ.get("DOUYIN_THAI_ROOT"):
+            return []
+        return legacy_locations(*_legacy_args())
+
+    @app.delete("/api/legacy-locations/{key}", status_code=204)
+    def delete_legacy_location(key: str) -> None:
+        try:
+            remove_location(key, *_legacy_args())
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Không có thư mục này.") from None
 
     @app.get("/api/settings", response_model=AppSettings)
     def get_settings() -> AppSettings:

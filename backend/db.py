@@ -471,6 +471,21 @@ class Database:
             ).fetchone()
         return JobState(**dict(row)) if row else None
 
+    def move_paths(self, old_prefix: str, new_prefix: str) -> int:
+        """Point stored file paths that start with old_prefix at new_prefix (after the data folder moved)."""
+        columns = ("raw_path", "no_vocals_path", "preview_frame_path", "output_path")
+        match = " OR ".join(f"substr({c}, 1, ?) = ?" for c in columns)
+        with self._connect() as conn:
+            moved = conn.execute(
+                f"SELECT COUNT(*) FROM videos WHERE {match}", (len(old_prefix), old_prefix) * len(columns)
+            ).fetchone()[0]
+            for column in columns:
+                conn.execute(
+                    f"UPDATE videos SET {column} = ? || substr({column}, ?) WHERE substr({column}, 1, ?) = ?",
+                    (new_prefix, len(old_prefix) + 1, len(old_prefix), old_prefix),
+                )
+        return moved
+
     def has_active_jobs(self) -> bool:
         with self._connect() as conn:
             row = conn.execute(
