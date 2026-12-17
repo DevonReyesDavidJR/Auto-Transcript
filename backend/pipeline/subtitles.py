@@ -5,7 +5,6 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from pythainlp.tokenize import word_tokenize
 
-from backend.models import Segment
 
 
 def _load_font(font_path: Path, font_size: int) -> ImageFont.FreeTypeFont:
@@ -327,26 +326,3 @@ def render_subtitle_pngs_batch(
             )
             for text, out_path in items
         ]
-
-
-def _format_srt_timestamp(seconds: float) -> str:
-    total_ms = round(max(0.0, seconds) * 1000)
-    hours, rem = divmod(total_ms, 3_600_000)
-    minutes, rem = divmod(rem, 60_000)
-    secs, ms = divmod(rem, 1_000)
-    return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
-
-
-def write_srt(segments: list[Segment], output_path: Path) -> Path:
-    """Write segments as a UTF-8 SubRip (.srt) file."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    blocks: list[str] = []
-    for idx, seg in enumerate(segments, start=1):
-        start_ts = _format_srt_timestamp(seg.start_sec)
-        end_ts = _format_srt_timestamp(seg.end_sec)
-        text = (seg.th_text or seg.zh_text).strip()
-        blocks.append(f"{idx}\n{start_ts} --> {end_ts}\n{text}")
-
-    content = "\n\n".join(blocks) + ("\n" if blocks else "")
-    output_path.write_text(content, encoding="utf-8")
-    return output_path

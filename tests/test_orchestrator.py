@@ -191,9 +191,7 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
     assert video.output_path is not None and Path(video.output_path).is_file()
     assert video.overflow_segment_ids == []
 
-    srt_path = paths.outputs_dir / "999_thai.srt"
-    assert srt_path.is_file()
-    assert "สวัสดี" in srt_path.read_text(encoding="utf-8")
+    assert [f.name for f in paths.outputs_dir.iterdir()] == ["999_thai.mp4"]  # the final video alone
 
     assert len(render_calls) == 1
     # Overlapping end_sec (2.8) is clamped to next segment start_sec (2.5)
@@ -412,5 +410,3 @@ def test_music_only_video_burns_the_captions_thai_and_no_lyrics(tmp_path: Path, 
 
     assert drawn == [("กระเทียมสับ", "#F7E912")]
     assert render_mock.call_args.kwargs["subtitle_pngs"] == []
-    srt = next(paths.outputs_dir.glob("*.srt")).read_text(encoding="utf-8")
-    assert "กระเทียมสับ" in srt and "ไม่ต้องคิดเลย" not in srt

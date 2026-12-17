@@ -20,7 +20,7 @@ _LLM_SYSTEM_PROMPT = (
     "Use natural spoken Thai (not literal word-for-word translation), avoid trailing English periods '.', "
     "and keep each line clean and easy to read on screen. "
     "Every th_text must be written in Thai script: never copy, rephrase or explain the Chinese, "
-    "and never answer in English or Chinese. "
+    "and never answer in English or Chinese, nor mix English words into the Thai (write \"เข้าเนื้อ\", not \"เข้าflavor\"). "
     "Return ONLY a JSON array with strictly the same number of items in the same order, "
     'each shaped as {"index": <int>, "th_text": "<thai subtitle>"}.'
 )
@@ -28,13 +28,23 @@ _LLM_SYSTEM_PROMPT = (
 
 _THAI = re.compile(r"[\u0E00-\u0E7F]")
 _HAN = re.compile(r"[\u4E00-\u9FFF]")
+_LATIN_WORD = re.compile(r"[A-Za-z]{2,}")
+_UNITS = {"ml", "kg", "mg", "cm", "mm", "ok"}
+
+
+def _readable_thai(seg: Segment) -> bool:
+    return bool(_THAI.search(seg.th_text)) and not _HAN.search(seg.th_text)
 
 
 def _is_thai_translation(seg: Segment) -> bool:
-    """Chinese in, Thai out: a line still in Chinese or in English is not a translation."""
+    """Chinese in, Thai out: a line still in Chinese or in English, even one English word, is not a
+    translation. Latin words the source itself has (brands, "KFC") and units may stay."""
     if not _HAN.search(seg.zh_text):
         return True  # numbers, names in Latin script: nothing to translate
-    return bool(_THAI.search(seg.th_text)) and not _HAN.search(seg.th_text)
+    if not _readable_thai(seg):
+        return False
+    source = seg.zh_text.lower()
+    return all(w.lower() in _UNITS or w.lower() in source for w in _LATIN_WORD.findall(seg.th_text))
 
 
 def _build_llm_payload(segments: list[Segment]) -> str:
@@ -199,8 +209,9 @@ def _translate_in_llm_batches(
 
 
 def _retranslate_untranslated(results: list[Segment], call_batch) -> list[Segment]:
-    """Small local models answer some lines in Chinese or English. Ask once more for those alone, then
-    Google Translate; a line that is still not Thai is left empty, so no Chinese reaches the video."""
+    """Small local models answer some lines in Chinese or English, or slip an English word into Thai
+    ("ผัดให้เข้าflavor"). Ask once more for those alone, then Google Translate. A line that is still not
+    Thai is left empty, so no Chinese reaches the video; Thai with a stray English word is kept."""
     bad = [seg for seg in results if not _is_thai_translation(seg)]
     if not bad:
         return results
@@ -216,7 +227,8 @@ def _retranslate_untranslated(results: list[Segment], call_batch) -> list[Segmen
         except Exception:
             pass
     return [
-        fixed.get(seg.index, seg.model_copy(update={"th_text": ""})) if not _is_thai_translation(seg) else seg
+        seg if _is_thai_translation(seg) else fixed.get(
+            seg.index, seg if _readable_thai(seg) else seg.model_copy(update={"th_text": ""}))
         for seg in results
     ]
 

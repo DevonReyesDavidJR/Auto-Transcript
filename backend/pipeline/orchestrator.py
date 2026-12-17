@@ -19,7 +19,6 @@ from backend.pipeline.screen_text import (
 from backend.pipeline.subtitles import (
     render_subtitle_png,
     render_subtitle_pngs_batch,
-    write_srt,
 )
 from backend.pipeline.video import (
     _probe_video_dimensions,
@@ -462,12 +461,6 @@ class PipelineOrchestrator:
                 self._ensure_thai_title(video, settings)
                 stem = self._output_stem(video_id)
             output_mp4 = self.paths.outputs_dir / f"{stem}.mp4"
-            output_srt = self.paths.outputs_dir / f"{stem}.srt"
-            # The .srt holds what the video shows: the spoken lines, or with them off, the captions' Thai.
-            write_srt(spoken or [
-                Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text, th_text=n.th_text)
-                for i, n in enumerate(sorted(notes, key=lambda n: n.start_sec)) if n.kind == "caption"
-            ], output_srt)
             render_shorts_video(
                 raw_video=raw_path,
                 segments=segments,

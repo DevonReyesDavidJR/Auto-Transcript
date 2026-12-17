@@ -7,7 +7,7 @@ import pytest
 from backend.config import resolve_thai_font
 from backend.models import CaptionBox, Segment
 from backend.pipeline.screen_text import compose_blur_masks
-from backend.pipeline.subtitles import render_subtitle_png, wrap_thai_text, write_srt
+from backend.pipeline.subtitles import render_subtitle_png, wrap_thai_text
 from backend.pipeline.video import extract_preview_frame, render_shorts_video
 
 
@@ -84,10 +84,6 @@ def test_render_shorts_video_applies_blur_and_overlay(tmp_path: Path):
         font_size=32,
     )
     segs = [Segment(index=0, start_sec=0.2, end_sec=1.8, zh_text="测试", th_text="ทดสอบซับไทย")]
-    srt_path = write_srt(segs, tmp_path / "final.srt")
-    srt_content = srt_path.read_text(encoding="utf-8")
-    assert "00:00:00,200 --> 00:00:01,800" in srt_content
-    assert "ทดสอบซับไทย" in srt_content
 
     result = render_shorts_video(
         raw_video=raw_vid,
