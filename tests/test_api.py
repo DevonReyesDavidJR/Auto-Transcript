@@ -3,6 +3,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend.api.app import create_app
+from backend.db import Database
 from backend.models import AppSettings, DouyinVideoMeta, Segment
 from backend.providers.douyin.base import ChannelFeedPage, DouyinAuthError
 
@@ -483,3 +484,52 @@ def test_retranslate_endpoint_validates_and_queues(tmp_path: Path, monkeypatch):
     assert db.get_settings().translation_provider == "google_free"
     db.update_video_status(vid, "rendering")
     assert client.post(url, json={"translation_provider": "local"}).status_code == 409
+
+
+def test_deleted_video_stays_gone_until_added_by_link(tmp_path: Path, monkeypatch):
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+    db = Database(tmp_path / "data" / "app.db")
+    meta = DouyinVideoMeta(douyin_id="77", title="Clip", like_count=1, duration_sec=5.0)
+    video_id = db.upsert_video(meta)
+    raw = tmp_path / "data" / "raw" / "77.mp4"
+    exported = tmp_path / "data" / "outputs" / "77_thai.mp4"
+    work = tmp_path / "data" / "work" / str(video_id)
+    work.mkdir()
+    for file in (raw, exported, work / "frame.jpg"):
+        file.write_bytes(b"x")
+    db.update_video_status(video_id, "exported", raw_path=str(raw), output_path=str(exported))
+    db.replace_segments(video_id, [Segment(index=0, start_sec=0, end_sec=1, zh_text="你好")])
+
+    job = db.create_job(video_id, "render")
+    assert client.delete(f"/api/videos/{video_id}").status_code == 409
+    assert raw.exists()
+    db.update_job(job, "completed", 100, "")
+
+    assert client.delete(f"/api/videos/{video_id}").status_code == 200
+    assert not raw.exists() and not work.exists() and exported.exists()
+    assert client.delete(f"/api/videos/{video_id}").status_code == 404
+
+    rescanned = db.upsert_video(meta)
+    assert client.get("/api/videos").json() == []
+    assert client.get(f"/api/videos/{rescanned}").status_code == 404
+
+    class FakeProvider:
+        def fetch_single_video(self, url: str) -> DouyinVideoMeta:
+            return meta
+
+    monkeypatch.setattr("backend.api.app.get_douyin_provider", lambda settings: FakeProvider())
+    added = client.post("/api/videos/from-url", json={"url": "https://v.douyin.com/x"}).json()
+    assert added["status"] == "new" and added["segments"] == []
+    assert [v["douyin_id"] for v in client.get("/api/videos").json()] == ["77"]
+
+
+def test_delete_never_touches_a_source_outside_the_raw_folder(tmp_path: Path):
+    client = TestClient(create_app(root_dir=tmp_path))
+    db = Database(tmp_path / "data" / "app.db")
+    video_id = db.upsert_video(DouyinVideoMeta(douyin_id="78", title="Clip", like_count=1, duration_sec=5.0))
+    outside = tmp_path / "mine.mp4"
+    outside.write_bytes(b"x")
+    db.update_video_status(video_id, "new", raw_path=str(outside))
+    assert client.delete(f"/api/videos/{video_id}").status_code == 200
+    assert outside.exists()

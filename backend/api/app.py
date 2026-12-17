@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import os
 import platform
+import shutil
 import subprocess
 from typing import Any, Literal
 from urllib.parse import quote
@@ -159,6 +160,7 @@ def _scan_channel_sync(
         cursor=channel.next_cursor if load_more else None,
     )
     video_ids = [db.upsert_video(meta, channel_id=channel.id) for meta in page.videos]
+    video_ids = [i for i in video_ids if db.get_video(i)]  # Deleted videos stay hidden.
     next_cursor = page.next_cursor if page.has_more else None
     db.record_channel_scan(channel.id, next_cursor, _utc_now())
     return {
@@ -316,6 +318,7 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         provider = get_douyin_provider(db.get_settings())
         meta = provider.fetch_single_video(payload.url.strip())
         video_id = db.upsert_video(meta, channel_id=None)
+        db.restore_video(meta.douyin_id)
         video = db.get_video(video_id)
         if video is None:
             raise HTTPException(status_code=500, detail="Failed to save video")
@@ -342,6 +345,27 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
             segments=db.get_segments(video_id),
             active_job=db.get_latest_active_job(video_id),
         )  # type: ignore[return-value]
+
+    @app.delete("/api/videos/{video_id}")
+    def delete_video(video_id: int) -> dict[str, Any]:
+        """Remove the video, its subtitles and its source file. Exported files are kept."""
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        if video.status in ("preparing", "rendering") or db.get_latest_active_job(video_id):
+            raise HTTPException(
+                status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
+            )
+        if video.raw_path and Path(video.raw_path).resolve().is_relative_to(paths.raw_dir.resolve()):
+            try:
+                Path(video.raw_path).unlink(missing_ok=True)
+            except PermissionError as exc:  # Windows locks a file that is still playing.
+                raise HTTPException(
+                    status_code=409, detail="File video đang được mở. Hãy đóng trình phát rồi xóa lại."
+                ) from exc
+        db.delete_video(video_id)
+        shutil.rmtree(paths.work_dir / str(video_id), ignore_errors=True)
+        return {"deleted": True, "id": video_id}
 
     @app.put("/api/videos/{video_id}/segments")
     def update_segments(

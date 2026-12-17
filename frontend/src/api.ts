@@ -234,6 +234,8 @@ export const api = {
     return request<Video[]>(`/api/videos${suffix}`)
   },
   getVideo: (videoId: number) => request<VideoDetail>(`/api/videos/${videoId}`),
+  deleteVideo: (videoId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/videos/${videoId}`, { method: 'DELETE' }),
   updateSegments: (videoId: number, segments: Segment[]) =>
     request<{ video_id: number; segments: Segment[] }>(`/api/videos/${videoId}/segments`, {
       method: 'PUT',

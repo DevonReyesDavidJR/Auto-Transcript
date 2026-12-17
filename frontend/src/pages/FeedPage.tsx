@@ -9,6 +9,7 @@ import {
   Heart,
   Loader2,
   RefreshCw,
+  Trash2,
 } from 'lucide-react'
 import { STATUS_META, api, formatDuration, formatLikes } from '../api'
 import type { Channel, JobState, Video } from '../api'
@@ -86,6 +87,23 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
     }
     return list
   }, [videos, sortBy])
+
+  async function handleDelete(video: Video) {
+    const name = video.th_title || video.title || `Douyin #${video.douyin_id}`
+    if (
+      !window.confirm(
+        `Xóa “${name}”?\n\nPhụ đề, chú thích và file nguồn đã tải sẽ mất. Video đã xuất vẫn được giữ. Lần quét sau không thêm lại video này; muốn lấy lại, hãy dán link.`,
+      )
+    )
+      return
+    setError(null)
+    try {
+      await api.deleteVideo(video.id)
+      setVideos((prev) => prev.filter((v) => v.id !== video.id))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể xóa video.')
+    }
+  }
 
   async function handlePrepare(video: Video) {
     setError(null)
@@ -342,6 +360,17 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
                     >
                       <Edit3 className="h-3.5 w-3.5" />
                       <span>Mở biên tập</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(video)}
+                      disabled={isBusy}
+                      aria-label={`Xóa video ${video.th_title || video.title || video.douyin_id}`}
+                      title="Xóa video"
+                      className="inline-flex items-center justify-center rounded-lg border border-white/[0.1] px-2.5 py-2 text-zinc-400 transition-colors hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-45"
+                    >
+                      <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
                 </div>

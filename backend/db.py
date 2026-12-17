@@ -37,6 +37,8 @@ _VIDEO_UPDATE_COLUMNS = {
     "duration_sec": "duration_sec",
 }
 
+_NOT_DELETED = "douyin_id NOT IN (SELECT douyin_id FROM deleted_videos)"
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -135,6 +137,10 @@ class Database:
                     video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
                     topic TEXT NOT NULL,
                     PRIMARY KEY(video_id, topic)
+                );
+
+                CREATE TABLE IF NOT EXISTS deleted_videos (
+                    douyin_id TEXT PRIMARY KEY
                 );
                 """
             )
@@ -286,7 +292,7 @@ class Database:
         channel_id: int | None = None,
         status: str | None = None,
     ) -> list[Video]:
-        clauses: list[str] = []
+        clauses = [_NOT_DELETED]
         params: list[Any] = []
         if channel_id is not None:
             clauses.append("channel_id = ?")
@@ -295,9 +301,7 @@ class Database:
             clauses.append("status = ?")
             params.append(status)
 
-        query = "SELECT * FROM videos"
-        if clauses:
-            query += " WHERE " + " AND ".join(clauses)
+        query = "SELECT * FROM videos WHERE " + " AND ".join(clauses)
         query += " ORDER BY like_count DESC, id DESC"
 
         with self._connect() as conn:
@@ -318,10 +322,22 @@ class Database:
     def get_video(self, video_id: int) -> Video | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM videos WHERE id = ?",
+                f"SELECT * FROM videos WHERE id = ? AND {_NOT_DELETED}",
                 (video_id,),
             ).fetchone()
         return self._row_to_video(row) if row else None
+
+    def delete_video(self, video_id: int) -> None:
+        """Remember the Douyin id, so the next scan does not bring the video back."""
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO deleted_videos SELECT douyin_id FROM videos WHERE id = ?", (video_id,)
+            )
+            conn.execute("DELETE FROM videos WHERE id = ?", (video_id,))
+
+    def restore_video(self, douyin_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM deleted_videos WHERE douyin_id = ?", (douyin_id,))
 
     def update_video_status(self, video_id: int, status: str, **fields: Any) -> None:
         assignments = ["status = ?", "updated_at = ?"]

@@ -110,6 +110,7 @@ class Studio:
                 raise ValueError("Nguồn tải về chưa khớp tập.")
             temp.replace(raw)
             vid = self.db.upsert_video(meta)
+            self.db.restore_video(video_key)  # An approved series still needs an episode deleted from the library.
             self.db.update_video_status(vid, "new", raw_path=str(raw))
             self.store.set(**{"source_" + video_key: "1"})
             video = self.db.get_video(vid)
