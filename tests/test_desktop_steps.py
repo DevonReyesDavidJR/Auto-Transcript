@@ -18,8 +18,8 @@ class FakeRun:
         self.calls = []
         self.results = results or {}
 
-    def __call__(self, args, *, cwd, env, creationflags, on_line):
-        self.calls.append({"args": [str(a) for a in args], "cwd": cwd, "env": env, "creationflags": creationflags})
+    def __call__(self, args, *, cwd, env, creationflags, on_line, **extra):
+        self.calls.append({"args": [str(a) for a in args], "cwd": cwd, "env": env, "creationflags": creationflags, **extra})
         joined = " ".join(str(a) for a in args)
         code, lines = 0, []
         for marker, result in self.results.items():
@@ -452,3 +452,43 @@ def test_python_install_failing_with_no_python_is_an_error(tmp_path):
     with pytest.raises(RuntimeError, match="connection reset"):
         step.run(layout, noop_report)
     assert not run.find("sync --frozen")
+
+
+def test_models_step_shows_download_output_and_stops_a_silent_download(tmp_path):
+    layout = Layout(tmp_path / "root", system="Darwin")
+    _ready_app(layout)
+    run = FakeRun({"backend.warmup": (0, [
+        "PROGRESS 0.75 Đang tải mô hình đặt dấu câu",
+        "model.pt:  45%|####5     | 500M/1.11G [01:10<01:25, 7.1MB/s]",
+    ])})
+    reports = []
+    by_key(steps("Darwin", tmp_path / "payload", run_cmd=run, download=no_download))["models"].run(
+        layout, lambda fraction, message: reports.append((fraction, message)))
+    assert (0.75, "Đang tải mô hình đặt dấu câu: model.pt:  45%|####5     | 500M/1.11G [01:10<01:25, 7.1MB/s]") in reports
+    assert run.calls[0]["idle_timeout"] == steps_mod.MODEL_IDLE_TIMEOUT
+
+
+def test_stalled_model_download_says_so(tmp_path):
+    layout = Layout(tmp_path / "root", system="Darwin")
+    _ready_app(layout)
+    run = FakeRun({"backend.warmup": (steps_mod.STALLED, ["PROGRESS 0.75 Đang tải mô hình đặt dấu câu"])})
+    with pytest.raises(RuntimeError, match="đứng"):
+        by_key(steps("Darwin", tmp_path / "payload", run_cmd=run, download=no_download))["models"].run(layout, noop_report)
+
+
+def test_run_streaming_stops_a_command_that_goes_silent(tmp_path):
+    import time
+
+    lines = []
+    started = time.monotonic()
+    code = steps_mod.run_streaming(
+        [sys.executable, "-c", "import time; print('hi', flush=True); time.sleep(60)"],
+        cwd=str(tmp_path), env=dict(os.environ), creationflags=0, on_line=lines.append, idle_timeout=1,
+    )
+    assert code == steps_mod.STALLED
+    assert lines[0] == "hi"
+    assert time.monotonic() - started < 20
+
+
+def test_env_uses_plain_http_for_hugging_face(tmp_path):
+    assert child_env(Layout(tmp_path / "root", system="Windows"), {})["HF_HUB_DISABLE_XET"] == "1"

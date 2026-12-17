@@ -4,8 +4,10 @@ Stdlib only: the launcher is built on its own and never imports `backend`.
 """
 
 import os
+import queue
 import shutil
 import subprocess
+import threading
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -33,17 +35,48 @@ class Step:
     run: Callable[[Layout, Report], None]
 
 
-def run_streaming(args: list[str], *, cwd: str, env: dict[str, str], creationflags: int, on_line: Callable[[str], None]) -> int:
-    """Run a command, passing each line of its output (stdout and stderr) to `on_line`; return the exit code."""
+STALLED = -2  # run_streaming's exit code when a command printed nothing for `idle_timeout` seconds
+MODEL_IDLE_TIMEOUT = 600.0
+
+
+def run_streaming(
+    args: list[str], *, cwd: str, env: dict[str, str], creationflags: int, on_line: Callable[[str], None],
+    idle_timeout: float | None = None,
+) -> int:
+    """Run a command, passing each line of its output (stdout and stderr) to `on_line`; return the exit code.
+
+    With `idle_timeout`, a command that prints nothing for that long is killed and STALLED is returned.
+    """
     with subprocess.Popen(
         args, cwd=cwd, env=env, creationflags=creationflags,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace",
     ) as proc:
         assert proc.stdout is not None
-        for line in proc.stdout:
+        if idle_timeout is None:
+            for line in proc.stdout:
+                on_line(line.rstrip("\r\n"))
+            return proc.wait()
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def pump() -> None:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+        while True:
+            try:
+                line = lines.get(timeout=idle_timeout)
+            except queue.Empty:
+                proc.kill()
+                proc.wait()
+                on_line(f"Không có phản hồi trong {idle_timeout:.0f} giây, đã dừng.")
+                return STALLED
+            if line is None:
+                return proc.wait()
             on_line(line.rstrip("\r\n"))
-        return proc.wait()
 
 
 USER_AGENT = "DouyinThaiStudio/1 (+https://github.com/DevonReyesDavidJR/Auto-Transcript)"
@@ -101,7 +134,10 @@ def steps(system: str, payload: Path, run_cmd: RunCmd = run_streaming, download:
     payload_uv = payload / "uv" / ("uv.exe" if windows else "uv")
     exe = ".exe" if windows else ""
 
-    def call(layout: Layout, args: list[str | Path], report: Report, on_line: Callable[[str], None] | None = None) -> tuple[int, str]:
+    def call(
+        layout: Layout, args: list[str | Path], report: Report, on_line: Callable[[str], None] | None = None,
+        idle_timeout: float | None = None,
+    ) -> tuple[int, str]:
         """Run in `app` with the root's env, append output to logs/launcher.log; return (exit code, last line)."""
         layout.logs.mkdir(parents=True, exist_ok=True)
         last = ""
@@ -119,6 +155,7 @@ def steps(system: str, payload: Path, run_cmd: RunCmd = run_streaming, download:
             code = run_cmd(
                 [str(a) for a in args], cwd=str(layout.app), env=child_env(layout, os.environ),
                 creationflags=flags, on_line=line,
+                **({"idle_timeout": idle_timeout} if idle_timeout is not None else {}),
             )
             log.write(f"[exit {code}]\n")
         return code, last
@@ -307,20 +344,30 @@ def steps(system: str, payload: Path, run_cmd: RunCmd = run_streaming, download:
 
     def models_run(layout: Layout, report: Report) -> None:
         error: list[str] = []
+        current: list = [None, "Đang tải mô hình"]  # fraction, message of the model being fetched
 
         def on_line(text: str) -> None:
             kind, _, rest = text.partition(" ")
             if kind == "PROGRESS":
                 fraction, _, message = rest.partition(" ")
                 try:
-                    report(float(fraction), message)
+                    current[:] = [float(fraction), message]
                 except ValueError:
-                    pass
+                    return
+                report(*current)
             elif kind == "ERROR":
                 error.append(rest)
+            else:
+                # Download progress from Hugging Face / ModelScope, so a 1 GB model does not look frozen.
+                report(current[0], f"{current[1]}: {text[:120]}")
 
         report(None, "Đang tải mô hình")
-        code, last = call(layout, [layout.venv_python, "-m", "backend.warmup"], report, on_line)
+        code, last = call(layout, [layout.venv_python, "-m", "backend.warmup"], report, on_line, MODEL_IDLE_TIMEOUT)
+        if code == STALLED:
+            raise RuntimeError(
+                f"{current[1]} bị đứng: {MODEL_IDLE_TIMEOUT / 60:.0f} phút không nhận thêm dữ liệu. "
+                "Bấm Thử lại để tải tiếp phần còn thiếu."
+            )
         if code != 0:
             raise RuntimeError(error[-1] if error else last or f"Tải mô hình thất bại (mã {code})")
         layout.models.mkdir(parents=True, exist_ok=True)

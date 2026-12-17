@@ -92,6 +92,8 @@ def child_env(layout: Layout, base: Mapping[str, str]) -> dict[str, str]:
         "UV_CACHE_DIR": str(layout.cache),
         "UV_PROJECT_ENVIRONMENT": str(layout.venv),
         "HF_HOME": str(layout.models / "huggingface"),
+        # Plain HTTP downloads resume reliably; the Xet transfer client can stall on Windows.
+        "HF_HUB_DISABLE_XET": "1",
         "MODELSCOPE_CACHE": str(layout.models / "modelscope"),
         "TORCH_HOME": str(layout.models / "torch"),
         "PLAYWRIGHT_BROWSERS_PATH": str(layout.browser),
