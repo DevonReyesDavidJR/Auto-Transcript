@@ -86,6 +86,16 @@ function Controls({ playing, time, duration, muted, onToggle, onSeek, onMute, cl
   )
 }
 
+// Matches the soft edge of the exported video: the blur reaches 10px past the caption and fades over 20px.
+const FADE = 'transparent, #000 20px, #000 calc(100% - 20px), transparent'
+const SOFT_EDGE = {
+  padding: 10,
+  margin: -10,
+  boxSizing: 'content-box',
+  maskImage: `linear-gradient(to right, ${FADE}), linear-gradient(to bottom, ${FADE})`,
+  maskComposite: 'intersect',
+} as const
+
 export function BlurBoxPreview({
   videoRef,
   rawMediaUrl,
@@ -250,9 +260,10 @@ export function BlurBoxPreview({
             top: `${c.y_pct * 100}%`,
             width: `${c.w_pct * 100}%`,
             height: `${c.h_pct * 100}%`,
+            ...(seeThrough ? {} : SOFT_EDGE),
           }}
           className={`pointer-events-none absolute z-20 ${
-            seeThrough ? 'border-2 border-dashed border-amber-400' : 'bg-black/20 backdrop-blur-md'
+            seeThrough ? 'border-2 border-dashed border-amber-400' : 'backdrop-blur-md'
           }`}
         />
       ))

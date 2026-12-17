@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from backend.models import CaptionBox, ScreenNote, Segment
 from backend.pipeline.video import probe_media_duration, sample_frames
@@ -25,6 +25,7 @@ _MAX_AT_ONCE = 2
 _MIN_SEC, _MAX_SEC = 2.0, 8.0  # long enough to read, short enough not to sit on the picture
 _TOP = 0.08  # below the YouTube app's own top bar
 _NOTE_BAND = 0.09  # height a note usually takes
+_BLUR_SOFTNESS = 0.02  # fade width as a share of the frame's short side
 _STRIP = 0.62  # notes live above this line, the main subtitle below it
 
 
@@ -176,16 +177,25 @@ def _slices(items):
 
 
 def compose_blur_masks(boxes: list[CaptionBox], width: int, height: int, out_dir: Path) -> list[tuple[Path, float, float]]:
-    """Full-frame masks, opaque where the original caption is at that moment."""
+    """Full-frame masks, opaque where the original caption is at that moment and fading out softly around it."""
     masks = []
+    scale = 8  # the mask is all soft edges, so a small one scales up without loss
+    small = (max(1, width // scale), max(1, height // scale))
+    soft = min(small) * _BLUR_SOFTNESS
+    grow = 1.5 * soft  # keeps the caption itself fully covered, the fade happens outside it
     for i, (start, end, active) in enumerate(_slices(boxes)):
-        mask = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(mask)
+        alpha = Image.new("L", small, 0)
+        draw = ImageDraw.Draw(alpha)
         for b in active:
-            draw.rectangle([b.x_pct * width, b.y_pct * height,
-                            (b.x_pct + b.w_pct) * width, (b.y_pct + b.h_pct) * height], fill=(255, 255, 255, 255))
+            draw.rounded_rectangle(
+                [b.x_pct * small[0] - grow, b.y_pct * small[1] - grow,
+                 (b.x_pct + b.w_pct) * small[0] + grow, (b.y_pct + b.h_pct) * small[1] + grow],
+                radius=2 * grow, fill=255)
+        alpha = alpha.filter(ImageFilter.GaussianBlur(soft)).resize((width, height), Image.Resampling.BICUBIC)
+        mask = Image.new("RGBA", (width, height), (255, 255, 255, 0))
+        mask.putalpha(alpha)
         path = out_dir / f"blur_mask_{i:04d}.png"
-        mask.save(path)
+        mask.save(path, compress_level=1)
         masks.append((path, start, end))
     return masks
 

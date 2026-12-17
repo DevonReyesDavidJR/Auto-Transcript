@@ -239,11 +239,11 @@ def _build_subtitle_concat_file(
 
 
 def _masked_area(masks: list[Path]) -> tuple[int, int, int, int]:
-    """Even (x, y, width, height) of at least 16 px holding every opaque pixel of the masks."""
+    """Even (x, y, width, height) of at least 16 px holding every visible pixel of the masks."""
     boxes = []
     for path in masks:
         with Image.open(path) as img:
-            boxes.append(img.getbbox() or (0, 0, 16, 16))
+            boxes.append(img.getchannel("A").getbbox() or (0, 0, 16, 16))
             width, height = img.size
 
     def span(low: int, high: int, limit: int) -> tuple[int, int]:
@@ -356,7 +356,7 @@ def render_shorts_video(
             radius = max(1, min(min(vid_w, vid_h) // 40, w // 4 - 1, h // 4 - 1))
             filter_parts.append(
                 f"[{current_v}]split[base][blursrc];"
-                f"[blursrc]crop={w}:{h}:{x}:{y},boxblur={radius}:2[blurred];"
+                f"[blursrc]crop={w}:{h}:{x}:{y},boxblur={radius}:3[blurred];"
                 f"{mask}crop={w}:{h}:{x}:{y},format=rgba,alphaextract[mask];"
                 f"[blurred][mask]alphamerge[patch];"
                 f"[base][patch]overlay={x}:{y}[vblur]"

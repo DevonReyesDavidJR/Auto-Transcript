@@ -152,11 +152,11 @@ class ApiDouyinProvider(DouyinProvider):
         dest_path: Path,
         on_progress: Callable[[int, int, float], None] | None = None,
     ) -> Path:
-        if meta.video_url:
+        for url in self._video_urls(meta):
             with self._get_client() as client:
                 if download_direct_stream(
                     client,
-                    meta.video_url,
+                    url,
                     {"User-Agent": DOUYIN_USER_AGENT, "Referer": "https://www.douyin.com/"},
                     dest_path,
                     on_progress=on_progress,

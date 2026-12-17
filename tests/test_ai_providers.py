@@ -103,6 +103,7 @@ def test_faster_whisper_asr_lazy_loads_and_parses_segments(tmp_path: Path):
             vad_filter=True,
             initial_prompt="以下是普通话字幕。",
             condition_on_previous_text=False,
+            word_timestamps=True,
         )
 
     assert len(segments) == 2
@@ -305,3 +306,34 @@ def test_sherpa_sensevoice_and_ollama_provider_resolution_and_translation():
         out = translator.translate_segments(segs)
     assert out[0].th_text == "สวัสดี"
     assert mock_post.call_args.kwargs["json"]["model"] == "qwen2.5:7b"
+
+
+def _cues(text, units):
+    from backend.providers.ai.asr import _speech_cues, _timed_chars
+
+    return [(c.start_sec, c.end_sec, c.zh_text) for c in _speech_cues(_timed_chars(text, 0, 60, units))]
+
+
+def test_cues_use_the_spoken_time_of_each_character():
+    # "二、" is spoken right before its dish, after a pause. The last line has an unmarked pause in it.
+    units = [(i * 0.3, i * 0.3 + 0.3) for i in range(4)]
+    units += [(3.0, 3.2)] + [(3.2 + i * 0.3, 3.5 + i * 0.3) for i in range(4)]
+    units += [(6.0 + i * 0.4, 6.4 + i * 0.4) for i in range(3)] + [(9.0 + i * 0.4, 9.4 + i * 0.4) for i in range(3)]
+    cues = _cues("南昌盖饭。二、浙江面条。鱼生饭烤面包", units)
+    assert [(round(a, 1), round(b, 1), t) for a, b, t in cues] == [
+        (0.0, 1.2, "南昌盖饭。"), (3.0, 4.4, "二、浙江面条。"), (6.0, 7.2, "鱼生饭"), (9.0, 10.2, "烤面包")]
+
+
+def test_cues_never_overlap_and_stay_short_enough_to_read():
+    cues = _cues("这样一家在当地经营五十多年的屋台老店究竟是如何运转的呢看到吧，好", None)
+    assert all(len(t) <= 28 for _, _, t in cues)
+    assert all(a[1] <= b[0] for a, b in zip(cues, cues[1:]))
+    assert all(e > s for s, e, _ in cues)
+    assert _cues("", None) == [] and _cues("。，", None) == []
+
+
+def test_sensevoice_tokens_keep_their_own_times():
+    from backend.providers.ai.asr import _speech_cues, _token_chars
+
+    chars = _token_chars(["鱼", "饭", "1", "、", "面", "包"], [1.5, 1.8, 4.5, 4.8, 5.1, 5.3], 30.0, 36.0)
+    assert [(c.start_sec, c.zh_text) for c in _speech_cues(chars)] == [(31.5, "鱼饭"), (34.5, "1、面包")]

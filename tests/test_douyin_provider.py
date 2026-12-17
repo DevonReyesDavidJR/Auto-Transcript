@@ -473,3 +473,68 @@ def test_parallel_range_download_reassembles_exact_bytes(tmp_path: Path):
     assert len(seen_ranges) == 4
     assert dest.read_bytes() == payload
     assert events and events[-1][0] == len(payload) and events[-1][1] == len(payload)
+
+
+def test_direct_stream_resumes_dropped_pieces_without_advertised_ranges(tmp_path: Path, monkeypatch):
+    from backend.providers.douyin import cookie_provider as module
+
+    payload = bytes(i % 251 for i in range(100_000))
+    asked: list[tuple[int, int]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        start, end = map(int, request.headers["range"].removeprefix("bytes=").split("-"))
+        asked.append((start, end))
+        body = payload[start : end + 1]
+        if len(body) > 10_000:
+            body = body[:7_000]  # the CDN drops the connection part way
+        return httpx.Response(206, content=body, headers={
+            "content-type": "video/mp4", "content-range": f"bytes {start}-{end}/{len(payload)}"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(module, "_PARALLEL_MIN_BYTES", 1)
+    monkeypatch.setattr(module.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(handler)))
+    dest = tmp_path / "v.mp4"
+    with module.httpx.Client() as client:
+        assert module.download_direct_stream(client, "https://cdn.example/v.mp4", {}, dest)
+    assert dest.read_bytes() == payload
+    assert (7_000, 12_499) in asked  # carried on from the last byte, not from the start of the piece
+
+
+def test_download_refreshes_an_expired_link_before_yt_dlp(tmp_path: Path, monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/old":
+            return httpx.Response(403)
+        return httpx.Response(200, content=b"video", headers={"content-type": "video/mp4"})
+
+    provider = CookieDouyinProvider(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    meta = DouyinVideoMeta(douyin_id="71", title="", like_count=0, duration_sec=5, video_url="https://cdn.example/old")
+    monkeypatch.setattr(provider, "fetch_single_video",
+                        lambda url: meta.model_copy(update={"video_url": "https://cdn.example/new"}))
+    dest = provider.download_video(meta, tmp_path / "v.mp4")
+    assert dest.read_bytes() == b"video"
+
+
+def test_crawling_host_hands_its_pieces_to_the_other_line(tmp_path: Path, monkeypatch):
+    from backend.providers.douyin import cookie_provider as module
+
+    payload = bytes(i % 251 for i in range(300_000))
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        line = request.url.params["line"]
+        start, end = map(int, request.headers["range"].removeprefix("bytes=").split("-"))
+        if end:
+            hosts.append(line)
+        body = payload[start : end + 1]
+        return httpx.Response(206, content=body if line == "1" else body[:1], headers={
+            "content-type": "video/mp4", "content-range": f"bytes {start}-{end}/{len(payload)}"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(module, "_PARALLEL_MIN_BYTES", 1)
+    monkeypatch.setattr(module.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(handler)))
+    dest = tmp_path / "v.mp4"
+    with module.httpx.Client() as client:
+        assert module.download_direct_stream(client, "https://cdn.example/play?line=0&id=7", {}, dest)
+    assert dest.read_bytes() == payload
+    assert hosts.count("1") >= 8 > hosts.count("0")

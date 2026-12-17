@@ -1,7 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -420,7 +419,9 @@ def parse_aweme_feed(
 
 
 _PARALLEL_MIN_BYTES = 2_000_000
-_PARALLEL_PIECE_BYTES = 4 * 1024 * 1024  # 4 MiB work-stealing pieces prevent straggler slowdowns after ~50%
+_PARALLEL_PIECE_BYTES = 1024 * 1024  # small pieces, so the faster CDN host ends up doing most of the work
+_SLOW_AFTER_SEC = 4.0
+_SLOW_BYTES_PER_SEC = 150_000
 _PARALLEL_WORKERS = 8
 
 
@@ -433,10 +434,15 @@ def _download_parallel_ranges(
     workers: int = _PARALLEL_WORKERS,
     piece_bytes: int = _PARALLEL_PIECE_BYTES,
     client_factory: Callable[[], httpx.Client] | None = None,
+    mirror_url: str = "",
 ) -> bool:
-    """IDM-style work-stealing multi-connection HTTP Range download using os.pwrite."""
+    """IDM-style work-stealing multi-connection HTTP Range download. A dropped piece resumes where it stopped.
+
+    mirror_url serves the same bytes from another host. Connections start split between the two.
+    """
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    # Use small work-stealing pieces (up to 4 MiB, or evenly split for smaller test payloads)
+    sources = [final_url, mirror_url or final_url]
+    # Work-stealing pieces, evenly split for files too small to fill them
     step = min(piece_bytes, max(1, (total_bytes + workers - 1) // workers))
     pieces = [
         (start, min(total_bytes - 1, start + step - 1))
@@ -457,45 +463,35 @@ def _download_parallel_ranges(
             next_idx[0] = idx + 1
             return pieces[idx]
 
-    fd = os.open(str(dest_path), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o644)
-    try:
-        os.ftruncate(fd, total_bytes)
+    def _make_client() -> httpx.Client:
+        if client_factory is not None:
+            return client_factory()
+        return httpx.Client(timeout=httpx.Timeout(15.0, connect=10.0), follow_redirects=True)
 
-        def _worker() -> None:
-            def _make_client() -> httpx.Client:
-                if client_factory is not None:
-                    return client_factory()
-                return httpx.Client(
-                    timeout=httpx.Timeout(15.0, connect=10.0),
-                    follow_redirects=True,
-                )
-
-            c = _make_client()
-            try:
-                while True:
-                    span = _next_piece()
-                    if span is None:
-                        return
-                    start, end = span
-                    expected = end - start + 1
-                    for attempt in range(4):
-                        written = 0
-                        offset = start
-                        req_headers = {**headers, "Range": f"bytes={start}-{end}"}
+    def _worker(source: int) -> None:
+        c = _make_client()
+        try:
+            # One file handle per worker, because os.pwrite does not exist on Windows.
+            with dest_path.open("r+b") as fh:
+                while (span := _next_piece()) is not None:
+                    offset, end = span
+                    failures = 0
+                    while offset <= end:
+                        resumed_at = offset
+                        req_headers = {**headers, "Range": f"bytes={offset}-{end}"}
+                        asked_at = monotonic()
                         try:
-                            with c.stream("GET", final_url, headers=req_headers, follow_redirects=True) as resp:
-                                if resp.status_code not in (200, 206):
+                            with c.stream("GET", sources[source % 2], headers=req_headers, follow_redirects=True) as resp:
+                                if resp.status_code != 206:
                                     raise httpx.HTTPError(f"HTTP {resp.status_code}")
+                                fh.seek(offset)
                                 for data in resp.iter_bytes(chunk_size=65536):
-                                    if not data:
-                                        continue
-                                    os.pwrite(fd, data, offset)
-                                    n = len(data)
-                                    offset += n
-                                    written += n
+                                    data = data[: end + 1 - offset]
+                                    fh.write(data)
+                                    offset += len(data)
                                     if on_progress is not None:
                                         with progress_lock:
-                                            state["downloaded"] += n
+                                            state["downloaded"] += len(data)
                                             now = monotonic()
                                             dt = now - state["last_report"]
                                             if dt >= 0.40:
@@ -503,37 +499,62 @@ def _download_parallel_ranges(
                                                 on_progress(state["downloaded"], total_bytes, inst_speed)
                                                 state["last_report"] = now
                                                 state["last_bytes"] = state["downloaded"]
-                            if written == expected:
-                                break
-                            raise httpx.HTTPError(f"Short read {written}/{expected}")
+                                    waited = monotonic() - asked_at
+                                    if (
+                                        mirror_url
+                                        and waited > _SLOW_AFTER_SEC
+                                        and offset - resumed_at < waited * _SLOW_BYTES_PER_SEC
+                                    ):
+                                        break  # this host is crawling, so fetch the rest from the other one
+                            if offset <= end:
+                                raise httpx.HTTPError(f"Short read, {end + 1 - offset} bytes missing")
                         except httpx.HTTPError:
-                            with progress_lock:
-                                state["downloaded"] = max(0, state["downloaded"] - written)
-                                state["last_bytes"] = min(state["last_bytes"], state["downloaded"])
-                            # Recycle slow/broken socket on retry
-                            c.close()
-                            if attempt == 3:
+                            # Carry on from the last byte received. Only give up when nothing arrives at all.
+                            failures = failures + 1 if offset == resumed_at else 0
+                            if failures == 4:
                                 raise
+                            source += 1
+                            c.close()
                             c = _make_client()
-            finally:
-                c.close()
+        except BaseException:
+            with queue_lock:
+                next_idx[0] = len(pieces)  # The file is lost, so stop the other workers too.
+            raise
+        finally:
+            c.close()
 
+    try:
+        with dest_path.open("wb") as fh:
+            fh.truncate(total_bytes)
         worker_count = min(workers, len(pieces))
         with ThreadPoolExecutor(max_workers=worker_count) as pool:
-            futures = [pool.submit(_worker) for _ in range(worker_count)]
+            futures = [pool.submit(_worker, i) for i in range(worker_count)]
             for fut in futures:
                 fut.result()
     except Exception:
-        os.close(fd)
         dest_path.unlink(missing_ok=True)
         return False
-    else:
-        os.close(fd)
 
     if on_progress is not None:
         elapsed = max(monotonic() - t0, 1e-3)
         on_progress(total_bytes, total_bytes, total_bytes / elapsed)
     return dest_path.is_file() and dest_path.stat().st_size == total_bytes
+
+
+def _probe_ranges(client: httpx.Client, url: str, headers: dict[str, str]) -> tuple[str, int]:
+    """(resolved URL, file size), with size 0 when the host cannot serve video ranges.
+
+    Asks for one byte, because some Douyin CDN hosts serve ranges without advertising them in HEAD.
+    """
+    try:
+        with client.stream("GET", url, headers={**headers, "Range": "bytes=0-0"}, follow_redirects=True) as resp:
+            content_type = resp.headers.get("content-type", "").lower()
+            size = re.fullmatch(r"bytes 0-0/(\d+)", resp.headers.get("content-range", ""))
+            if resp.status_code != 206 or not size or "text/html" in content_type or "application/json" in content_type:
+                return "", 0
+            return str(resp.url), int(size.group(1))
+    except httpx.HTTPError:
+        return "", 0
 
 
 def download_direct_stream(
@@ -546,28 +567,18 @@ def download_direct_stream(
     if not url:
         return False
 
-    # Probe for HTTP Range support on large files (speeds up cross-border Douyin CDN 4x-8x)
-    try:
-        head = client.head(url, headers=headers, follow_redirects=True)
-        if head.status_code < 400:
-            content_type = head.headers.get("content-type", "").lower()
-            accept_ranges = head.headers.get("accept-ranges", "").lower()
-            try:
-                head_len = int(head.headers.get("content-length") or 0)
-            except ValueError:
-                head_len = 0
-            if (
-                "text/html" not in content_type
-                and "application/json" not in content_type
-                and "bytes" in accept_ranges
-                and head_len >= _PARALLEL_MIN_BYTES
-            ):
-                if _download_parallel_ranges(
-                    str(head.url), head_len, headers, dest_path, on_progress=on_progress
-                ):
-                    return True
-    except httpx.HTTPError:
-        pass
+    final_url, total = _probe_ranges(client, url, headers)
+    if total >= _PARALLEL_MIN_BYTES:
+        # Douyin's "line" parameter picks the CDN host, and hosts differ a hundredfold in speed.
+        mirror_url, mirror_total = "", 0
+        if re.search(r"[?&]line=[01]\b", url):
+            other = re.sub(r"([?&]line=)([01])\b", lambda m: m[1] + str(1 - int(m[2])), url)
+            mirror_url, mirror_total = _probe_ranges(client, other, headers)
+        if _download_parallel_ranges(
+            final_url, total, headers, dest_path, on_progress=on_progress,
+            mirror_url=mirror_url if mirror_total == total else "",
+        ):
+            return True
 
     try:
         with client.stream("GET", url, headers=headers, follow_redirects=True) as resp:
@@ -806,16 +817,11 @@ class CookieDouyinProvider(DouyinProvider):
         dest_path: Path,
         on_progress: Callable[[int, int, float], None] | None = None,
     ) -> Path:
-        if meta.video_url:
+        for url in self._video_urls(meta):
             with self._get_client() as client:
-                if download_direct_stream(
-                    client, meta.video_url, {"User-Agent": MOBILE_USER_AGENT}, dest_path, on_progress=on_progress
-                ):
-                    return dest_path
-                if download_direct_stream(
-                    client, meta.video_url, self._headers(), dest_path, on_progress=on_progress
-                ):
-                    return dest_path
+                for headers in ({"User-Agent": MOBILE_USER_AGENT}, self._headers()):
+                    if download_direct_stream(client, url, headers, dest_path, on_progress=on_progress):
+                        return dest_path
 
         fallback_url = (
             f"https://www.douyin.com/video/{meta.douyin_id}"

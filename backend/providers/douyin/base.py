@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import Iterator
 
 from pydantic import BaseModel
 
@@ -44,6 +45,18 @@ class DouyinProvider(ABC):
     @abstractmethod
     def download_video(self, meta: DouyinVideoMeta, dest_path: Path) -> Path:
         """Download watermark-free video to dest_path and return the saved path."""
+
+    def _video_urls(self, meta: DouyinVideoMeta) -> Iterator[str]:
+        """The saved link, then a fresh one. Douyin links expire within hours."""
+        if meta.video_url:
+            yield meta.video_url
+        if meta.douyin_id:
+            try:
+                fresh = self.fetch_single_video(f"https://www.douyin.com/video/{meta.douyin_id}").video_url
+            except (DouyinAuthError, DouyinFetchError):
+                return
+            if fresh and fresh != meta.video_url:
+                yield fresh
 
     @abstractmethod
     def test_connection(self) -> bool:

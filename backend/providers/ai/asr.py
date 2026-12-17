@@ -70,6 +70,7 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
         language="zh",
         initial_prompt="以下是普通话字幕。",
         condition_on_previous_text=False,
+        word_timestamps=True,
         no_speech_threshold=0.6,
         compression_ratio_threshold=2.4,
     )
@@ -91,44 +92,90 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
     return segments
 
 
-def _split_punctuated_chinese(
-    text: str, start_sec: float, end_sec: float, max_chars: int = 20
-) -> list[tuple[float, float, str]]:
-    """Split long Chinese text at natural punctuation into readable subtitle chunks."""
-    cleaned = to_simplified_chinese(text)
-    if not cleaned:
-        return []
-    duration = max(0.5, end_sec - start_sec)
-    if len(cleaned) <= max_chars:
-        return [(round(start_sec, 3), round(start_sec + duration, 3), cleaned)]
+_MAX_CUE_CHARS = 20  # short lines are joined up to this length
+_MAX_CLAUSE_CHARS = 28  # one unbroken clause may run longer, since cutting it can split a word
+_PAUSE_SEC = 0.6  # a silence this long always starts a new subtitle
+_MIN_CUE_SEC = 1.0
 
-    clauses = [c.strip() for c in re.findall(r"[^，。？！；、]+[，。？！；、]?", cleaned) if c.strip()]
-    if len(clauses) <= 1:
-        clauses = [cleaned[i : i + max_chars] for i in range(0, len(cleaned), max_chars)]
+_Char = tuple[str, float, float]
 
-    chunks: list[str] = []
-    buf = ""
-    for clause in clauses:
-        if buf and len(buf) + len(clause) > max_chars:
-            chunks.append(buf)
-            buf = clause
+
+def _timed_chars(
+    text: str, start_sec: float, end_sec: float, units: list[tuple[float, float]] | None = None
+) -> list[_Char]:
+    """Give every character its spoken time. units holds one (start, end) per Chinese character or Latin word.
+
+    Without usable units the time is spread evenly, which is only a guess.
+    """
+    words = re.findall(r"[A-Za-z0-9']+|[^\W_]|[\W_]", to_simplified_chinese(text))
+    spoken = sum(w[0].isalnum() for w in words)
+    if not units or len(units) != spoken:
+        step = max(0.5, end_sec - start_sec) / max(1, spoken)
+        units = [(start_sec + i * step, start_sec + (i + 1) * step) for i in range(spoken)]
+    out: list[_Char] = []
+    times = iter(units)
+    at = max(0.0, start_sec)
+    for word in words:
+        if word[0].isalnum():
+            start, end = next(times)
+            start = max(0.0, start)
+            at = max(start, end)
+            out.append((word, start, at))
         else:
-            buf += clause
-    if buf:
-        chunks.append(buf)
-
-    total_chars = sum(len(c) for c in chunks) or 1
-    out: list[tuple[float, float, str]] = []
-    cursor = start_sec
-    for idx, chunk in enumerate(chunks):
-        seg_end = (
-            start_sec + duration
-            if idx == len(chunks) - 1
-            else cursor + duration * (len(chunk) / total_chars)
-        )
-        out.append((round(cursor, 3), round(max(cursor + 0.2, seg_end), 3), chunk))
-        cursor = seg_end
+            out.append((word, at, at))
     return out
+
+
+def _speech_cues(chars: list[_Char]) -> list[Segment]:
+    """Cut a timed transcript into subtitles that start and end with the words they hold."""
+    pieces: list[list[_Char]] = []
+    previous = ""
+    for char in chars:
+        word, start, _ = char
+        spoken = word[0].isalnum()
+        if not pieces:
+            if spoken:
+                pieces.append([char])
+        elif spoken and (previous in "，。？！；、" or start - pieces[-1][-1][2] >= _PAUSE_SEC):
+            pieces.append([char])
+        else:
+            pieces[-1].append(char)
+        previous = word
+
+    def halve(piece: list[_Char]) -> list[list[_Char]]:
+        if len(piece) <= _MAX_CLAUSE_CHARS:
+            return [piece]
+        middle = len(piece) // 2
+        cut = max(
+            range(len(piece) // 3, len(piece) * 2 // 3 + 1),
+            key=lambda i: (round(piece[i][1] - piece[i - 1][2], 2), -abs(i - middle)),
+        )
+        return halve(piece[:cut]) + halve(piece[cut:])
+
+    cues: list[list[_Char]] = []
+    for piece in (part for whole in pieces for part in halve(whole)):
+        if cues:
+            last = cues[-1]
+            last_short = last[-1][2] - last[0][1] < _MIN_CUE_SEC
+            short = piece[-1][2] - piece[0][1] < _MIN_CUE_SEC
+            if (
+                (last_short or (short and last[-1][0] not in "。？！"))
+                and piece[0][1] - last[-1][2] < _PAUSE_SEC
+                and len(last) + len(piece) <= _MAX_CUE_CHARS
+            ):
+                last.extend(piece)
+                continue
+        cues.append(piece)
+
+    segments: list[Segment] = []
+    for i, cue in enumerate(cues):
+        start = max(cue[0][1], segments[-1].end_sec if segments else 0.0)
+        # A very short line stays up long enough to read, but never into the next one.
+        room = cues[i + 1][0][1] if i + 1 < len(cues) else start + _MIN_CUE_SEC
+        end = max(cue[-1][2], min(start + _MIN_CUE_SEC, room), start + 0.2)
+        text = "".join(word for word, _, _ in cue).strip()
+        segments.append(Segment(index=i, start_sec=round(start, 3), end_sec=round(end, 3), zh_text=text))
+    return segments
 
 
 class FunASRParaformer(ASRProvider):
@@ -182,43 +229,29 @@ class FunASRParaformer(ASRProvider):
                 input=str(wav_path),
                 batch_size_s=300,
                 sentence_timestamp=True,
+                pred_timestamp=True,  # real per-character times, otherwise sentences snap to 6-second blocks
             )
 
-        segments: list[Segment] = []
+        chars: list[_Char] = []
         for item in results or []:
             if not isinstance(item, dict):
                 continue
-            sentence_info = item.get("sentence_info") or []
-            punctuated_full = to_simplified_chinese(str(item.get("text", "")))
-            if sentence_info:
-                # When FunASR falls back to a single unpunctuated VAD segment, use the punctuated full text.
-                if (
-                    len(sentence_info) == 1
-                    and punctuated_full
-                    and not re.search(r"[，。？！；]", str(sentence_info[0].get("text", "")))
-                ):
-                    start_s = float(sentence_info[0].get("start", 0.0)) / 1000.0
-                    end_s = float(sentence_info[0].get("end", start_s * 1000.0 + 1000.0)) / 1000.0
-                    for s_sec, e_sec, chunk in _split_punctuated_chinese(punctuated_full, start_s, end_s):
-                        segments.append(
-                            Segment(index=len(segments), start_sec=s_sec, end_sec=e_sec, zh_text=chunk)
-                        )
-                    continue
-
-                for sent in sentence_info:
-                    raw_text = str(sent.get("text", ""))
-                    start_s = float(sent.get("start", 0.0)) / 1000.0
-                    end_s = float(sent.get("end", start_s * 1000.0 + 500.0)) / 1000.0
-                    for s_sec, e_sec, chunk in _split_punctuated_chinese(raw_text, start_s, end_s):
-                        segments.append(
-                            Segment(index=len(segments), start_sec=s_sec, end_sec=e_sec, zh_text=chunk)
-                        )
-            elif punctuated_full:
-                for s_sec, e_sec, chunk in _split_punctuated_chinese(punctuated_full, 0.0, 4.0):
-                    segments.append(
-                        Segment(index=len(segments), start_sec=s_sec, end_sec=e_sec, zh_text=chunk)
-                    )
-        return segments
+            sentences = item.get("sentence_info") or []
+            full_text = str(item.get("text", ""))
+            # When FunASR falls back to a single unpunctuated VAD segment, use the punctuated full text.
+            if len(sentences) == 1 and full_text and not re.search(r"[，。？！；]", str(sentences[0].get("text", ""))):
+                sentences = [{**sentences[0], "text": full_text}]
+            elif not sentences and full_text:
+                sentences = [{"text": full_text, "start": 0, "end": 4000, "timestamp": item.get("timestamp")}]
+            for sent in sentences:
+                start_ms = float(sent.get("start", 0.0))
+                chars += _timed_chars(
+                    str(sent.get("text", "")),
+                    start_ms / 1000.0,
+                    float(sent.get("end", start_ms + 500.0)) / 1000.0,
+                    [(s / 1000.0, e / 1000.0) for s, e in sent.get("timestamp") or []],
+                )
+        return _speech_cues(chars)
 
 
 def _detect_speech_windows(wav_path: Path, total_sec: float) -> list[tuple[float, float]]:
@@ -273,6 +306,20 @@ def _detect_speech_windows(wav_path: Path, total_sec: float) -> list[tuple[float
         if w_end - pos >= 0.2:
             windows.append((pos, w_end))
     return windows
+
+
+def _token_chars(tokens: list[str], starts: list[float], w_start: float, w_end: float) -> list[_Char]:
+    """SenseVoice gives each token a start time only, so a token lasts until the next one, 0.4s at most."""
+    if len(tokens) != len(starts):
+        return []
+    ends = [*starts[1:], w_end - w_start]
+    out: list[_Char] = []
+    for token, start, end in zip(tokens, starts, ends):
+        text = to_simplified_chinese(token.replace("▁", " ")) or " "
+        start += w_start
+        end = min(w_start + end, start + 0.4, w_end) if text[0].isalnum() else start
+        out.append((text, start, max(start, end)))
+    return out
 
 
 class SherpaSenseVoiceASR(ASRProvider):
@@ -342,7 +389,7 @@ class SherpaSenseVoiceASR(ASRProvider):
             total_sec = len(pcm) / float(sr) if sr > 0 else 0.0
             windows = _detect_speech_windows(wav_path, total_sec)
 
-        segments: list[Segment] = []
+        chars: list[_Char] = []
         for w_start, w_end in windows:
             i0 = max(0, int(w_start * sr))
             i1 = min(len(pcm), int(w_end * sr))
@@ -351,12 +398,11 @@ class SherpaSenseVoiceASR(ASRProvider):
             stream = recognizer.create_stream()
             stream.accept_waveform(sr, pcm[i0:i1])
             recognizer.decode_stream(stream)
-            raw_text = str(getattr(stream.result, "text", "")).strip()
-            for s_sec, e_sec, chunk in _split_punctuated_chinese(raw_text, w_start, w_end):
-                segments.append(
-                    Segment(index=len(segments), start_sec=s_sec, end_sec=e_sec, zh_text=chunk)
-                )
-        return segments
+            result = stream.result
+            chars += _token_chars(result.tokens, result.timestamps, w_start, w_end) or _timed_chars(
+                result.text, w_start, w_end
+            )
+        return _speech_cues(chars)
 
 
 class FasterWhisperASR(ASRProvider):
@@ -415,6 +461,7 @@ class FasterWhisperASR(ASRProvider):
                 vad_filter=True,
                 initial_prompt="以下是普通话字幕。",
                 condition_on_previous_text=False,
+                word_timestamps=True,
             )
         except TypeError:
             raw_segments, _info = model.transcribe(

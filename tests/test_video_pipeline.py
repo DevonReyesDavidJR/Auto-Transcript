@@ -243,3 +243,13 @@ def test_render_removes_partial_and_skips_retry_when_disk_is_full(tmp_path: Path
         render_shorts_video(raw_vid, [], [], out)
     assert len(calls) == 1
     assert not out.exists()
+
+
+def test_blur_mask_covers_the_caption_and_fades_out_softly(tmp_path: Path):
+    [(mask, _, _)] = _blur(tmp_path, 0.3, 0.7, 0.4, 0.06, size=(1080, 1920))
+    with Image.open(mask) as img:
+        column = [img.getpixel((540, y))[3] for y in range(1920)]
+    top, bottom = round(0.7 * 1920), round(0.76 * 1920)
+    assert min(column[top:bottom]) > 215
+    assert column[top - 110] == 0 and column[bottom + 110] == 0
+    assert max(abs(a - b) for a, b in zip(column, column[1:])) < 12  # no visible edge
