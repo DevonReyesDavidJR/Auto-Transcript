@@ -193,6 +193,19 @@ def sample_frames(video_path: Path, out_dir: Path, every_sec: float) -> list[Pat
     return sorted(out_dir.glob("frame_*.jpg"))
 
 
+def _pad(src: Image.Image, canvas_w: int, canvas_h: int, out: Path) -> None:
+    """src centred on a transparent canvas_w x canvas_h, shrunk first if it is wider."""
+    src_rgba = src.convert("RGBA")
+    if src_rgba.width > canvas_w:
+        ratio = canvas_w / src_rgba.width
+        src_rgba = src_rgba.resize((canvas_w, max(1, round(src_rgba.height * ratio))), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    paste_x = max(0, (canvas_w - src_rgba.width) // 2)
+    paste_y = max(0, (canvas_h - src_rgba.height) // 2)
+    canvas.paste(src_rgba, (paste_x, paste_y), src_rgba)
+    canvas.save(out, format="PNG", compress_level=1)  # read once by FFmpeg: speed over size
+
+
 def _build_subtitle_concat_file(
     subtitle_pngs: list[tuple[Path, float, float]],
     target_w: int,
@@ -230,19 +243,10 @@ def _build_subtitle_concat_file(
 
         padded_path = staging_dir / f"sub_pad_{idx:04d}.png"
         with Image.open(png_path) as src:
-            src_rgba = src.convert("RGBA")
-            if src_rgba.width > canvas_w:
-                ratio = canvas_w / src_rgba.width
-                src_rgba = src_rgba.resize(
-                    (canvas_w, max(1, round(src_rgba.height * ratio))),
-                    Image.Resampling.LANCZOS,
-                )
-            canvas = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-            paste_x = max(0, (canvas_w - src_rgba.width) // 2)
-            paste_y = max(0, (canvas_h - src_rgba.height) // 2)
-            canvas.paste(src_rgba, (paste_x, paste_y), src_rgba)
-            canvas.save(padded_path, format="PNG")
-
+            if src.size == (canvas_w, canvas_h) and src.mode == "RGBA":
+                padded_path = png_path  # already the stream's size: no need to decode and save it again
+            else:
+                _pad(src, canvas_w, canvas_h, padded_path)
         lines.append(f"file '{_quote(padded_path)}'")
         lines.append(f"duration {end - start:.3f}")
         cursor = end
@@ -344,7 +348,12 @@ def is_disk_full(exc: Exception) -> bool:
 def caption_blur(vid_w: int, vid_h: int, w: int, h: int) -> str:
     """A light blur: just enough that the Chinese cannot be read, the picture still shows through."""
     radius = max(1, min(min(vid_w, vid_h) // 60, w // 4 - 1, h // 4 - 1))
-    return f"boxblur={radius}:2"
+    if min(w, h) < 64:
+        return f"boxblur={radius}:2"
+    # Blurred at a quarter of the size and scaled back: the same look, a fraction of the work.
+    sw, sh = max(2, w // 4 // 2 * 2), max(2, h // 4 // 2 * 2)
+    small = max(1, min(-(-radius // 4), sw // 4 - 1, sh // 4 - 1))
+    return f"scale={sw}:{sh},boxblur={small}:2,scale={w}:{h}:flags=bicubic"
 
 
 def render_shorts_video(
@@ -391,8 +400,9 @@ def render_shorts_video(
 
         if needs_upscale:
             filter_parts.append(
-                f"[{current_v}]scale={vid_w}:{vid_h}:flags=lanczos,"
-                f"unsharp=5:5:0.45:3:3:0.0[vscaled]"
+                # Sharpening the small source costs half of sharpening the upscaled frame.
+                f"[{current_v}]unsharp=3:3:0.6:3:3:0.0,"
+                f"scale={vid_w}:{vid_h}:flags=lanczos[vscaled]"
             )
             current_v = "vscaled"
 

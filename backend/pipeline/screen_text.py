@@ -358,6 +358,6 @@ def compose_note_strips(
             strip.paste(img, (x, y), img)
             placed.append((x, y, x + img.width, y + img.height))
         path = out_dir / f"note_strip_{i:04d}.png"
-        strip.save(path)
+        strip.save(path, compress_level=1)
         strips.append((path, start, end))
     return strips
