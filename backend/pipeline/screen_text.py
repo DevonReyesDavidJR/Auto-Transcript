@@ -1,9 +1,12 @@
 """Read Chinese text in the picture: blur every piece of it, and put its Thai in its place."""
 from difflib import SequenceMatcher
 from functools import lru_cache
+import logging
 from pathlib import Path
+import platform
 import re
 import tempfile
+import time
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -28,11 +31,34 @@ _STRIP = 0.62  # notes live above this line, the main subtitle below it
 NOTE_ZONE = _STRIP
 
 
+def _seconds(engine, image) -> float:
+    engine(image)  # the first call warms up (DirectML compiles its kernels then)
+    start = time.perf_counter()
+    engine(image)
+    return time.perf_counter() - start
+
+
 @lru_cache(maxsize=1)
 def _engine():
+    """RapidOCR on the CPU, or on the graphics card (DirectML, Windows) when that is measurably faster."""
     from rapidocr import RapidOCR
 
-    return RapidOCR(params={"Global.log_level": "error"})
+    params = {"Global.log_level": "error"}
+    cpu = RapidOCR(params=params)
+    if platform.system() != "Windows":
+        return cpu
+    try:
+        gpu = RapidOCR(params={**params, "EngineConfig.onnxruntime.use_dml": True})
+        sample = Image.new("RGB", (720, 1280), "white")
+        draw = ImageDraw.Draw(sample)
+        for row in range(6):  # strokes for the text detector to find
+            draw.rectangle((80, 200 + row * 160, 640, 240 + row * 160), fill="black")
+        image = np.asarray(sample)
+        if _seconds(gpu, image) < 0.8 * _seconds(cpu, image):
+            return gpu
+    except Exception:
+        logging.getLogger(__name__).info("OCR stays on the CPU", exc_info=True)
+    return cpu
 
 
 def _han(text: str) -> str:

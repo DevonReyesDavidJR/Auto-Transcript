@@ -137,6 +137,15 @@ def _open_browser_when_ready() -> None:
     webbrowser.open(URL)
 
 
+def _repair_onnxruntime(uv: str, app_dir: Path) -> None:
+    """onnxruntime and onnxruntime-directml install the same folder: removing the old one can take files of the new."""
+    check = [uv, "run", "python", "-c", "import onnxruntime; onnxruntime.get_available_providers()"]
+    if subprocess.run(check, cwd=str(app_dir), check=False, capture_output=True).returncode == 0:
+        return
+    print("      Dang cai lai thu vien OCR (onnxruntime-directml)...")
+    subprocess.run([uv, "sync", "--reinstall-package", "onnxruntime-directml"], cwd=str(app_dir), check=True)
+
+
 def main() -> int:
     print("==================================================")
     print("  Douyin -> Thai Subtitle Studio (Windows)")
@@ -153,6 +162,7 @@ def main() -> int:
 
         print("[3/4] Dang dong bo Python 3.12 & thu vien AI (FunASR, OpenCC, Whisper)...")
         subprocess.run([uv, "sync"], cwd=str(app_dir), check=True)
+        _repair_onnxruntime(uv, app_dir)
 
         marker = app_dir / ".venv" / ".chromium_installed"
         if not marker.is_file():
