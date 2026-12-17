@@ -178,8 +178,10 @@ def _scan_channel_sync(
     }
 
 
-def create_app(root_dir: Path | None = None) -> FastAPI:
-    paths = AppPaths(root_dir or PROJECT_ROOT)
+def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> FastAPI:
+    if data_root is None and os.environ.get("DOUYIN_THAI_DATA_ROOT"):
+        data_root = Path(os.environ["DOUYIN_THAI_DATA_ROOT"])
+    paths = AppPaths(root_dir or PROJECT_ROOT, data_root=data_root)
     paths.ensure_dirs()
     db = Database(paths.db_path)
     db.init_db()
