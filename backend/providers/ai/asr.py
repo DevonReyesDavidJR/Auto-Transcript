@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -9,6 +10,10 @@ from typing import Any
 
 from backend.models import Segment
 from backend.providers.ai.base import ASRProvider
+
+# MLX streams are per-thread: a model loaded on one thread fails on another
+# ("There is no Stream(gpu, 0) in current thread"), so all MLX work runs here.
+MLX_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx")
 
 _WHISPER_MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
 _FUNASR_MODEL_CACHE: dict[str, Any] = {}
@@ -64,7 +69,8 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
         return None
 
     repo = _MLX_REPO_MAP.get(model_size, "mlx-community/whisper-large-v3-turbo")
-    result = mlx_whisper.transcribe(
+    result = MLX_THREAD.submit(
+        mlx_whisper.transcribe,
         str(audio_path),
         path_or_hf_repo=snapshot_download(repo, local_files_only=True),
         language="zh",
@@ -73,7 +79,7 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
         word_timestamps=True,
         no_speech_threshold=0.6,
         compression_ratio_threshold=2.4,
-    )
+    ).result()
     raw_segments = result.get("segments") if isinstance(result, dict) else []
     segments: list[Segment] = []
     for raw in raw_segments or []:

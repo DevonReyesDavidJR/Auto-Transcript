@@ -38,6 +38,7 @@ def test_require_thai(monkeypatch):
         local.LocalTranslator().translate_segments([seg])
     monkeypatch.setattr(local, "_translate", lambda *args: "สวัสดี")
     assert local.translate_text("你好") == "สวัสดี"
+    assert local.translate_text("the。") == "the。"
 
 
 def test_subtitle_only_render_preserves_full_thai_text(tmp_path, monkeypatch):

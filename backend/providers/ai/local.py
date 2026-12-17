@@ -2,16 +2,14 @@
 
 from functools import lru_cache
 import re
-from threading import Lock
 import unicodedata
 
 from backend.models import Segment
-from backend.providers.ai.asr import to_simplified_chinese
+from backend.providers.ai.asr import MLX_THREAD, to_simplified_chinese
 from backend.providers.ai.base import TranslationProvider
 
 _MODEL = "translate-studio/Hunyuan-MT3-1.8B-8bit-MLX"
 _REVISION = "30ae53d9c1c7cc157c81ce999f1e38f83dd4c285"
-_lock = Lock()
 
 
 @lru_cache(maxsize=1)
@@ -30,9 +28,6 @@ def _load():
 
 
 def _translate(text: str) -> str:
-    from mlx_lm import generate
-    from mlx_lm.sample_utils import make_sampler
-
     # Tencent's documented instruction and terminology templates.
     terms = "\n".join(f"{zh} 翻译成 {th}" for zh, th in _glossary(text).items())
     instruction = f"将以下文本翻译为泰语，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}"
@@ -40,10 +35,18 @@ def _translate(text: str) -> str:
         instruction = f"参考下面的翻译：\n{terms}\n\n{instruction}"
     # The MLX conversion ships without the base model's chat template.
     prompt = f"<｜hy_begin▁of▁sentence｜><｜hy_User｜>{instruction}<｜hy_Assistant｜>"
-    with _lock:
+
+    def run():
+        # mlx_lm makes its stream at import, so import on the MLX thread too.
+        from mlx_lm import generate
+        from mlx_lm.sample_utils import make_sampler
+
         model, tokenizer = _load()
         return generate(model, tokenizer, prompt=prompt, max_tokens=256, verbose=False,
                         sampler=make_sampler(temp=0.0, top_p=0.9)).strip()
+
+    # One worker thread also serializes calls, replacing the old lock.
+    return MLX_THREAD.submit(run).result()
 
 
 # Match complete dish names or ingredient lists only. Partial replacements
@@ -136,6 +139,8 @@ def _culinary_phrase(text: str) -> str | None:
 
 def translate_text(text: str) -> str:
     text = to_simplified_chinese(text)
+    if not re.search("[一-鿿]", text):
+        return text  # Nothing Chinese to translate (ASR noise like 'the。', numbers).
     translated = _culinary_phrase(text) or _translate(text)
     translated = unicodedata.normalize("NFC", translated).replace("ํา", "ำ")
     if not re.search("[ก-ฮ]", translated) or re.search("[一-鿿\ufffd]", translated):
