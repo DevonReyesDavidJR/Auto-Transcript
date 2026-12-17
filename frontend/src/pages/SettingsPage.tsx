@@ -709,7 +709,7 @@ function VersionSection() {
 
   let result = ''
   if (checked && status) {
-    if (status.newer) result = `Có bản mới ${status.latest}`
+    if (status.newer) result = status.state === 'ready' ? `Bản ${status.latest} đã tải xong: bấm Khởi động lại ở thanh trên cùng` : `Có bản mới ${status.latest}, đang tải về`
     else if (status.message) result = status.message
     else result = 'Đã là bản mới nhất'
   }

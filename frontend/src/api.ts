@@ -89,7 +89,7 @@ export interface VisionJudgeCheck {
   pull_command: string
 }
 
-export type UpdateState = 'idle' | 'downloading' | 'waiting' | 'installing' | 'error'
+export type UpdateState = 'idle' | 'downloading' | 'ready' | 'waiting' | 'installing' | 'error'
 
 export interface UpdateStatus {
   current: string
@@ -100,6 +100,7 @@ export interface UpdateStatus {
   state: UpdateState
   progress: number
   message: string
+  install_requested: boolean
 }
 
 export interface LegacyLocation {
