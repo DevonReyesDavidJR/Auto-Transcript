@@ -87,10 +87,16 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$($env:TAG.TrimStart('v'))" packaging\windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           $dir = Join-Path $env:RUNNER_TEMP "Cài thử\Douyin Thai"
-          $setup = Start-Process dist\DouyinThaiSubtitles-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$dir`"" -Wait -PassThru
+          # Quoted as a whole, as the updater's subprocess.list2cmdline does: "/DIR=C:\...\Cài thử\Douyin Thai".
+          # Wait for Setup alone: -Wait would also wait for the app a silent install opens (first run, ~3 GB).
+          $setup = Start-Process dist\DouyinThaiSubtitles-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "`"/DIR=$dir`"" -PassThru
+          $null = $setup.Handle  # keep the handle, or ExitCode reads empty after the exit
+          $setup.WaitForExit()
           if ($setup.ExitCode -ne 0) { throw "Setup failed with exit code $($setup.ExitCode)" }
           if (-not (Test-Path (Join-Path $dir "launcher\DouyinThaiSubtitles.exe"))) { throw "Launcher not installed" }
           Start-Sleep -Seconds 5
+          # Stop the app Setup opened and everything it started (uv, python, the server) from the test install.
+          Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue
           Get-Process DouyinThaiSubtitles -ErrorAction SilentlyContinue | Stop-Process -Force
 
       - uses: actions/upload-artifact@v4
