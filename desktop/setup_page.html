@@ -30,6 +30,9 @@
   .problem p { margin: 0 0 12px; overflow-wrap: anywhere; }
   button { font: inherit; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--fg); cursor: pointer; margin-right: 8px; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .update { margin: 0 0 24px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .update p { margin: 0; flex: 1; overflow-wrap: anywhere; }
+  .update button { margin: 0; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -37,6 +40,10 @@
 <main>
   <h1>Douyin → Thai Studio</h1>
   <p class="lead">Đang chuẩn bị ứng dụng. Lần đầu có thể mất vài phút.</p>
+  <section class="update" id="update" hidden>
+    <p id="update-text"></p>
+    <button class="primary" type="button" id="update-button" onclick="update()">Cập nhật và khởi động lại</button>
+  </section>
   <ol id="steps"></ol>
   <section class="current" id="current">
     <div class="bar" id="bar"><div></div></div>
@@ -75,6 +82,20 @@
     document.getElementById("message").textContent = state.message || "";
     document.getElementById("problem").hidden = !failed;
     document.getElementById("error").textContent = state.error || "";
+    var up = state.update;
+    document.getElementById("update").hidden = !up;
+    if (up) {
+      var text = up.message;
+      if (up.state === "downloading" && typeof up.progress === "number") text += " " + Math.round(up.progress * 100) + "%";
+      document.getElementById("update-text").textContent = text;
+      var button = document.getElementById("update-button");
+      button.hidden = up.state === "downloading" || up.state === "installing";
+      button.textContent = up.state === "error" ? "Thử lại cập nhật" : "Cập nhật và khởi động lại";
+    }
+  }
+  function update() {
+    document.getElementById("update-button").hidden = true;
+    if (window.pywebview) window.pywebview.api.update();
   }
   function retry() {
     document.getElementById("problem").hidden = true;

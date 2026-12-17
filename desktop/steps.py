@@ -35,6 +35,17 @@ class Step:
     run: Callable[[Layout, Report], None]
 
 
+_RUNNING: set[subprocess.Popen] = set()  # step commands in flight, so closing the window can stop them
+
+
+def kill_running() -> None:
+    for proc in list(_RUNNING):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
 STALLED = -2  # run_streaming's exit code when a command printed nothing for `idle_timeout` seconds
 MODEL_IDLE_TIMEOUT = 600.0
 
@@ -52,6 +63,15 @@ def run_streaming(
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace",
     ) as proc:
+        _RUNNING.add(proc)
+        try:
+            return _pump(proc, on_line, idle_timeout)
+        finally:
+            _RUNNING.discard(proc)
+
+
+def _pump(proc: subprocess.Popen, on_line: Callable[[str], None], idle_timeout: float | None) -> int:
+    if True:
         assert proc.stdout is not None
         if idle_timeout is None:
             for line in proc.stdout:

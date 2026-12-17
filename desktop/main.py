@@ -26,7 +26,8 @@ if __package__ in (None, ""):  # run as a script (PyInstaller entry point): make
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from desktop.layout import Layout, child_env, default_root
-from desktop.steps import CREATE_NO_WINDOW, Step, steps as first_run_steps
+from desktop import update as updates
+from desktop.steps import CREATE_NO_WINDOW, Step, download_file, kill_running, steps as first_run_steps
 
 TITLE = "Douyin → Thai Studio"
 ALREADY_OPEN = "Douyin → Thai Studio đang mở ở một cửa sổ khác."
@@ -143,6 +144,74 @@ def open_folder(path: Path) -> None:
         subprocess.Popen(["xdg-open", str(path)])
 
 
+class LauncherUpdate:
+    """Update from the setup page, before Python and the app's libraries exist (the server's banner
+    takes over once the app is open). Same installer and command as the server's updater."""
+
+    def __init__(
+        self,
+        layout: Layout,
+        current: str,
+        system: str,
+        *,
+        fetch: Callable[[], dict[str, Any]] = updates.latest_release,
+        download: Callable[..., None] = download_file,
+        spawn: Popen = subprocess.Popen,
+        pid: int | None = None,
+        bundle: Path | None = None,
+    ):
+        self.layout = layout
+        self.current = current
+        self.system = system
+        self._fetch = fetch
+        self._download = download
+        self._spawn = spawn
+        self._pid = pid
+        self._bundle = bundle
+        self._release: dict[str, Any] | None = None
+        self.view: dict[str, Any] | None = None
+
+    def check(self) -> None:
+        try:
+            release = self._fetch()
+        except Exception as exc:  # offline, rate limit: the setup page just shows no offer
+            _log(self.layout, f"update check failed: {exc!r}")
+            return
+        latest = str(release.get("tag_name") or "")
+        if updates.is_newer(latest, self.current) and updates.asset_url(release, self.system):
+            self._release = release
+            self.view = {"latest": latest, "state": "available", "progress": None, "message": f"Có bản mới {latest}"}
+
+    def install(self, report: Callable[[], None]) -> bool:
+        """Download the installer and start it; True once it runs (the caller then closes the app)."""
+        if self._release is None or self.view is None:
+            return False
+        latest = self.view["latest"]
+        url = updates.asset_url(self._release, self.system)
+        name = updates.asset_name(self.system)
+        assert url is not None and name is not None
+        installer = self.layout.root / "cache" / "updates" / name
+
+        def progress(fraction: float | None, message: str) -> None:
+            self.view = {"latest": latest, "state": "downloading", "progress": fraction, "message": f"Đang tải bản {latest}…"}
+            report()
+
+        try:
+            progress(None, "")
+            self._download(url, installer, progress)
+            pid = self._pid if self._pid is not None else os.getpid()
+            command = updates.install_command(self.system, installer, self.layout.root, self._bundle, pid)
+            updates.spawn_installer(self._spawn, self.system, command)
+        except Exception as exc:
+            _log(self.layout, f"update failed: {exc!r}")
+            self.view = {"latest": latest, "state": "error", "progress": None, "message": f"Cập nhật không thành công: {exc}"}
+            report()
+            return False
+        self.view = {"latest": latest, "state": "installing", "progress": 1.0, "message": "Đang khởi động lại để cập nhật…"}
+        report()
+        return True
+
+
 class Session:
     """Runs the steps on the setup page, then the server in the window; "Thử lại" runs it all again."""
 
@@ -178,6 +247,7 @@ class Session:
         self._message = ""
         self._error: str | None = None
         self._last_render = 0.0
+        self.updater: LauncherUpdate | None = None
 
     # The page ----------------------------------------------------------------------------
     def state(self) -> dict[str, Any]:
@@ -187,6 +257,7 @@ class Session:
             "progress": self._progress,
             "message": self._message,
             "error": self._error,
+            "update": self.updater.view if self.updater is not None else None,
         }
 
     def render(self, force: bool = True) -> None:
@@ -284,6 +355,20 @@ class Session:
         self._fail(f"Máy chủ đã dừng (mã {code}). Xem logs/server.log.")
         return "error"
 
+    def check_updates(self) -> None:
+        if self.updater is not None:
+            self.updater.check()
+            if self.updater.view is not None and self._on_page:
+                self.render()
+
+    def install_update(self) -> None:
+        if self.updater is None:
+            return
+        if self.updater.install(lambda: self.render() if self._on_page else None):
+            # The Mac install script waits for this process; the Windows installer relaunches the app.
+            self.close()
+            self.window.destroy()
+
     def retry(self) -> None:
         self.stop_server()
         self.start(wait=True)  # a run that is just ending (its server crashed) must not swallow the click
@@ -298,6 +383,7 @@ class Session:
     def close(self) -> None:
         self._closing = True
         self.stop_server()
+        kill_running()  # a download or uv sync in flight must not outlive the window
 
 
 class JsApi:
@@ -313,6 +399,10 @@ class JsApi:
     def open_logs(self) -> None:
         if self._session is not None:
             self._session.open_logs()
+
+    def update(self) -> None:
+        if self._session is not None:
+            _thread(self._session.install_update)
 
 
 def _log(layout: Layout, text: str) -> None:
@@ -428,8 +518,13 @@ def run_app(layout: Layout, payload: Path, notify: Callable[[str], None], gui: C
 
     def started(window: Any) -> None:
         s = Session(layout, first_run_steps(layout.system, payload), window, port=free_port())
+        s.updater = LauncherUpdate(
+            layout, launcher_version(payload), layout.system,
+            bundle=app_bundle(Path(sys.executable)) if layout.system == "Darwin" else None,
+        )
         api._session = s
         session.append(s)
+        _thread(s.check_updates)
         s.start()
 
     def closed() -> None:
@@ -440,7 +535,7 @@ def run_app(layout: Layout, payload: Path, notify: Callable[[str], None], gui: C
         steps_preview = first_run_steps(layout.system, payload)
         initial = {
             "steps": [{"key": s.key, "label": LABELS.get(s.key, s.label), "state": "pending"} for s in steps_preview],
-            "current": None, "progress": None, "message": "", "error": None,
+            "current": None, "progress": None, "message": "", "error": None, "update": None,
         }
         gui(setup_page(initial), api, started, closed)
     finally:
@@ -534,6 +629,13 @@ def _tail(path: Path, lines: int = 40) -> str:
 
 
 # --- entry point ------------------------------------------------------------------------------
+
+def launcher_version(payload: Path) -> str:
+    try:
+        return (payload / "app" / "VERSION").read_text(encoding="utf-8").strip() or "dev"
+    except OSError:
+        return "dev"
+
 
 def payload_dir(explicit: Path | None) -> Path:
     if getattr(sys, "frozen", False):

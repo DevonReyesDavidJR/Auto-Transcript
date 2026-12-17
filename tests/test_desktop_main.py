@@ -326,3 +326,104 @@ def test_setup_page_has_the_vietnamese_controls():
     html = main_mod.setup_page({"steps": [], "current": None, "progress": None, "message": "", "error": None})
     assert "Thử lại" in html and "Mở thư mục log" in html
     assert "function render" in html
+
+
+# --- updating from the setup page ---------------------------------------------------------------
+
+from desktop import update as update_mod  # noqa: E402
+
+
+def _release(tag="v9.9.9"):
+    return {
+        "tag_name": tag,
+        "assets": [{"name": update_mod.WINDOWS_ASSET, "browser_download_url": "https://example.test/setup.exe"}],
+    }
+
+
+def make_updater(layout, fetch=None, download=None, spawn=None, current="v1.2.11"):
+    def fake_download(url, dest, report):
+        report(0.5, "Đang tải")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"setup")
+
+    return main_mod.LauncherUpdate(
+        layout, current, "Windows",
+        fetch=fetch or (lambda: _release()),
+        download=download or fake_download,
+        spawn=spawn or (lambda cmd, **kw: None),
+        pid=4242,
+    )
+
+
+def test_setup_page_offers_a_newer_version(tmp_path):
+    session, window, layout = make_session(tmp_path, FakePopen(), start_thread=Deferred())
+    session.updater = make_updater(layout)
+    session.check_updates()
+    update = window.last_state()["update"]
+    assert update == {"latest": "v9.9.9", "state": "available", "progress": None, "message": "Có bản mới v9.9.9"}
+
+
+@pytest.mark.parametrize("fetch", [lambda: _release("v1.2.11"), lambda: (_ for _ in ()).throw(OSError("offline"))])
+def test_no_offer_when_up_to_date_or_offline(tmp_path, fetch):
+    session, window, layout = make_session(tmp_path, FakePopen(), start_thread=Deferred())
+    session.updater = make_updater(layout, fetch=fetch)
+    session.check_updates()
+    assert session.state()["update"] is None
+
+
+def test_update_button_installs_and_closes_the_window(tmp_path):
+    spawned = []
+    proc = FakeProc()
+    session, window, layout = make_session(tmp_path, FakePopen(proc), start_thread=Deferred())
+    session.start()  # server running
+    session.updater = make_updater(layout, spawn=lambda cmd, **kw: spawned.append((cmd, kw)))
+    session.check_updates()
+    session.install_update()
+    installer = layout.root / "cache" / "updates" / update_mod.WINDOWS_ASSET
+    assert installer.read_bytes() == b"setup"
+    assert spawned[0][0] == update_mod.install_command("Windows", installer, layout.root, None, 4242)
+    assert proc.terminated
+    assert window.destroyed
+
+
+def test_failed_update_download_says_so_and_keeps_the_window(tmp_path):
+    def broken(url, dest, report):
+        raise OSError("mất mạng")
+
+    session, window, layout = make_session(tmp_path, FakePopen(), start_thread=Deferred())
+    session.updater = make_updater(layout, download=broken)
+    session.check_updates()
+    session.install_update()
+    update = window.last_state()["update"]
+    assert update["state"] == "error" and "mất mạng" in update["message"]
+    assert not window.destroyed
+
+
+def test_setup_page_has_the_update_button():
+    html = main_mod.setup_page({"steps": [], "current": None, "progress": None, "message": "", "error": None, "update": None})
+    assert "Cập nhật và khởi động lại" in html and "pywebview.api.update()" in html
+
+
+def test_closing_stops_a_running_step_command(tmp_path):
+    import sys
+
+    from desktop import steps as steps_mod
+
+    done = threading.Event()
+    result = []
+
+    def run():
+        result.append(steps_mod.run_streaming(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            cwd=str(tmp_path), env=None, creationflags=0, on_line=lambda line: None,
+        ))
+        done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    for _ in range(50):
+        if steps_mod._RUNNING:
+            break
+        threading.Event().wait(0.1)
+    steps_mod.kill_running()
+    assert done.wait(10)
+    assert result[0] != 0
