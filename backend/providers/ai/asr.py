@@ -184,6 +184,43 @@ def _speech_cues(chars: list[_Char]) -> list[Segment]:
     return segments
 
 
+def _is_funasr_model_dir(path: Path) -> bool:
+    return (path / "configuration.json").is_file() or (
+        (path / "config.yaml").is_file() and (path / "model.pt").is_file()
+    )
+
+
+def _funasr_model_dir(alias: str) -> tuple[str, str]:
+    """Download a FunASR model and return (local_dir, hub), trying HuggingFace then ModelScope.
+
+    FunASR swallows download errors and then fails with a misleading
+    "model 'ct-punc' is not registered", so models are fetched here first
+    and a failure reports what actually went wrong.
+    """
+    from funasr.download.name_maps_from_hub import name_maps_hf, name_maps_ms
+
+    errors: list[str] = []
+    try:
+        from huggingface_hub import snapshot_download as hf_download
+
+        path = Path(hf_download(name_maps_hf.get(alias, alias)))
+        if _is_funasr_model_dir(path):
+            return str(path), "hf"
+        errors.append(f"HuggingFace: incomplete model folder {path}")
+    except Exception as exc:  # network, auth, interrupted download, ...
+        errors.append(f"HuggingFace: {exc}")
+    try:
+        from modelscope.hub.snapshot_download import snapshot_download as ms_download
+
+        path = Path(ms_download(name_maps_ms.get(alias, alias)))
+        if _is_funasr_model_dir(path):
+            return str(path), "ms"
+        errors.append(f"ModelScope: incomplete model folder {path}")
+    except Exception as exc:
+        errors.append(f"ModelScope: {exc}")
+    raise RuntimeError(f"Could not download FunASR model '{alias}'. " + " | ".join(errors))
+
+
 class FunASRParaformer(ASRProvider):
     """Alibaba FunASR Paraformer-zh + FSMN-VAD + CT-Punc for highest-accuracy Mandarin ASR."""
 
@@ -198,12 +235,16 @@ class FunASRParaformer(ASRProvider):
             if isinstance(AutoModel, type) and self.model_name in _FUNASR_MODEL_CACHE:
                 self._model = _FUNASR_MODEL_CACHE[self.model_name]
             else:
+                model_dir, model_hub = _funasr_model_dir(self.model_name)
+                vad_dir, vad_hub = _funasr_model_dir("fsmn-vad")
+                punc_dir, punc_hub = _funasr_model_dir("ct-punc")
                 self._model = AutoModel(
-                    model=self.model_name,
-                    vad_model="fsmn-vad",
-                    vad_kwargs={"max_single_segment_time": 6000},
-                    punc_model="ct-punc",
-                    hub="hf",
+                    model=model_dir,
+                    hub=model_hub,
+                    vad_model=vad_dir,
+                    vad_kwargs={"max_single_segment_time": 6000, "hub": vad_hub},
+                    punc_model=punc_dir,
+                    punc_kwargs={"hub": punc_hub},
                     disable_update=True,
                 )
                 if isinstance(AutoModel, type):
