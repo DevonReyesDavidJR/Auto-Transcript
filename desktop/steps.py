@@ -162,15 +162,74 @@ def steps(system: str, payload: Path, run_cmd: RunCmd = run_streaming, download:
         marker = synced_marker(layout)
         return layout.venv_python.is_file() and marker is not None and marker.is_file()
 
+    def real_python(layout: Layout) -> Path:
+        """Newest installed 3.12 patch folder. uv also makes a `cpython-3.12-…` junction (symlink on the
+        Mac); Windows refuses to follow a junction a normal user made ("untrusted mount point",
+        os error 448), so the venv is built on the real folder instead."""
+        found: list[tuple[tuple[int, ...], Path]] = []
+        for folder in layout.python_dir.glob("cpython-3.12.*"):
+            if folder.is_symlink() or os.path.isjunction(folder) or not folder.is_dir():
+                continue
+            patch = folder.name.split("-")[1]
+            exe = folder / "python.exe" if windows else folder / "bin" / "python3"
+            if exe.is_file() and all(part.isdigit() for part in patch.split(".")):
+                found.append((tuple(int(part) for part in patch.split(".")), exe))
+        if not found:
+            raise RuntimeError(f"Không tìm thấy Python 3.12 trong {layout.python_dir}")
+        return max(found)[1]
+
+    def python_version(exe: Path) -> str:
+        folder = exe.parent if windows else exe.parent.parent
+        return folder.name.split("-")[1]
+
+    def drop_minor_version_links(layout: Layout) -> None:
+        for link in layout.python_dir.glob("cpython-3.12-*"):
+            if link.is_symlink() or os.path.isjunction(link):
+                try:
+                    os.unlink(link)
+                except OSError:
+                    os.rmdir(link)  # a junction; rmdir removes the link, not its target
+
+    def drop_venv_not_built_on(layout: Layout, python: Path) -> None:
+        cfg = layout.venv / "pyvenv.cfg"
+        if not cfg.is_file():
+            return
+        home = next((line.split("=", 1)[1].strip() for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines()
+                     if line.split("=", 1)[0].strip() == "home"), "")
+        real_home = python.parent
+        if os.path.normcase(os.path.normpath(home)) not in {
+            os.path.normcase(os.path.normpath(str(real_home))),
+            os.path.normcase(os.path.normpath(str(real_home.parent))),
+        }:
+            report_line = f"Rebuilding venv: it was made from {home or 'an unknown Python'}\n"
+            _append_log(layout, report_line)
+            shutil.rmtree(layout.venv)
+
     def libraries_run(layout: Layout, report: Report) -> None:
+        report(None, "Đang cài Python")
+        drop_minor_version_links(layout)
+        code, last = call(layout, [layout.uv, "python", "install", "3.12"], report)
+        drop_minor_version_links(layout)
+        try:
+            python = real_python(layout)
+        except RuntimeError:
+            if code != 0:
+                raise RuntimeError(last or f"uv python install thất bại (mã {code})") from None
+            raise
+        if code != 0:
+            # Python itself is there; uv only tripped over its own minor-version link.
+            _append_log(layout, f"uv python install exited {code} ({last}); using {python}\n")
+        drop_venv_not_built_on(layout, python)
+        # An exact patch version keeps uv from pointing the venv back at the minor-version link.
+        version = python_version(python)
         report(None, "Đang cài thư viện")
-        check(layout, [layout.uv, "sync", "--frozen", "--no-dev"], report, "uv sync")
+        check(layout, [layout.uv, "sync", "--frozen", "--no-dev", "--python", version], report, "uv sync")
         if windows:
             # onnxruntime and onnxruntime-directml install the same folder: swapping one for the other can break it.
             probe = [layout.venv_python, "-c", "import onnxruntime; onnxruntime.get_available_providers()"]
             if call(layout, probe, report)[0] != 0:
                 report(None, "Đang cài lại thư viện OCR (onnxruntime-directml)")
-                check(layout, [layout.uv, "sync", "--frozen", "--no-dev", "--reinstall-package", "onnxruntime-directml"], report, "uv sync")
+                check(layout, [layout.uv, "sync", "--frozen", "--no-dev", "--python", version, "--reinstall-package", "onnxruntime-directml"], report, "uv sync")
         for old in layout.runtime.glob("synced-*"):
             old.unlink()
         marker = synced_marker(layout)

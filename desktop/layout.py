@@ -87,6 +87,8 @@ def child_env(layout: Layout, base: Mapping[str, str]) -> dict[str, str]:
     env.update({
         "UV_PYTHON_INSTALL_DIR": str(layout.python_dir),
         "UV_PYTHON_PREFERENCE": "only-managed",
+        "UV_PYTHON_INSTALL_BIN": "0",
+        "UV_PYTHON_INSTALL_REGISTRY": "0",
         "UV_CACHE_DIR": str(layout.cache),
         "UV_PROJECT_ENVIRONMENT": str(layout.venv),
         "HF_HOME": str(layout.models / "huggingface"),

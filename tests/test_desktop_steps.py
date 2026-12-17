@@ -96,11 +96,11 @@ def test_root_with_spaces_and_vietnamese_reaches_subprocesses_intact(tmp_path):
     layout = Layout(root, system="Windows")
     run = FakeRun()
     libraries = by_key(steps("Windows", make_payload(tmp_path, "1.0.0", "Windows"), run_cmd=run, download=no_download))["libraries"]
-    layout.app.mkdir(parents=True)
-    (layout.app / "VERSION").write_text("1.0.0", encoding="utf-8")
+    _ready_app(layout)
     libraries.run(layout, noop_report)
     sync = run.find("sync --frozen")[0]
     assert sync["args"][0] == str(layout.uv)
+    assert sync["args"][sync["args"].index("--python") + 1] == "3.12.16"
     assert sync["cwd"] == str(layout.app)
     assert sync["env"]["UV_PROJECT_ENVIRONMENT"] == str(root / "runtime" / "venv")
     assert sync["creationflags"] == 0x08000000
@@ -137,6 +137,18 @@ def test_payload_is_replaced_only_when_version_changes(tmp_path):
 def _ready_app(layout: Layout, version: str = "1.0.0") -> None:
     layout.app.mkdir(parents=True, exist_ok=True)
     (layout.app / "VERSION").write_text(version, encoding="utf-8")
+    _installed_python(layout, "3.12.16")
+
+
+def _installed_python(layout: Layout, version: str) -> Path:
+    """What `uv python install` leaves: a real folder per patch version."""
+    if layout.system == "Windows":
+        exe = layout.python_dir / f"cpython-{version}-windows-x86_64-none" / "python.exe"
+    else:
+        exe = layout.python_dir / f"cpython-{version}-macos-aarch64-none" / "bin" / "python3"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_bytes(b"")
+    return exe
 
 
 def _make_venv_python(layout: Layout) -> None:
@@ -154,7 +166,9 @@ def test_libraries_step_repairs_onnxruntime_on_windows(tmp_path):
     assert check["args"][0] == str(layout.venv_python)
     repair = run.find("--reinstall-package onnxruntime-directml")
     assert len(repair) == 1
-    assert repair[0]["args"] == [str(layout.uv), "sync", "--frozen", "--no-dev", "--reinstall-package", "onnxruntime-directml"]
+    assert repair[0]["args"] == [str(layout.uv), "sync", "--frozen", "--no-dev",
+        "--python", "3.12.16",
+        "--reinstall-package", "onnxruntime-directml"]
     _make_venv_python(layout)
     assert step.done(layout)
 
@@ -173,7 +187,10 @@ def test_libraries_step_has_no_onnxruntime_check_on_the_mac(tmp_path):
     _ready_app(layout)
     run = FakeRun()
     by_key(steps("Darwin", tmp_path / "payload", run_cmd=run, download=no_download))["libraries"].run(layout, noop_report)
-    assert [c["args"][1:] for c in run.calls] == [["sync", "--frozen", "--no-dev"]]
+    assert [c["args"][1:] for c in run.calls] == [
+        ["python", "install", "3.12"],
+        ["sync", "--frozen", "--no-dev", "--python", "3.12.16"],
+    ]
     assert run.calls[0]["creationflags"] == 0
 
 
@@ -365,3 +382,73 @@ def test_download_names_itself_and_falls_back_to_curl(tmp_path, monkeypatch):
     assert seen["curl"][0] == "/usr/bin/curl" and "https://example.test/ffmpeg.zip" in seen["curl"]
     assert dest.read_bytes() == b"zip"
     assert not dest.with_name("ffmpeg.zip.part").exists()
+
+
+def test_venv_uses_the_real_python_folder_not_the_minor_version_link(tmp_path):
+    # Windows refuses to follow uv's 3.12 junction for a normal user ("untrusted mount point", os error 448).
+    layout = Layout(tmp_path / "root", system="Windows")
+    _ready_app(layout)
+    newest = _installed_python(layout, "3.12.18")
+    _installed_python(layout, "3.12.9")
+    link = layout.python_dir / "cpython-3.12-windows-x86_64-none"
+    (link / "python.exe").parent.mkdir(parents=True)  # stands in for the junction
+    (link / "python.exe").write_bytes(b"")
+    # A venv made earlier through the link is thrown away; its packages come back from the uv cache.
+    layout.venv.mkdir(parents=True)
+    (layout.venv / "pyvenv.cfg").write_text(f"home = {link}\nversion_info = 3.12.16\n", encoding="utf-8")
+    run = FakeRun()
+    by_key(steps("Windows", tmp_path / "payload", run_cmd=run, download=no_download))["libraries"].run(layout, noop_report)
+    sync = run.find("sync --frozen")[0]["args"]
+    assert sync[sync.index("--python") + 1] == "3.12.18"
+    assert newest.is_file()
+    assert not (layout.venv / "pyvenv.cfg").exists()
+
+
+def test_venv_made_from_the_real_folder_is_kept(tmp_path):
+    layout = Layout(tmp_path / "root", system="Windows")
+    _ready_app(layout)
+    exe = layout.python_dir / "cpython-3.12.16-windows-x86_64-none" / "python.exe"
+    layout.venv.mkdir(parents=True)
+    (layout.venv / "pyvenv.cfg").write_text(f"home = {exe.parent}\n", encoding="utf-8")
+    by_key(steps("Windows", tmp_path / "payload", run_cmd=FakeRun(), download=no_download))["libraries"].run(layout, noop_report)
+    assert (layout.venv / "pyvenv.cfg").exists()
+
+
+def test_env_keeps_uv_python_out_of_the_user_profile(tmp_path):
+    env = child_env(Layout(tmp_path / "root", system="Windows"), {})
+    assert env["UV_PYTHON_INSTALL_BIN"] == "0"
+    assert env["UV_PYTHON_INSTALL_REGISTRY"] == "0"
+
+
+def test_minor_version_link_is_removed_after_install(tmp_path):
+    layout = Layout(tmp_path / "root", system="Darwin")
+    _ready_app(layout)
+    real = layout.python_dir / "cpython-3.12.16-macos-aarch64-none"
+    link = layout.python_dir / "cpython-3.12-macos-aarch64-none"
+    try:
+        os.symlink(real, link, target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot create symlinks here")
+    by_key(steps("Darwin", tmp_path / "payload", run_cmd=FakeRun(), download=no_download))["libraries"].run(layout, noop_report)
+    assert not os.path.lexists(link)
+    assert (real / "bin" / "python3").is_file()
+
+
+def test_python_install_tripping_on_the_link_still_uses_the_installed_python(tmp_path):
+    layout = Layout(tmp_path / "root", system="Windows")
+    _ready_app(layout)
+    run = FakeRun({"python install": (2, ["error: failed to query metadata of symlink (os error 448)"])})
+    step = by_key(steps("Windows", tmp_path / "payload", run_cmd=run, download=no_download))["libraries"]
+    step.run(layout, noop_report)
+    assert run.find("sync --frozen")
+
+
+def test_python_install_failing_with_no_python_is_an_error(tmp_path):
+    layout = Layout(tmp_path / "root", system="Windows")
+    layout.app.mkdir(parents=True)
+    (layout.app / "VERSION").write_text("1.0.0", encoding="utf-8")
+    run = FakeRun({"python install": (2, ["error: connection reset"])})
+    step = by_key(steps("Windows", tmp_path / "payload", run_cmd=run, download=no_download))["libraries"]
+    with pytest.raises(RuntimeError, match="connection reset"):
+        step.run(layout, noop_report)
+    assert not run.find("sync --frozen")
