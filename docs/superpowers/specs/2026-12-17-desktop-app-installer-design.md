@@ -19,8 +19,8 @@ Libraries and models end up in about six places on the system drive:
 
 The owner wants one real app: installed from a setup file, opened from an icon, in its own window (not a
 browser, no console), with everything it needs in one folder, and a one-click update whenever a new
-version is released. **Only the owner uses it**: a Windows PC at home (RTX 3060 Ti) and a Mac at work
-(chip not stated, so both Mac builds ship).
+version is released. **Only the owner uses it**: a Windows PC at home (RTX 3060 Ti) and a Mac M2 at
+work.
 
 This spec covers the app shell, installers, one-folder layout and self-update. The UI redesign is a
 separate spec that comes after this one and runs inside this shell.
@@ -34,8 +34,8 @@ separate spec that comes after this one and runs inside this shell.
    - Windows: `DouyinThaiSubtitles-Setup.exe`. Per-user install (no admin prompt). The setup lets the
      owner pick the folder (default `%LOCALAPPDATA%\Programs\DouyinThaiSubtitles`), creates Start menu
      and Desktop shortcuts, and registers an uninstaller under Windows "Apps".
-   - Mac: `DouyinThaiSubtitles-mac-apple-silicon.dmg` and `DouyinThaiSubtitles-mac-intel.dmg`. Drag the
-     app to Applications.
+   - Mac: `DouyinThaiSubtitles-mac.dmg` for Apple Silicon (the owner's Mac is an M2). Drag the app to
+     Applications.
    - Light installers (target ≤ 200 MB). Everything heavy is downloaded on first run.
 3. **One folder.** Everything the app downloads or writes lives under one root:
    - Windows: the folder chosen in setup.
@@ -78,11 +78,12 @@ separate spec that comes after this one and runs inside this shell.
      interrupts a job.
 6. **Moving off the old install.** On first run on Windows, if `%LOCALAPPDATA%\DouyinThaiSubtitles\data`
    exists and `<root>/data` has no database, the app copies the old data in (videos, database,
-   settings), and keeps the old copy until the owner removes it. Settings then lists the old locations
+   settings), and keeps the old copy until the owner removes it. The Mac starts with empty data (owner's
+   decision: nothing on the Mac to keep). Settings then lists the old locations
    from the table above that this app used, with their sizes, and a "Xoá" button for each (asks to
    confirm). Nothing is deleted without the owner's click.
 7. **Release.** Every merge into `feature/douyin-series-v2` keeps producing one release (patch bump, as
-   now), now with three assets: the Windows setup and the two Mac `.dmg` files. The release page says how
+   now), now with two assets: the Windows setup and the Mac `.dmg`. The release page says how
    to get past the first-open warning on each OS (see Constraints). The version is written into
    `app/VERSION` at build time.
 
@@ -95,7 +96,7 @@ separate spec that comes after this one and runs inside this shell.
 - Downloading only the changed files of the app code on update (the setup is small; libraries already
   update incrementally through uv).
 - The UI redesign (next spec).
-- Linux.
+- Linux, and Intel Macs (torch 2.8 in `uv.lock` has no Intel Mac wheel).
 
 ## Anti-goals
 
@@ -136,6 +137,7 @@ separate spec that comes after this one and runs inside this shell.
 
 - Approach 1 (pywebview).
 - Light installer, download on first run (only the owner installs, on two machines with good internet).
+- Mac: Apple Silicon only (M2); no data to carry over from the Mac checkout.
 - The repository becomes **public** so the app can read releases without a token. A scan of the whole
   history found no keys, cookies or passwords. Old commits carry an author address containing the
   owner's Mac host name; that becomes visible.
@@ -149,4 +151,6 @@ separate spec that comes after this one and runs inside this shell.
 - How the update check talks to GitHub (unauthenticated REST, with caching to stay under its rate
   limit), and the exact wording of the banner beyond the strings above.
 - Whether the first-run screen is a page served by the launcher or a page in the existing UI.
-- The macOS runner labels for Apple Silicon and Intel builds.
+- The macOS runner for the Apple Silicon build.
+- How the backend's code root (`<root>/app`, where `frontend/dist` is served from) is split from its data
+  root (`<root>/data`); today both come from `AppPaths.root`.
