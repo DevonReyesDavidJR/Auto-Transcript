@@ -4,9 +4,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from backend.api.app import create_app
-from backend.db import Database
 from backend.legacy import legacy_locations, remove_location
-from backend.models import DouyinVideoMeta
 
 
 def _env(tmp_path: Path) -> dict[str, str]:
@@ -43,19 +41,6 @@ def test_remove_deletes_only_that_folder(tmp_path):
     assert (home / ".cache" / "huggingface").exists()
     with pytest.raises(KeyError):
         remove_location("data", env, home, tmp_path / "root")
-
-
-def test_move_paths_rewrites_stored_video_paths(tmp_path):
-    db = Database(tmp_path / "app.db")
-    db.init_db()
-    vid = db.upsert_video(DouyinVideoMeta(douyin_id="1", title="t", like_count=1, duration_sec=1.0,
-                                          cover_url="", video_url=""))
-    old, new = tmp_path / "old" / "data", tmp_path / "new" / "data"
-    db.update_video_status(vid, "exported", raw_path=str(old / "raw" / "1.mp4"), output_path="/elsewhere/1.mp4")
-    assert db.move_paths(str(old), str(new)) == 1
-    video = db.get_video(vid)
-    assert video.raw_path == str(new / "raw" / "1.mp4")
-    assert video.output_path == "/elsewhere/1.mp4"
 
 
 def test_api_lists_and_removes_only_inside_the_desktop_app(tmp_path, monkeypatch):

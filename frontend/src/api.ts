@@ -89,6 +89,28 @@ export interface VisionJudgeCheck {
   pull_command: string
 }
 
+export type UpdateState = 'idle' | 'downloading' | 'waiting' | 'installing' | 'error'
+
+export interface UpdateStatus {
+  current: string
+  latest: string | null
+  newer: boolean
+  notes: string
+  can_install: boolean
+  state: UpdateState
+  progress: number
+  message: string
+}
+
+export interface LegacyLocation {
+  key: string
+  label: string
+  path: string
+  size_bytes: number
+}
+
+export const RELEASES_URL = 'https://github.com/DevonReyesDavidJR/Auto-Transcript/releases/latest'
+
 export interface Channel {
   id: number
   name: string
@@ -221,6 +243,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(res.status, detail)
   }
 
+  if (res.status === 204) return undefined as T
   return res.json() as Promise<T>
 }
 
@@ -342,6 +365,11 @@ export const api = {
     request<VisionJudgeCheck>(
       `/api/vision-judge/check?model=${encodeURIComponent(model)}&base_url=${encodeURIComponent(baseUrl)}`,
     ),
+  getUpdate: (refresh = false) => request<UpdateStatus>(`/api/update?refresh=${refresh ? 1 : 0}`),
+  startUpdate: () => request<UpdateStatus>('/api/update', { method: 'POST' }),
+  listLegacy: () => request<LegacyLocation[]>('/api/legacy-locations'),
+  removeLegacy: (key: string) =>
+    request<void>(`/api/legacy-locations/${encodeURIComponent(key)}`, { method: 'DELETE' }),
   updateSettings: (payload: Partial<AppSettings>) =>
     request<AppSettings>('/api/settings', {
       method: 'PUT',

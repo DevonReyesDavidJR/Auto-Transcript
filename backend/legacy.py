@@ -10,7 +10,7 @@ def _candidates(env: Mapping[str, str], home: Path) -> list[tuple[str, str, Path
     local = Path(env["LOCALAPPDATA"]) if env.get("LOCALAPPDATA") else None
     roaming = Path(env["APPDATA"]) if env.get("APPDATA") else None
     return [
-        ("old_app", "Bản cũ của app (đã chép dữ liệu sang bản mới)", local and local / "DouyinThaiSubtitles"),
+        ("old_app", "Bản cũ của app (kèm video và dữ liệu cũ)", local and local / "DouyinThaiSubtitles"),
         ("uv_python", "Python cũ", roaming and roaming / "uv" / "python"),
         ("uv_cache", "Bộ nhớ đệm tải thư viện cũ", local and local / "uv" / "cache"),
         ("playwright", "Chromium cũ",

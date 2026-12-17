@@ -20,7 +20,7 @@
 - Env vars set before anything runs: `UV_PYTHON_INSTALL_DIR`, `UV_CACHE_DIR`, `UV_PROJECT_ENVIRONMENT`, `HF_HOME`, `MODELSCOPE_CACHE`, `TORCH_HOME`, `PLAYWRIGHT_BROWSERS_PATH`, `PATH` (ffmpeg first).
 - Update check on start and every 6 hours against `DevonReyesDavidJR/Auto-Transcript` latest release; banner text "Có bản mới vX.Y.Z", button "Cập nhật"; Settings shows the version and "Kiểm tra cập nhật". Never interrupts a running job.
 - First-run errors offer "Thử lại" and "Mở thư mục log".
-- Old Windows data at `%LOCALAPPDATA%\DouyinThaiSubtitles\data` is copied in when `<root>/data` has no database; nothing is deleted without the owner clicking "Xoá".
+- No old data is copied in (owner's decision). Old folders (old app incl. videos, uv Python/cache, Chromium, old models) are listed with sizes and deleted after one confirmation ("Xoá tất cả") or per folder; Ollama is never touched.
 - FFmpeg must have `h264_nvenc` on Windows, `h264_videotoolbox` on the Mac.
 - Dependencies exactly from `uv.lock` (incl. the Windows `onnxruntime-directml` swap and its repair).
 - UI copy is Vietnamese, sentence case.
@@ -31,7 +31,7 @@
 2. The network drops halfway through the 3 GB library download: the next "Thử lại" resumes from the uv cache and does not start over or leave a half-written venv that blocks later runs.
 3. An update is clicked while a Series export runs: the download proceeds, install waits until no job is queued or running, the banner says it is waiting.
 4. GitHub answers 403 (rate limit) or the network is off: the app starts normally, no banner, Settings says it could not check.
-5. Migrated videos keep playing and re-exporting after the owner clicks "Xoá" on the old folder: the database's stored paths point into the new root.
+5. A folder that cannot be deleted (a file in use): the others are still deleted and the UI names the one that failed.
 
 ---
 
@@ -44,7 +44,7 @@
 | `backend/legacy.py` (new) | old scattered folders: list with sizes, delete one |
 | `backend/warmup.py` (new) | download ASR models and load OCR once, printing progress lines |
 | `backend/api/app.py` | data root from env; `/api/update*`, `/api/legacy-locations*` |
-| `backend/db.py` | `has_active_jobs()`, `move_paths(old, new)` |
+| `backend/db.py` | `has_active_jobs()` |
 | `backend/providers/douyin/cookie_provider.py` | Chromium lookup honours `PLAYWRIGHT_BROWSERS_PATH` |
 | `frontend/src/components/UpdateBanner.tsx` (new), `App.tsx`, `pages/SettingsPage.tsx`, `api.ts` | banner and Settings sections |
 | `desktop/layout.py` (new) | root folder per OS, the env dict |
@@ -148,12 +148,10 @@ def test_chromium_lookup_defers_to_playwright_browsers_path(monkeypatch, tmp_pat
     - `huggingface` → "Mô hình AI cũ (Hugging Face, có thể app khác cũng dùng)" at `~/.cache/huggingface`.
   - `remove_location(key, env, home, root) -> None` (`shutil.rmtree`; unknown key → `KeyError`).
   - API, only when env `DOUYIN_THAI_ROOT` is set: `GET /api/legacy-locations` → list; `DELETE /api/legacy-locations/{key}` → 204, unknown → 404.
-  - `Database.move_paths(old_prefix: str, new_prefix: str) -> int` rewrites `raw_path`, `no_vocals_path`, `preview_frame_path`, `output_path` in `videos` that start with `old_prefix`; returns rows changed.
 - [ ] **Step 1: Write the failing tests**:
   - `test_lists_only_existing_folders_with_sizes`: create `uv_cache` with a 1 000-byte file → listed with `size_bytes == 1000`; missing ones not listed.
   - `test_never_lists_the_new_root`: `%LOCALAPPDATA%\DouyinThaiSubtitles` equal to root → not listed.
   - `test_remove_deletes_only_that_folder`.
-  - `test_move_paths_rewrites_stored_video_paths`: video with `raw_path=<old>/data/raw/1.mp4` → `<new>/data/raw/1.mp4`; returns 1.
 - [ ] **Step 2:** Run `pytest -q tests/test_legacy.py` — Expected: FAIL.
 - [ ] **Step 3:** Implement. Sizes are computed with `os.scandir` recursion, ignoring unreadable entries.
 - [ ] **Step 4:** Run the file and full suite — Expected: PASS (+3 known).
@@ -214,13 +212,12 @@ def test_chromium_lookup_defers_to_playwright_browsers_path(monkeypatch, tmp_pat
   - `child_env(layout, base: Mapping[str, str]) -> dict[str, str]`: the Global Constraints variables plus `UV_PYTHON_PREFERENCE=only-managed`, `DOUYIN_THAI_ROOT`, `DOUYIN_THAI_DATA_ROOT` (both = root), `PYTHONUTF8=1`.
     - `HF_HOME` = `models/huggingface`, `MODELSCOPE_CACHE` = `models/modelscope`, `TORCH_HOME` = `models/torch`.
   - `Step(key: str, label: str, done: Callable[[Layout], bool], run: Callable[[Layout, Report], None])`, `Report = Callable[[float | None, str], None]`.
-  - `steps(system, payload: Path, run_cmd=subprocess.run, download=..., old_data: Path | None) -> list[Step]`. Steps, in order:
+  - `steps(system, payload: Path, run_cmd=subprocess.run, download=...) -> list[Step]`. Steps, in order:
     1. `payload`: copy `payload/app` → `layout.app` when VERSION differs (replace the folder, keep nothing old); copy uv when missing or different size.
     2. `libraries`: `uv sync --frozen` in `layout.app` with `child_env`; on Windows then the onnxruntime check and `uv sync --frozen --reinstall-package onnxruntime-directml` repair. `done` when the venv python exists and a marker `runtime/synced-<VERSION>` exists.
     3. `ffmpeg`: Windows `https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-7.1.zip` (take `bin/ffmpeg.exe`, `bin/ffprobe.exe`); Darwin `https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip` and `.../ffprobe.zip` (chmod 755). If the download fails and `shutil.which("ffmpeg")` exists, done with message "Dùng FFmpeg có sẵn trên máy"; otherwise raise.
     4. `chromium`: `<venv_python> -m playwright install chromium`.
     5. `models`: `<venv_python> -m backend.warmup`, reporting its PROGRESS lines.
-    6. `old_data` (Windows only, when `old_data` exists and `layout.data/app.db` doesn't): copytree, then `Database(layout.data / "app.db").move_paths(str(old_data), str(layout.data))` via `<venv_python> -c` — so the launcher never imports backend code.
   - Every subprocess gets `child_env`, `cwd=layout.app`, and on Windows `creationflags=CREATE_NO_WINDOW`. Output is appended to `logs/launcher.log`; the last non-empty line becomes the report message.
 - [ ] **Step 1: Write the failing tests** (fake `run_cmd`/`download`, `tmp_path` roots):
   - `test_env_points_every_tool_inside_the_root`: every path value in `child_env` starts with the root; `PATH` starts with `ffmpeg`.
@@ -229,7 +226,6 @@ def test_chromium_lookup_defers_to_playwright_browsers_path(monkeypatch, tmp_pat
   - `test_libraries_step_repairs_onnxruntime_on_windows`: the check returns code 1 → the reinstall command is run.
   - `test_failed_sync_is_not_marked_done`: `uv sync` fails → the step raises; `done()` stays False, so "Thử lại" runs it again.
   - `test_ffmpeg_falls_back_to_the_one_on_the_machine`.
-  - `test_old_data_is_copied_once_and_paths_moved`: the move command gets the old and new data paths; a second run is skipped because `app.db` exists.
   - `test_default_root_per_os`.
 - [ ] **Step 2:** Run `pytest -q tests/test_desktop_steps.py` — Expected: FAIL.
 - [ ] **Step 3:** Implement `desktop/layout.py` and `desktop/steps.py` (stdlib only; `download(url, dest, report)` uses `urllib.request` with progress from `Content-Length`).
@@ -256,7 +252,7 @@ def test_chromium_lookup_defers_to_playwright_browsers_path(monkeypatch, tmp_pat
   - `main(argv)`: `--self-test` runs `payload`, `libraries` and `ffmpeg` headless (no window), starts the server, checks `/api/settings` and that `ffmpeg -encoders` lists the OS's hardware encoder, prints `SELF-TEST OK`, exit 0; otherwise prints the failing step and exits 1. `--root <path>` overrides the root (CI).
   - `setup_page.html`:
     - one column: app name; the step list with ✓ / spinner / pending markers; a progress bar for the current step with its message; on error, the message plus the buttons "Thử lại" and "Mở thư mục log".
-    - Vietnamese copy; labels "Chuẩn bị ứng dụng", "Python và thư viện AI (~3 GB, lần đầu)", "FFmpeg", "Trình duyệt cho Douyin", "Mô hình AI", "Chép dữ liệu bản cũ".
+    - Vietnamese copy; labels "Chuẩn bị ứng dụng", "Python và thư viện AI (~3 GB, lần đầu)", "FFmpeg", "Trình duyệt cho Douyin", "Mô hình AI".
 - [ ] **Step 1: Write the failing tests** (no pywebview import at module level; fakes for popen/window):
   - `test_exit_code_75_closes_for_update`.
   - `test_crash_shows_error_with_retry`: `render` json has `error` and the retry restarts the server.

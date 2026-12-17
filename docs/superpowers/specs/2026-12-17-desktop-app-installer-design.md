@@ -76,12 +76,11 @@ separate spec that comes after this one and runs inside this shell.
    - Data, settings, models and downloaded libraries are kept.
    - While a job (prepare, export, Series run) is running, "Cập nhật" waits and says so; it never
      interrupts a job.
-6. **Moving off the old install.** On first run on Windows, if `%LOCALAPPDATA%\DouyinThaiSubtitles\data`
-   exists and `<root>/data` has no database, the app copies the old data in (videos, database,
-   settings), and keeps the old copy until the owner removes it. The Mac starts with empty data (owner's
-   decision: nothing on the Mac to keep). Settings then lists the old locations
-   from the table above that this app used, with their sizes, and a "Xoá" button for each (asks to
-   confirm). Nothing is deleted without the owner's click.
+6. **Clearing the old install.** Owner's decision: nothing is carried over; the new app starts empty on
+   both machines, and every folder the old app used is deleted (old app with its videos and data, uv's
+   Python and cache, Chromium, the old AI models). Ollama and its models stay. Before anything is
+   deleted, the app shows the list with sizes and the owner confirms once ("Xoá tất cả"); Settings also
+   keeps a per-folder "Xoá". Nothing is deleted without the owner's click.
 7. **Release.** Every merge into `feature/douyin-series-v2` keeps producing one release (patch bump, as
    now), now with two assets: the Windows setup and the Mac `.dmg`. The release page says how
    to get past the first-open warning on each OS (see Constraints). The version is written into
@@ -138,6 +137,7 @@ separate spec that comes after this one and runs inside this shell.
 - Approach 1 (pywebview).
 - Light installer, download on first run (only the owner installs, on two machines with good internet).
 - Mac: Apple Silicon only (M2); no data to carry over from the Mac checkout.
+- No data carried over on Windows either; old folders are deleted after one confirmation. Ollama stays.
 - The repository becomes **public** so the app can read releases without a token. A scan of the whole
   history found no keys, cookies or passwords. Old commits carry an author address containing the
   owner's Mac host name; that becomes visible.
