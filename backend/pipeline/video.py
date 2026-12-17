@@ -28,6 +28,14 @@ def compute_target_dimensions(
     return out_w, out_h
 
 
+def portrait_canvas(vid_w: int, vid_h: int) -> tuple[int, int] | None:
+    """Even 9:16 canvas for a frame that is not already 9:16, else None."""
+    if vid_w <= 0 or vid_h <= 0 or abs(vid_w / vid_h - 9 / 16) < 0.01:
+        return None
+    width = min(vid_w, vid_h) // 2 * 2
+    return width, round(width * 16 / 9 / 2) * 2
+
+
 def probe_media_duration(path: Path) -> float:
     """Return media duration in seconds via ffprobe."""
     if not path.is_file():
@@ -375,6 +383,22 @@ def render_shorts_video(
             filter_parts.append(f"[{current_v}]{notes}overlay=0:0:eof_action=pass[vnotes]")
             current_v = "vnotes"
 
+        out_w, out_h = vid_w, vid_h
+        canvas = portrait_canvas(vid_w, vid_h)
+        if canvas:
+            # Fill to 9:16 with a blurred copy of the finished frame, so blur, subtitles and notes keep their place.
+            # shortcut: a landscape source is first upscaled to vid_w then shrunk into the canvas; size it once if export time matters.
+            out_w, out_h = canvas
+            small_w, small_h = out_w // 8 // 2 * 2, out_h // 8 // 2 * 2
+            filter_parts.append(
+                f"[{current_v}]split[fg][bgsrc];"
+                f"[bgsrc]scale={small_w}:{small_h}:force_original_aspect_ratio=increase,"
+                f"crop={small_w}:{small_h},boxblur=8:2,scale={out_w}:{out_h}[bg];"
+                f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:force_divisible_by=2[fit];"
+                f"[bg][fit]overlay=(W-w)/2:(H-h)/2[vcanvas]"
+            )
+            current_v = "vcanvas"
+
         common_tail: list[str] = []
         if filter_parts:
             common_tail.extend(["-filter_complex", ";".join(filter_parts)])
@@ -388,7 +412,7 @@ def render_shorts_video(
                 *common_tail,
                 "-map",
                 video_map,
-                *_video_codec_args(vid_w, vid_h, use_hw=use_hw),
+                *_video_codec_args(out_w, out_h, use_hw=use_hw),
                 "-map",
                 "0:a?",
                 "-c:a",

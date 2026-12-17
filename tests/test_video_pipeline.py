@@ -189,7 +189,7 @@ def test_render_shorts_video_boxblur_small_and_multiple_of_four_boxes(tmp_path: 
     assert result_tiny.exists() and result_tiny.stat().st_size > 1000
 
 
-def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
+def test_render_fills_landscape_to_9_16(tmp_path: Path):
     raw_vid = tmp_path / "landscape.mp4"
     out_mp4 = tmp_path / "landscape_out.mp4"
     sub_png = tmp_path / "sub0.png"
@@ -211,9 +211,11 @@ def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
     )
     assert result.exists() and result.stat().st_size > 1000
     w, h = extract_preview_frame(result, tmp_path / "out_frame.jpg", at_sec=0.5)
-    assert (w, h) == (960, 540)
+    assert (w, h) == (540, 960)
+    with Image.open(tmp_path / "out_frame.jpg") as img:
+        assert sum(img.convert("RGB").getpixel((270, 20))) > 60, "top band should be blurred video, not black"
 
-    # Upscale 540p -> 1080p preserves 16:9 aspect ratio (1920x1080)
+    # 1080p: upscaled to 1920x1080, then filled into a 1080x1920 canvas.
     out_1080 = tmp_path / "landscape_1080.mp4"
     result_1080 = render_shorts_video(
         raw_video=raw_vid,
@@ -224,7 +226,16 @@ def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
     )
     assert result_1080.exists() and result_1080.stat().st_size > 1000
     w1080, h1080 = extract_preview_frame(result_1080, tmp_path / "out_1080.jpg", at_sec=0.5)
-    assert (w1080, h1080) == (1920, 1080)
+    assert (w1080, h1080) == (1080, 1920)
+
+
+def test_portrait_canvas():
+    from backend.pipeline.video import portrait_canvas
+    assert portrait_canvas(1080, 1920) is None
+    assert portrait_canvas(720, 1280) is None
+    assert portrait_canvas(1920, 1080) == (1080, 1920)
+    assert portrait_canvas(1080, 1080) == (1080, 1920)
+    assert portrait_canvas(1080, 2340) == (1080, 1920)
 
 
 def test_render_removes_partial_and_skips_retry_when_disk_is_full(tmp_path: Path, monkeypatch):
