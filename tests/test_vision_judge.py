@@ -98,3 +98,25 @@ def test_available_accepts_latest_tag():
     assert VisionJudge("http://x", "qwen2.5vl", get=tags(["qwen2.5vl:latest"])).available()
     judge = VisionJudge("http://x", "qwen2.5vl:7b", get=tags(["qwen2.5:7b"]))
     assert not judge.available() and "ollama pull qwen2.5vl:7b" in judge.message
+
+
+def test_two_timeouts_in_a_row_stop_the_judge(tmp_path):
+    frames = _frames(tmp_path, 6)
+    calls = []
+
+    def post(*a, **k):
+        calls.append(1)
+        raise httpx.ReadTimeout("slow")
+
+    judge = VisionJudge("http://x", "m", post=post)
+    assert judge.judge([_track(i) for i in range(6)], frames) == {}
+    assert len(calls) == 2
+    assert judge.message == "AI dừng giữa chừng: quá chậm"
+
+
+def test_unreadable_frame_does_not_raise(tmp_path):
+    frames = _frames(tmp_path, 2)
+    frames[1].write_bytes(b"not a jpeg")
+    reply = [{"n": 1, "role": "label", "blur": True, "translate": False, "placement": "above", "confidence": 0.9}]
+    judge = VisionJudge("http://x", "m", post=lambda *a, **k: Reply(reply))
+    assert judge.judge([_track(0), _track(1, 0.6)], frames) == {0: Verdict("label", True, False, "above", 0.9)}

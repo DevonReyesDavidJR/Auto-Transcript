@@ -13,6 +13,7 @@ ROLES = ("caption", "title", "label", "watermark", "not_text")
 PLACEMENTS = ("in_place", "above", "below")
 _LONG_SIDE = 1280
 _TIMEOUT_SEC = 60
+_MAX_SLOW = 2  # timeouts in a row before the judge gives up
 
 SCHEMA = {
     "type": "array",
@@ -145,13 +146,17 @@ class VisionJudge:
     def judge(self, tracks: list[dict], frames: list[Path]) -> dict[int, Verdict]:
         """Verdicts keyed by track index. Never raises: what could not be judged keeps the rules."""
         verdicts: dict[int, Verdict] = {}
+        slow = 0
         for frame, indexes in pick_frames(tracks):
             if frame >= len(frames):
                 continue
             numbers = {n: t for n, t in enumerate(indexes, start=1)}
             boxes = [(n, (b["x0"], b["y0"], b["x1"], b["y1"]))
                      for n, t in numbers.items() if (b := _sample_at(tracks[t], frame))]
-            image = base64.b64encode(mark_frame(frames[frame], boxes)).decode()
+            try:
+                image = base64.b64encode(mark_frame(frames[frame], boxes)).decode()
+            except Exception:
+                continue  # unreadable frame: its tracks keep the rules
             try:
                 response = self._post(f"{self.base_url}/api/chat", json={
                     "model": self.model, "stream": False, "format": SCHEMA, "options": {"temperature": 0},
@@ -159,7 +164,12 @@ class VisionJudge:
                 }, timeout=_TIMEOUT_SEC)
                 response.raise_for_status()
                 content = response.json()["message"]["content"]
+                slow = 0
             except httpx.TimeoutException:
+                slow += 1
+                if slow >= _MAX_SLOW:  # the model is stalling: stop rather than add minutes per frame
+                    self.message = "AI dừng giữa chừng: quá chậm"
+                    return verdicts
                 continue  # one slow frame: its tracks keep the rules
             except Exception as exc:
                 self.message = f"AI dừng giữa chừng: {exc}"[:200]
