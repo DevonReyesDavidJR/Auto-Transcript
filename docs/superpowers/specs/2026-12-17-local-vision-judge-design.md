@@ -21,7 +21,10 @@ Owner's machine: Windows, RTX 3060 Ti 8 GB, Ollama already installed and running
   - **placement** of the Thai: in place, or moved above or below so it does not cover a hand,
     a face or the food.
 - Works on any channel with no per-channel setup and no training data.
-- Runs for editor videos and for unreviewed Series exports.
+- Runs for editor videos and for unreviewed Series exports. **Owner's decision:** Series exports now get
+  the Thai of on-screen text too (judge + translation), replacing today's rule that Series get blur only
+  (`prepare_video(automatic=True)` → `_scan_screen(with_notes=False)`). Accepted cost: about 1–2 minutes
+  more per episode, and no human review before export.
 - Shows its verdicts in the editor: each blur area and each Thai line carries the role the AI gave it.
 
 ## Non-goals
