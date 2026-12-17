@@ -385,3 +385,32 @@ def test_prepare_silent_video_subtitles_its_burned_in_captions(tmp_path: Path, m
     video = db.get_video(vid_id)
     assert video.captions == [box] and video.notes == []  # not repeated as notes
     assert scans == [[]]  # read the picture once
+
+
+def test_music_only_video_burns_the_captions_thai_and_no_lyrics(tmp_path: Path, monkeypatch):
+    paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=6.0)
+    raw = paths.raw_dir / "999.mp4"
+    raw.write_bytes(b"fake")
+    db.update_video_status(vid_id, "review_ready", raw_path=str(raw), speech_subtitles=False, captions=[],
+                           notes=[ScreenNote(start_sec=1, end_sec=3, zh_text="蒜末小米辣", th_text="กระเทียมสับ",
+                                             kind="caption", y_pct=0.22, color="#F7E912")])
+    db.replace_segments(vid_id, [Segment(index=0, start_sec=0, end_sec=6, zh_text="不要想", th_text="ไม่ต้องคิดเลย")])
+    drawn: list[tuple[str, str | None]] = []
+
+    def _fake_png(text, output_path, frame_width, font_path, font_size=48, color=None):
+        drawn.append((text, color))
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"png")
+        return output_path
+
+    monkeypatch.setattr("backend.pipeline.orchestrator.render_subtitle_png", _fake_png)
+    monkeypatch.setattr("backend.pipeline.orchestrator.compose_note_strips", lambda *a, **k: [])
+    render_mock = MagicMock()
+    monkeypatch.setattr("backend.pipeline.orchestrator.render_shorts_video", render_mock)
+
+    PipelineOrchestrator(db, paths).render_video(vid_id, db.create_job(vid_id, "render"))
+
+    assert drawn == [("กระเทียมสับ", "#F7E912")]
+    assert render_mock.call_args.kwargs["subtitle_pngs"] == []
+    srt = next(paths.outputs_dir.glob("*.srt")).read_text(encoding="utf-8")
+    assert "กระเทียมสับ" in srt and "ไม่ต้องคิดเลย" not in srt

@@ -96,6 +96,8 @@ class Video(BaseModel):
     preview_frame_path: str | None = None
     output_path: str | None = None
     blur_box: BlurBox = Field(default_factory=BlurBox)
+    # Off when the soundtrack is only music: the song's lyrics are not the video's words.
+    speech_subtitles: bool = True
     overflow_segment_ids: list[int] = Field(default_factory=list)
     created_at: str
     updated_at: str

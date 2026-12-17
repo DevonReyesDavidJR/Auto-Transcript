@@ -152,3 +152,13 @@ def test_frame_is_taken_two_seconds_in_cached_and_falls_back_to_the_cover(tmp_pa
     other = db.upsert_video(meta(2).model_copy(update={"cover_url": "https://cdn.example/c.jpg"}))
     response = client.get(f"/api/videos/{other}/frame", follow_redirects=False)
     assert response.headers["location"] == "https://cdn.example/c.jpg"
+
+
+def test_speech_subtitles_switch_is_kept_per_video(tmp_path, monkeypatch):
+    app, client = make(tmp_path, monkeypatch, None)
+    video_id = app.state.db.upsert_video(meta(1))
+    assert client.get(f"/api/videos/{video_id}").json()["speech_subtitles"] is True
+    response = client.put(f"/api/videos/{video_id}/speech-subtitles", json={"enabled": False})
+    assert response.json()["speech_subtitles"] is False
+    app.state.db.upsert_video(meta(1))  # a rescan keeps the choice
+    assert client.get(f"/api/videos/{video_id}").json()["speech_subtitles"] is False

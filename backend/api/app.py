@@ -84,6 +84,10 @@ class SegmentsUpdateRequest(BaseModel):
     segments: list[Segment]
 
 
+class SpeechSubtitlesRequest(BaseModel):
+    enabled: bool
+
+
 class NotesUpdateRequest(BaseModel):
     notes: list[ScreenNote]
 
@@ -391,6 +395,16 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
         db.update_video_status(video_id, video.status, blur_box=blur_box)
+        updated = db.get_video(video_id)
+        assert updated is not None
+        return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]
+
+    @app.put("/api/videos/{video_id}/speech-subtitles", response_model=VideoDetailResponse)
+    def update_speech_subtitles(video_id: int, payload: SpeechSubtitlesRequest) -> VideoDetailResponse:
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        db.update_video_status(video_id, video.status, speech_subtitles=payload.enabled)
         updated = db.get_video(video_id)
         assert updated is not None
         return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]

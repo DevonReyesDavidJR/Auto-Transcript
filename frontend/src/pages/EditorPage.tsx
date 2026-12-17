@@ -264,6 +264,16 @@ export function EditorPage({
     }
   }
 
+  async function handleSpeechToggle(enabled: boolean) {
+    if (!video) return
+    setError(null)
+    try {
+      setVideo(await api.updateSpeechSubtitles(video.id, enabled))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu lựa chọn phụ đề lời nói.')
+    }
+  }
+
   function changeNotes(next: ScreenNote[]) {
     setNotes(next)
     setNotesDirty(true)
@@ -614,6 +624,8 @@ export function EditorPage({
               downloadingPreview={downloadingPreview}
               onDownloadPreview={() => void handleDownloadPreview(video.id)}
               onChange={(next) => void handleBlurToggle(next)}
+              speechSubtitles={video.speech_subtitles}
+              onSpeechSubtitlesChange={(enabled) => void handleSpeechToggle(enabled)}
             />
           )}
         </div>
