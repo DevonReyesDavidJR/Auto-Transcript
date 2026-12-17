@@ -100,7 +100,7 @@ def test_db_video_updates_jobs_filters_and_channel_lifecycle(tmp_path: Path):
         channel_id=ch1,
     )
 
-    custom_blur = BlurBox(enabled=True, x_pct=0.1, y_pct=0.75, w_pct=0.8, h_pct=0.12)
+    custom_blur = BlurBox(enabled=True)
     db.update_video_status(
         vid,
         "ready_for_review",
@@ -190,7 +190,7 @@ def test_upsert_video_uses_saved_default_blur_box_and_preserves_existing_edits(t
     db = Database(tmp_path / "app.db")
     db.init_db()
 
-    custom_default = BlurBox(enabled=False, x_pct=0.15, y_pct=0.6, w_pct=0.7, h_pct=0.2)
+    custom_default = BlurBox(enabled=False)
     settings = db.get_settings()
     settings.default_blur_box = custom_default
     db.save_settings(settings)
@@ -207,7 +207,7 @@ def test_upsert_video_uses_saved_default_blur_box_and_preserves_existing_edits(t
     assert video.blur_box == custom_default
 
     # Per-video edit must survive subsequent re-upserts (e.g. channel rescan)
-    edited_blur = BlurBox(enabled=True, x_pct=0.02, y_pct=0.8, w_pct=0.95, h_pct=0.1)
+    edited_blur = BlurBox(enabled=True)
     db.update_video_status(vid, "ready_for_review", blur_box=edited_blur)
 
     meta_updated = DouyinVideoMeta(

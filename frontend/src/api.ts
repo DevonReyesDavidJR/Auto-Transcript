@@ -1,9 +1,44 @@
 export interface BlurBox {
   enabled: boolean
+}
+
+/** Where one original caption sits, and when. Found automatically. */
+export interface CaptionBox {
+  start_sec: number
+  end_sec: number
   x_pct: number
   y_pct: number
   w_pct: number
   h_pct: number
+}
+
+/** Thai gloss for Chinese text seen in the picture. */
+export interface ScreenNote {
+  start_sec: number
+  end_sec: number
+  zh_text: string
+  th_text: string
+  y_pct: number
+}
+
+export interface FindFilter {
+  topic: string
+  keywords: string
+  channels: boolean
+  douyin: boolean
+  orientation: 'prefer_portrait' | 'portrait' | 'any'
+  min_likes: number
+  max_duration_sec: number
+  interval_hours: number
+}
+
+export interface FindStatus {
+  filter: FindFilter
+  scanning: boolean
+  message: string
+  needs_verification: boolean
+  last_run: number
+  videos: Video[]
 }
 
 export interface AppSettings {
@@ -54,6 +89,10 @@ export interface Video {
   duration_sec: number
   cover_url: string
   video_url: string
+  width: number
+  height: number
+  notes: ScreenNote[]
+  captions: CaptionBox[] | null
   status: VideoStatus
   raw_path: string | null
   no_vocals_path: string | null
@@ -238,6 +277,23 @@ export const api = {
     request<{ opened: boolean; path: string }>(`/api/videos/${videoId}/open-output-folder`, {
       method: 'POST',
     }),
+
+  scanScreen: (videoId: number) =>
+    request<{ job_id: string }>(`/api/videos/${videoId}/screen-scan`, { method: 'POST' }),
+  updateNotes: (videoId: number, notes: ScreenNote[]) =>
+    request<ScreenNote[]>(`/api/videos/${videoId}/notes`, {
+      method: 'PUT',
+      body: JSON.stringify({ notes }),
+    }),
+
+  // Find videos by topic
+  getFind: () => request<FindStatus>('/api/find'),
+  saveFind: (filter: FindFilter) =>
+    request<FindStatus>('/api/find', { method: 'PUT', body: JSON.stringify(filter) }),
+  runFind: (interactive: boolean) =>
+    request<{ started: boolean }>('/api/find/run', { method: 'POST', body: JSON.stringify({ interactive }) }),
+  translateTopic: (text: string) =>
+    request<{ keywords: string }>('/api/find/translate', { method: 'POST', body: JSON.stringify({ text }) }),
 
   // Jobs
   getJob: (jobId: string) => request<JobState>(`/api/jobs/${jobId}`),

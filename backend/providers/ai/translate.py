@@ -75,10 +75,10 @@ def _parse_llm_translations(raw_text: str, segments: list[Segment]) -> list[Segm
     return translated
 
 
-def _translate_via_gtx(text: str, timeout: float = 20.0) -> str:
+def _translate_via_gtx(text: str, timeout: float = 20.0, source: str = "zh-CN", target: str = "th") -> str:
     resp = httpx.post(
         _GOOGLE_GTX_URL,
-        params={"client": "gtx", "sl": "zh-CN", "tl": "th", "dt": "t"},
+        params={"client": "gtx", "sl": source, "tl": target, "dt": "t"},
         data={"q": text},
         timeout=timeout,
     )

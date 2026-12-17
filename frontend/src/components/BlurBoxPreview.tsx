@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { PointerEvent as ReactPointerEvent, RefObject } from 'react'
+import type { RefObject } from 'react'
 import {
   Download,
   Eye,
@@ -8,25 +8,13 @@ import {
   Maximize2,
   Pause,
   Play,
-  RotateCcw,
-  Save,
   Square,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react'
 import { formatTimestamp } from '../api'
-import type { BlurBox } from '../api'
-
-type DragMode = 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e'
-
-interface DragState {
-  mode: DragMode
-  startX: number
-  startY: number
-  initial: BlurBox
-  stage: HTMLElement | null
-}
+import type { BlurBox, CaptionBox, ScreenNote } from '../api'
 
 interface BlurBoxPreviewProps {
   videoRef: RefObject<HTMLVideoElement | null>
@@ -34,13 +22,12 @@ interface BlurBoxPreviewProps {
   previewFrameUrl: string | null
   coverUrl: string
   blurBox: BlurBox
+  captions: CaptionBox[] | null
+  notes: ScreenNote[]
   subtitleText: string
-  saving?: boolean
-  savedAt?: number | null
   downloadingPreview?: boolean
   onDownloadPreview?: () => void
   onChange: (next: BlurBox) => void
-  onCommit: (next: BlurBox) => void
 }
 
 interface ControlsProps {
@@ -52,25 +39,6 @@ interface ControlsProps {
   onSeek: (t: number) => void
   onMute: () => void
   className: string
-}
-
-const MIN_W = 0.08
-const MIN_H = 0.04
-
-const DEFAULT_BOX: BlurBox = {
-  enabled: true,
-  x_pct: 0.05,
-  y_pct: 0.72,
-  w_pct: 0.9,
-  h_pct: 0.14,
-}
-
-function clamp(val: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, val))
-}
-
-function round4(val: number): number {
-  return Math.round(val * 10000) / 10000
 }
 
 function ratioLabel(w: number, h: number): string {
@@ -124,25 +92,15 @@ export function BlurBoxPreview({
   previewFrameUrl,
   coverUrl,
   blurBox,
+  captions,
+  notes,
   subtitleText,
-  saving = false,
-  savedAt = null,
   downloadingPreview = false,
   onDownloadPreview,
   onChange,
-  onCommit,
 }: BlurBoxPreviewProps) {
-  const stageRef = useRef<HTMLDivElement | null>(null)
-  const modalStageRef = useRef<HTMLDivElement | null>(null)
   const modalVideoRef = useRef<HTMLVideoElement | null>(null)
   const modalStartRef = useRef(0)
-  const dragRef = useRef<DragState | null>(null)
-  const latestBoxRef = useRef<BlurBox>(blurBox)
-
-  useEffect(() => {
-    latestBoxRef.current = blurBox
-  }, [blurBox])
-
   const [isPlaying, setIsPlaying] = useState(false)
   const [isMuted, setIsMuted] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
@@ -237,97 +195,6 @@ export function BlurBoxPreview({
     setModalOpen(false)
   }
 
-  function startDrag(
-    mode: DragMode,
-    e: ReactPointerEvent<HTMLElement>,
-    stage: RefObject<HTMLDivElement | null>,
-  ) {
-    if (!blurBox.enabled) return
-    e.preventDefault()
-    e.stopPropagation()
-    e.currentTarget.setPointerCapture(e.pointerId)
-    dragRef.current = {
-      mode,
-      startX: e.clientX,
-      startY: e.clientY,
-      initial: { ...blurBox },
-      stage: stage.current,
-    }
-  }
-
-  function onDragMove(e: ReactPointerEvent<HTMLElement>) {
-    const drag = dragRef.current
-    const stage = drag?.stage
-    if (!drag || !stage) return
-    const rect = stage.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) return
-
-    const dx = (e.clientX - drag.startX) / rect.width
-    const dy = (e.clientY - drag.startY) / rect.height
-    const init = drag.initial
-
-    let x = init.x_pct
-    let y = init.y_pct
-    let w = init.w_pct
-    let h = init.h_pct
-
-    if (drag.mode === 'move') {
-      x = clamp(init.x_pct + dx, 0, 1 - init.w_pct)
-      y = clamp(init.y_pct + dy, 0, 1 - init.h_pct)
-    } else {
-      const right = init.x_pct + init.w_pct
-      const bottom = init.y_pct + init.h_pct
-
-      if (drag.mode.includes('w')) {
-        const nextX = clamp(init.x_pct + dx, 0, right - MIN_W)
-        w = right - nextX
-        x = nextX
-      }
-      if (drag.mode.includes('e')) {
-        w = clamp(init.w_pct + dx, MIN_W, 1 - init.x_pct)
-      }
-      if (drag.mode.includes('n')) {
-        const nextY = clamp(init.y_pct + dy, 0, bottom - MIN_H)
-        h = bottom - nextY
-        y = nextY
-      }
-      if (drag.mode.includes('s')) {
-        h = clamp(init.h_pct + dy, MIN_H, 1 - init.y_pct)
-      }
-    }
-
-    const next: BlurBox = {
-      enabled: init.enabled,
-      x_pct: round4(clamp(x, 0, 1 - MIN_W)),
-      y_pct: round4(clamp(y, 0, 1 - MIN_H)),
-      w_pct: round4(clamp(w, MIN_W, 1)),
-      h_pct: round4(clamp(h, MIN_H, 1)),
-    }
-    latestBoxRef.current = next
-    onChange(next)
-  }
-
-  function endDrag(e: ReactPointerEvent<HTMLElement>) {
-    if (!dragRef.current) return
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId)
-    }
-    dragRef.current = null
-    onCommit(latestBoxRef.current)
-  }
-
-  function toggleEnabled() {
-    const next = { ...blurBox, enabled: !blurBox.enabled }
-    onChange(next)
-    onCommit(next)
-  }
-
-  function resetBox() {
-    const next = { ...DEFAULT_BOX, enabled: true }
-    onChange(next)
-    onCommit(next)
-  }
-
   function togglePlay() {
     const vid = videoRef.current
     if (!vid) return
@@ -370,48 +237,43 @@ export function BlurBoxPreview({
     setModalTime(nextTime)
   }
 
-  function renderBlurBox(stage: RefObject<HTMLDivElement | null>) {
+  function renderBlur(time: number) {
     if (!blurBox.enabled) return null
-    const handle = (mode: DragMode) => ({
-      onPointerDown: (e: ReactPointerEvent<HTMLElement>) => startDrag(mode, e, stage),
-      onPointerMove: onDragMove,
-      onPointerUp: endDrag,
-      onPointerCancel: endDrag,
-    })
-    return (
-      <div
-        role="region"
-        aria-label="Vùng làm mờ chữ Trung"
-        {...handle('move')}
-        style={{
-          left: `${blurBox.x_pct * 100}%`,
-          top: `${blurBox.y_pct * 100}%`,
-          width: `${blurBox.w_pct * 100}%`,
-          height: `${blurBox.h_pct * 100}%`,
-        }}
-        className={`absolute z-20 cursor-move rounded-md border-2 border-indigo-400 shadow-[0_0_0_1px_rgba(15,23,42,0.8)] ${
-          seeThrough ? 'border-dashed bg-indigo-500/10' : 'bg-slate-950/35 backdrop-blur-md'
-        }`}
-      >
-        {!seeThrough && (
-          <div className="pointer-events-none flex h-full w-full items-center justify-center px-2">
-            <span className="rounded bg-amber-500/95 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-zinc-950">
-              VÙNG LÀM MỜ
-            </span>
-          </div>
-        )}
+    return (captions ?? [])
+      .filter((c) => c.start_sec <= time && time < c.end_sec)
+      .map((c) => (
+        <div
+          key={`${c.start_sec}-${c.x_pct}-${c.y_pct}`}
+          aria-hidden="true"
+          style={{
+            left: `${c.x_pct * 100}%`,
+            top: `${c.y_pct * 100}%`,
+            width: `${c.w_pct * 100}%`,
+            height: `${c.h_pct * 100}%`,
+          }}
+          className={`pointer-events-none absolute z-20 ${
+            seeThrough ? 'border-2 border-dashed border-amber-400' : 'bg-black/20 backdrop-blur-md'
+          }`}
+        />
+      ))
+  }
 
-        <div {...handle('nw')} className="absolute -left-2 -top-2 h-4 w-4 cursor-nwse-resize rounded-full border-2 border-white bg-indigo-500 shadow" />
-        <div {...handle('ne')} className="absolute -right-2 -top-2 h-4 w-4 cursor-nesw-resize rounded-full border-2 border-white bg-indigo-500 shadow" />
-        <div {...handle('sw')} className="absolute -bottom-2 -left-2 h-4 w-4 cursor-nesw-resize rounded-full border-2 border-white bg-indigo-500 shadow" />
-        <div {...handle('se')} className="absolute -bottom-2 -right-2 h-4 w-4 cursor-nwse-resize rounded-full border-2 border-white bg-indigo-500 shadow" />
-
-        <div {...handle('n')} className="absolute -top-1.5 left-1/2 h-2.5 w-8 -translate-x-1/2 cursor-ns-resize rounded-full bg-indigo-400/90" />
-        <div {...handle('s')} className="absolute -bottom-1.5 left-1/2 h-2.5 w-8 -translate-x-1/2 cursor-ns-resize rounded-full bg-indigo-400/90" />
-        <div {...handle('w')} className="absolute -left-1.5 top-1/2 h-8 w-2.5 -translate-y-1/2 cursor-ew-resize rounded-full bg-indigo-400/90" />
-        <div {...handle('e')} className="absolute -right-1.5 top-1/2 h-8 w-2.5 -translate-y-1/2 cursor-ew-resize rounded-full bg-indigo-400/90" />
-      </div>
-    )
+  function renderNotes(time: number) {
+    if (!showSubPreview) return null
+    return notes
+      .filter((n) => n.th_text.trim() && n.start_sec <= time && time < n.end_sec)
+      .map((n, i) => (
+        <div
+          key={`${n.start_sec}-${n.zh_text}`}
+          lang="th"
+          style={{ top: `${(n.y_pct + i * 0.06) * 100}%`, fontFamily: 'Itim' }}
+          className="pointer-events-none absolute inset-x-3 z-30 text-center"
+        >
+          <span className="inline-block rounded-md bg-black/70 px-2 py-0.5 text-xs text-white">
+            {n.th_text}
+          </span>
+        </div>
+      ))
   }
 
   function renderSubtitle() {
@@ -451,7 +313,7 @@ export function BlurBoxPreview({
           ) : (
             <>
               <span className="text-xs text-slate-400">
-                Ảnh bìa Douyin có thể sai tỉ lệ so với video thật nên chưa thể căn vùng làm mờ.
+                Ảnh bìa Douyin có thể sai tỉ lệ so với video thật.
               </span>
               {onDownloadPreview && (
                 <button
@@ -525,17 +387,17 @@ export function BlurBoxPreview({
           <input
             type="checkbox"
             checked={blurBox.enabled}
-            onChange={toggleEnabled}
+            onChange={() => onChange({ enabled: !blurBox.enabled })}
             className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500"
           />
-          <span>Làm mờ chữ Trung</span>
+          <span>Tự làm mờ chữ Trung</span>
         </label>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setSeeThrough((v) => !v)}
-            title="Chỉ hiện viền để nhìn rõ chữ Trung bên dưới khi căn vùng mờ"
+            title="Chỉ hiện viền để kiểm tra vùng mờ có khớp chữ Trung không"
             aria-pressed={seeThrough}
             className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
               seeThrough
@@ -551,7 +413,7 @@ export function BlurBoxPreview({
             type="button"
             onClick={openModal}
             disabled={!hasRealMedia}
-            title="Phóng to để căn vùng làm mờ chính xác hơn"
+            title="Phóng to video"
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1 text-xs text-slate-300 transition hover:border-slate-600 hover:text-white disabled:opacity-40"
           >
             <Maximize2 className="h-3.5 w-3.5" />
@@ -567,30 +429,20 @@ export function BlurBoxPreview({
             {showSubPreview ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
             <span>Sub Thái</span>
           </button>
-
-          <button
-            type="button"
-            onClick={resetBox}
-            title="Đặt lại vùng mờ mặc định"
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1 text-xs text-slate-300 transition hover:border-slate-600 hover:text-white"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Mặc định</span>
-          </button>
         </div>
       </div>
 
       {/* Adaptive Aspect-Ratio Stage: sized only from the real video / extracted frame */}
       <div
-        ref={stageRef}
         style={{ aspectRatio: dims ? `${dims.w} / ${dims.h}` : '16 / 9' }}
-        className={`relative mx-auto w-full ${hasRealMedia ? stageMaxW : 'max-w-full'} overflow-hidden rounded-xl border border-white/[0.1] bg-black select-none touch-none`}
+        className={`relative mx-auto w-full ${hasRealMedia ? stageMaxW : 'max-w-full'} overflow-hidden rounded-xl border border-white/[0.1] bg-black`}
       >
         {renderMedia(false)}
 
         {hasRealMedia && !modalOpen && (
           <>
-            {renderBlurBox(stageRef)}
+            {renderBlur(currentTime)}
+            {renderNotes(currentTime)}
             {renderSubtitle()}
           </>
         )}
@@ -616,40 +468,27 @@ export function BlurBoxPreview({
         />
       )}
 
-      {/* Coordinates & save status */}
-      <div className={`mx-auto flex w-full ${stageMaxW} items-center justify-between text-xs text-slate-400 tabular-nums`}>
-        <span>
-          X {(blurBox.x_pct * 100).toFixed(0)}% · Y {(blurBox.y_pct * 100).toFixed(0)}% · W{' '}
-          {(blurBox.w_pct * 100).toFixed(0)}% · H {(blurBox.h_pct * 100).toFixed(0)}%
-        </span>
-        <span className="inline-flex items-center gap-1 text-slate-300">
-          {saving ? (
-            <>
-              <Save className="h-3.5 w-3.5 text-indigo-400" />
-              Đang lưu...
-            </>
-          ) : savedAt ? (
-            <span className="text-emerald-400">Đã lưu vùng mờ</span>
-          ) : (
-            <span>Kéo thả để chỉnh</span>
-          )}
-        </span>
-      </div>
+      {blurBox.enabled && (
+        <p className={`mx-auto w-full ${stageMaxW} text-xs text-slate-400`}>
+          {captions === null
+            ? 'Chưa dò phụ đề Trung. App sẽ tự dò khi dịch hoặc khi xuất video.'
+            : captions.length === 0
+              ? 'Không thấy phụ đề Trung nào trùng lời thoại nên không cần làm mờ.'
+              : 'Vùng mờ tự chạy theo từng câu phụ đề Trung.'}
+        </p>
+      )}
 
-      {/* Zoomed alignment modal */}
+      {/* Zoomed preview modal */}
       {modalOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Căn vùng làm mờ ở chế độ phóng to"
+          aria-label="Xem video phóng to"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 sm:p-6"
         >
           <div className="flex max-h-full w-full max-w-5xl flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
-              <span className="tabular-nums">
-                X {(blurBox.x_pct * 100).toFixed(1)}% · Y {(blurBox.y_pct * 100).toFixed(1)}% · W{' '}
-                {(blurBox.w_pct * 100).toFixed(1)}% · H {(blurBox.h_pct * 100).toFixed(1)}%
-              </span>
+              <span>Xem phóng to</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -677,15 +516,15 @@ export function BlurBoxPreview({
             </div>
 
             <div
-              ref={modalStageRef}
               style={{
                 aspectRatio: `${modalAspect}`,
                 width: `min(100%, calc(72vh * ${modalAspect}))`,
               }}
-              className="relative mx-auto overflow-hidden rounded-2xl border border-slate-700 bg-black select-none touch-none"
+              className="relative mx-auto overflow-hidden rounded-2xl border border-slate-700 bg-black"
             >
               {renderMedia(true)}
-              {renderBlurBox(modalStageRef)}
+              {renderBlur(modalTime)}
+              {renderNotes(modalTime)}
               {renderSubtitle()}
             </div>
 

@@ -16,7 +16,7 @@ from .base import DouyinFetchError, DouyinVerificationRequired
 from .cookie_provider import (
     MOBILE_USER_AGENT, _IESDOUYIN_SHARE_VIDEO_URL, parse_iesdouyin_router_data,
     DOUYIN_USER_AGENT, _find_playwright_chromium, _parse_cookie_header,
-    download_direct_stream, normalize_cookie_input,
+    download_direct_stream, extract_aweme_id, normalize_cookie_input, parse_aweme_item,
 )
 from .dtk import Dtk
 
@@ -257,6 +257,46 @@ class Browser:
             if more.is_visible():
                 more.click(timeout=4000)
 
+    def search(self, keyword, limit=30):
+        """Videos Douyin's own search page returns for a Chinese keyword."""
+        self.expected = ("keyword", keyword)
+        self.batches = {"/aweme/v1/web/search/item/": [], "/aweme/v1/web/general/search/single/": []}
+        self.page.goto(f"https://www.douyin.com/search/{quote(keyword, safe='')}?type=video",
+                       wait_until="domcontentloaded", timeout=35000)
+        found, idle = {}, 0
+        # Give a person time to sign in. _verify() separately waits for the CAPTCHA.
+        for _ in range(400 if self.interactive else 35):
+            self._verify()
+            before = len(found)
+            for batch in (b for batches in self.batches.values() for b in batches):
+                if parser.detect_risk_control(batch):
+                    raise DouyinVerificationRequired("Douyin yêu cầu xác minh khi tìm kiếm")
+                rows = batch.get("data") or batch.get("aweme_list") or []
+                for row in rows if isinstance(rows, list) else []:
+                    meta = parse_aweme_item(row.get("aweme_info") or row) if isinstance(row, dict) else None
+                    if meta:
+                        found[meta.douyin_id] = meta
+            idle = 0 if len(found) > before else idle + 1
+            if len(found) >= limit or (found and idle > 10):
+                break
+            self.page.mouse.wheel(0, 3000)
+        if not found:
+            # The page can render cards without a readable feed response.
+            links = self.page.locator('a[href*="/video/"]').evaluate_all("els => els.map(e => e.pathname)")
+            for video in list(dict.fromkeys(extract_aweme_id(link) for link in links))[:15]:
+                try:
+                    response = httpx.get(_IESDOUYIN_SHARE_VIDEO_URL.format(aweme_id=video),
+                                         headers={"User-Agent": MOBILE_USER_AGENT}, follow_redirects=True, timeout=15)
+                except httpx.HTTPError:
+                    continue
+                meta = parse_aweme_item(parse_iesdouyin_router_data(response.text) or {})
+                if meta:
+                    found[meta.douyin_id] = meta
+        if not found:
+            raise DouyinVerificationRequired(
+                f"Douyin không trả kết quả cho “{keyword}”. Có thể Douyin đòi đăng nhập hoặc xác minh.")
+        return list(found.values())[:limit]
+
     def author_samples(self):
         for batch in self.batches.get("/aweme/v1/web/aweme/post/", []):
             for item in batch.get("aweme_list") or []:
@@ -295,6 +335,11 @@ class Discovery:
             with Dtk(self.settings.dtk_url, self.settings.dtk_key, self.work_dir) as api:
                 yield api
             return
+        with self._browser() as browser:
+            yield browser
+
+    @contextmanager
+    def _browser(self):
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as pw:
@@ -308,6 +353,13 @@ class Discovery:
                 yield Browser(ctx.new_page(), self.interactive)
             finally:
                 browser.close()
+
+    def search(self, keyword: str) -> list[DouyinVideoMeta]:
+        try:
+            with self._browser() as browser:
+                return browser.search(keyword)
+        except BrowserError as exc:
+            raise DouyinFetchError("Chưa mở được trang tìm kiếm Douyin. Hãy thử lại.") from exc
 
     def discover(self, seed_id: str) -> list[dict]:
         if not seed_id.isdecimal():

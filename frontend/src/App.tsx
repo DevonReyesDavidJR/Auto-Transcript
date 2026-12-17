@@ -1,14 +1,16 @@
 import { useState } from 'react'
-import { Clapperboard, Film, ListVideo, Settings, SlidersHorizontal, Tv } from 'lucide-react'
+import { Clapperboard, Film, ListVideo, Search, Settings, SlidersHorizontal, Tv } from 'lucide-react'
 import { SeriesPage } from './pages/SeriesPage'
 import { ChannelsPage } from './pages/ChannelsPage'
 import { EditorPage } from './pages/EditorPage'
 import { FeedPage } from './pages/FeedPage'
+import { FindPage } from './pages/FindPage'
 import { SettingsPage } from './pages/SettingsPage'
 
-type TabKey = 'series' | 'channels' | 'feed' | 'editor' | 'settings'
+type TabKey = 'find' | 'series' | 'channels' | 'feed' | 'editor' | 'settings'
 
 const NAV_ITEMS: { key: TabKey; label: string; icon: typeof Tv }[] = [
+  { key: 'find', label: 'Tìm video', icon: Search },
   { key: 'series', label: 'Series', icon: ListVideo },
   { key: 'channels', label: 'Kênh Douyin', icon: Tv },
   { key: 'feed', label: 'Kho Video', icon: Film },
@@ -92,6 +94,7 @@ export function App() {
 
       {/* Main Content */}
       <main className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+        {activeTab === 'find' && <FindPage onOpenEditor={handleOpenEditor} />}
         {activeTab === 'series' && <SeriesPage />}
         {activeTab === 'channels' && (
           <ChannelsPage

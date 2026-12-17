@@ -74,3 +74,9 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Same face the exported notes use. */
+@font-face {
+  font-family: 'Itim';
+  src: url('../../backend/assets/Itim-Regular.ttf');
+}

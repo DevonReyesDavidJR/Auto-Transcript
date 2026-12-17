@@ -6,9 +6,10 @@ import shutil
 
 from PIL import Image
 
-from backend.config import AppPaths, resolve_thai_font
+from backend.config import NOTE_FONT, AppPaths, resolve_thai_font
 from backend.db import Database
-from backend.models import AppSettings, BlurBox, DouyinVideoMeta, Segment, Video
+from backend.models import AppSettings, CaptionBox, DouyinVideoMeta, Segment, Video
+from backend.pipeline.screen_text import compose_blur_masks, compose_note_strips, scan_screen
 from backend.pipeline.subtitles import (
     render_subtitle_png,
     render_subtitle_pngs_batch,
@@ -123,6 +124,54 @@ class PipelineOrchestrator:
         ]
         self.db.replace_segments(video.id, cleaned)
 
+    def _scan_screen(
+        self, video_id: int, raw_path: Path, settings: AppSettings, *, with_notes: bool = True
+    ) -> list[CaptionBox]:
+        """Locate the original captions, and store a Thai gloss for other text worth reading."""
+        video = self.db.get_video(video_id)
+        captions, notes = scan_screen(raw_path, self.db.get_segments(video_id))
+        self.db.update_video_status(video_id, video.status, captions=captions)
+        if not with_notes:
+            return captions
+        translator = get_translation_provider(settings)
+        lines = [
+            Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text)
+            for i, n in enumerate(notes)
+        ]
+        try:
+            translated = translator.translate_segments(lines)
+        except Exception:
+            # One unreadable sign must not cost the others their translation.
+            translated = []
+            for line in lines:
+                try:
+                    translated.extend(translator.translate_segments([line]))
+                except Exception:
+                    logging.getLogger(__name__).warning("Note not translated: %s", line.zh_text, exc_info=True)
+                    translated.append(line)
+        notes = [
+            n.model_copy(update={"th_text": _clean_thai_subtitle(line.th_text)})
+            for n, line in zip(notes, translated, strict=True)
+        ]
+        self.db.update_video_status(video_id, video.status, notes=notes)
+        return captions
+
+    def scan_video_screen(self, video_id: int, job_id: str) -> None:
+        step = "Đang dò vùng chữ & dịch chữ trên hình"
+        video = self.db.get_video(video_id)
+        try:
+            if video is None or not video.raw_path or not Path(video.raw_path).is_file():
+                raise FileNotFoundError("Chưa tải video gốc.")
+            self.db.update_video_status(video_id, "preparing")
+            self.db.update_job(job_id, "running", 20, step)
+            self._scan_screen(video_id, Path(video.raw_path), self.db.get_settings())
+            self.db.update_job(job_id, "completed", 100, "Đã dò xong chữ trên hình")
+        except Exception as exc:
+            self.db.update_job(job_id, "failed", 20, step, error=_job_error(exc))
+        finally:
+            if video is not None:
+                self.db.update_video_status(video_id, video.status)
+
     def retranslate_video(self, video_id: int, job_id: str) -> None:
         """Rebuild the Thai subtitles from the saved Chinese transcript."""
         step = "Đang dịch lại phụ đề tiếng Thái"
@@ -215,6 +264,18 @@ class PipelineOrchestrator:
 
             self._translate(video, segments, settings)
             self._ensure_thai_title(video, settings)
+
+            done = "Phụ đề tiếng Thái đã sẵn sàng"
+            progress = 88
+            step = "Đang dò vùng chữ & dịch chữ trên hình"
+            self.db.update_job(job_id, "running", progress, step)
+            try:
+                # Series publish unreviewed, so they get no machine-read notes.
+                self._scan_screen(video_id, raw_path, settings, with_notes=not automatic)
+            except Exception:
+                # Finished subtitles must survive. Export scans again if the captions are still unknown.
+                logging.getLogger(__name__).warning("Screen text scan failed for video %s", video_id, exc_info=True)
+                done += ". Chưa đọc được chữ trên hình, hãy bấm “Quét lại chữ trên hình”"
             self.db.update_video_status(
                 video_id,
                 "review_ready",
@@ -223,7 +284,7 @@ class PipelineOrchestrator:
                 overflow_segment_ids=[],
             )
 
-            self.db.update_job(job_id, "completed", 100, "Phụ đề tiếng Thái đã sẵn sàng")
+            self.db.update_job(job_id, "completed", 100, done)
         except Exception as exc:
             self.db.update_job(job_id, "failed", progress, step, error=_job_error(exc))
             if video is not None:
@@ -269,10 +330,13 @@ class PipelineOrchestrator:
             frame_width, frame_height = compute_target_dimensions(
                 src_w, src_h, resolution
             )
-            blur_box = video.blur_box
-            if automatic and frame_width > frame_height and blur_box == BlurBox():
-                # The default box suits portrait. Landscape captions sit lower, behind the Thai line at 86%.
-                blur_box = BlurBox(y_pct=0.79)
+            captions: list[CaptionBox] = []
+            if video.blur_box.enabled:
+                captions = video.captions
+                if captions is None:
+                    step = "Đang dò vùng chữ Trung cần làm mờ"
+                    self.db.update_job(job_id, "running", progress, step)
+                    captions = self._scan_screen(video_id, raw_path, settings, with_notes=False)
             sub_font_size = max(28, min(110, round(min(frame_width, frame_height) * 0.044)))
             font_path = resolve_thai_font()
             subs_dir = work_dir / "subtitles"
@@ -292,23 +356,40 @@ class PipelineOrchestrator:
                 render_items.append((seg.th_text.strip(), png_path))
                 subtitle_pngs.append((png_path, start_sec, end_sec))
 
-            if render_items:
+            def _draw(items: list[tuple[str, Path]], font_size: int, font_path: Path, embed_font: bool = False) -> None:
+                if not items:
+                    return
                 if render_subtitle_png is _REAL_RENDER_SUBTITLE_PNG:
                     render_subtitle_pngs_batch(
-                        render_items,
+                        items,
                         frame_width=frame_width,
                         font_path=font_path,
-                        font_size=sub_font_size,
+                        font_size=font_size,
+                        embed_font=embed_font,
                     )
                 else:
-                    for text, png_path in render_items:
+                    for text, png_path in items:
                         render_subtitle_png(
                             text,
                             png_path,
                             frame_width=frame_width,
                             font_path=font_path,
-                            font_size=sub_font_size,
+                            font_size=font_size,
                         )
+
+            _draw(render_items, sub_font_size, font_path)
+
+            notes = [n for n in video.notes if n.th_text.strip() and n.end_sec > n.start_sec]
+            note_pngs: list[tuple[Path, float, float]] = []
+            if notes:
+                drawn = [subs_dir / f"note_{i:04d}.png" for i in range(len(notes))]
+                _draw(
+                    [(n.th_text.strip(), png) for n, png in zip(notes, drawn)],
+                    max(22, round(sub_font_size * 0.8)),
+                    NOTE_FONT,
+                    embed_font=True,
+                )
+                note_pngs = compose_note_strips(notes, drawn, frame_width, frame_height, subs_dir)
 
             progress = 55
             step = "Đang ghép phụ đề & xuất video (giữ âm thanh gốc)"
@@ -326,9 +407,10 @@ class PipelineOrchestrator:
                 raw_video=raw_path,
                 segments=segments,
                 subtitle_pngs=subtitle_pngs,
-                blur_box=blur_box,
                 output_mp4=output_mp4,
                 output_resolution=resolution,
+                note_pngs=note_pngs,
+                blur_masks=compose_blur_masks(captions, frame_width, frame_height, subs_dir),
             )
 
             self.db.update_video_status(

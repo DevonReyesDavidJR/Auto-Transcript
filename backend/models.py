@@ -2,11 +2,20 @@ from pydantic import BaseModel, Field
 
 
 class BlurBox(BaseModel):
+    """Whether to blur the original captions. Where they are is read from the video, see CaptionBox."""
+
     enabled: bool = True
-    x_pct: float = 0.05
-    y_pct: float = 0.72
-    w_pct: float = 0.90
-    h_pct: float = 0.14
+
+
+class CaptionBox(BaseModel):
+    """Where one burned-in Chinese caption sits, and when."""
+
+    start_sec: float
+    end_sec: float
+    x_pct: float
+    y_pct: float
+    w_pct: float
+    h_pct: float
 
 
 class AppSettings(BaseModel):
@@ -45,6 +54,18 @@ class DouyinVideoMeta(BaseModel):
     duration_sec: float
     cover_url: str = ""
     video_url: str = ""
+    width: int = 0  # 0 = unknown
+    height: int = 0
+
+
+class ScreenNote(BaseModel):
+    """Thai gloss for Chinese text seen in the picture (signs, b-roll captions)."""
+
+    start_sec: float = Field(ge=0)
+    end_sec: float
+    zh_text: str
+    th_text: str = ""
+    y_pct: float = Field(default=0.08, ge=0, le=0.5)  # top edge, kept clear of the main subtitle
 
 
 class Video(BaseModel):
@@ -57,6 +78,10 @@ class Video(BaseModel):
     duration_sec: float
     cover_url: str = ""
     video_url: str = ""
+    width: int = 0
+    height: int = 0
+    notes: list[ScreenNote] = Field(default_factory=list)
+    captions: list[CaptionBox] | None = None  # None = not scanned yet
     status: str = "new"
     raw_path: str | None = None
     no_vocals_path: str | None = None

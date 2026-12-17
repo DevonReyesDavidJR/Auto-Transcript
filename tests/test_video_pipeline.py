@@ -5,7 +5,8 @@ from PIL import Image
 import pytest
 
 from backend.config import resolve_thai_font
-from backend.models import BlurBox, Segment
+from backend.models import CaptionBox, Segment
+from backend.pipeline.screen_text import compose_blur_masks
 from backend.pipeline.subtitles import render_subtitle_png, wrap_thai_text, write_srt
 from backend.pipeline.video import extract_preview_frame, render_shorts_video
 
@@ -36,6 +37,11 @@ def _make_test_media(tmp_path: Path) -> Path:
         capture_output=True,
     )
     return raw_vid
+
+
+def _blur(tmp_path: Path, x: float, y: float, w: float, h: float, size=(540, 960)):
+    box = CaptionBox(start_sec=0, end_sec=2, x_pct=x, y_pct=y, w_pct=w, h_pct=h)
+    return compose_blur_masks([box], *size, tmp_path)
 
 
 def test_wrap_thai_text_breaks_on_word_boundaries():
@@ -87,7 +93,7 @@ def test_render_shorts_video_applies_blur_and_overlay(tmp_path: Path):
         raw_video=raw_vid,
         segments=segs,
         subtitle_pngs=[(sub_png, 0.2, 1.8)],
-        blur_box=BlurBox(enabled=True, x_pct=0.05, y_pct=0.72, w_pct=0.90, h_pct=0.14),
+        blur_masks=_blur(tmp_path, 0.05, 0.72, 0.90, 0.14),
         output_mp4=out_mp4,
     )
     assert result.exists() and result.stat().st_size > 1000
@@ -129,7 +135,6 @@ def test_render_shorts_video_with_blur_disabled(tmp_path: Path):
         raw_video=raw_vid,
         segments=segs,
         subtitle_pngs=[(sub_png, 0.2, 1.5)],
-        blur_box=BlurBox(enabled=False),
         output_mp4=out_mp4,
     )
     assert result.exists() and result.stat().st_size > 1000
@@ -143,7 +148,7 @@ def test_render_shorts_video_with_empty_subtitle_pngs(tmp_path: Path):
         raw_video=raw_vid,
         segments=[],
         subtitle_pngs=[],
-        blur_box=BlurBox(enabled=True, x_pct=0.1, y_pct=0.7, w_pct=0.8, h_pct=0.15),
+        blur_masks=_blur(tmp_path, 0.1, 0.7, 0.8, 0.15),
         output_mp4=out_with_blur,
     )
     assert result_blur.exists() and result_blur.stat().st_size > 1000
@@ -153,7 +158,6 @@ def test_render_shorts_video_with_empty_subtitle_pngs(tmp_path: Path):
         raw_video=raw_vid,
         segments=[],
         subtitle_pngs=[],
-        blur_box=BlurBox(enabled=False),
         output_mp4=out_plain,
     )
     assert result_plain.exists() and result_plain.stat().st_size > 1000
@@ -168,7 +172,7 @@ def test_render_shorts_video_boxblur_small_and_multiple_of_four_boxes(tmp_path: 
         raw_video=raw_vid,
         segments=[],
         subtitle_pngs=[],
-        blur_box=BlurBox(enabled=True, x_pct=0.1, y_pct=0.8, w_pct=0.8, h_pct=0.05),
+        blur_masks=_blur(tmp_path, 0.1, 0.8, 0.8, 0.05),
         output_mp4=out_48,
     )
     assert result_48.exists() and result_48.stat().st_size > 1000
@@ -179,7 +183,7 @@ def test_render_shorts_video_boxblur_small_and_multiple_of_four_boxes(tmp_path: 
         raw_video=raw_vid,
         segments=[],
         subtitle_pngs=[],
-        blur_box=BlurBox(enabled=True, x_pct=0.5, y_pct=0.5, w_pct=0.01, h_pct=0.01),
+        blur_masks=_blur(tmp_path, 0.5, 0.5, 0.01, 0.01),
         output_mp4=out_tiny,
     )
     assert result_tiny.exists() and result_tiny.stat().st_size > 1000
@@ -202,7 +206,7 @@ def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
         raw_video=raw_vid,
         segments=segs,
         subtitle_pngs=[(sub_png, 0.1, 0.9)],
-        blur_box=BlurBox(enabled=True, x_pct=0.10, y_pct=0.80, w_pct=0.80, h_pct=0.14),
+        blur_masks=_blur(tmp_path, 0.10, 0.80, 0.80, 0.14, size=(960, 540)),
         output_mp4=out_mp4,
     )
     assert result.exists() and result.stat().st_size > 1000
@@ -215,7 +219,6 @@ def test_render_video_preserves_16_9_landscape_dimensions(tmp_path: Path):
         raw_video=raw_vid,
         segments=segs,
         subtitle_pngs=[(sub_png, 0.1, 0.9)],
-        blur_box=BlurBox(enabled=False),
         output_mp4=out_1080,
         output_resolution="1080p",
     )
@@ -237,6 +240,6 @@ def test_render_removes_partial_and_skips_retry_when_disk_is_full(tmp_path: Path
     monkeypatch.setattr("backend.pipeline.video._probe_video_dimensions", lambda p: (540, 960))
     monkeypatch.setattr("backend.pipeline.video.subprocess.run", full_disk)
     with pytest.raises(subprocess.CalledProcessError):
-        render_shorts_video(raw_vid, [], [], BlurBox(enabled=False), out)
+        render_shorts_video(raw_vid, [], [], out)
     assert len(calls) == 1
     assert not out.exists()

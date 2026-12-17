@@ -6,7 +6,7 @@ import tempfile
 
 from PIL import Image
 
-from backend.models import BlurBox, Segment
+from backend.models import Segment
 
 
 def compute_target_dimensions(
@@ -157,6 +157,23 @@ def extract_remote_preview_frame(
     raise RuntimeError(f"Failed to extract remote preview frame from {video_url}")
 
 
+def sample_frames(video_path: Path, out_dir: Path, every_sec: float) -> list[Path]:
+    """Write one JPEG per every_sec, short side 720, named in time order."""
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(video_path),
+            "-vf", f"select='gte(t,selected_n*{every_sec:.3f})',"
+                   "scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)'",
+            "-fps_mode", "passthrough",
+            "-q:v", "3", str(out_dir / "frame_%05d.jpg"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return sorted(out_dir.glob("frame_*.jpg"))
+
+
 def _build_subtitle_concat_file(
     subtitle_pngs: list[tuple[Path, float, float]],
     target_w: int,
@@ -221,6 +238,24 @@ def _build_subtitle_concat_file(
     return manifest
 
 
+def _masked_area(masks: list[Path]) -> tuple[int, int, int, int]:
+    """Even (x, y, width, height) of at least 16 px holding every opaque pixel of the masks."""
+    boxes = []
+    for path in masks:
+        with Image.open(path) as img:
+            boxes.append(img.getbbox() or (0, 0, 16, 16))
+            width, height = img.size
+
+    def span(low: int, high: int, limit: int) -> tuple[int, int]:
+        size = max(16, high - low + 2) // 2 * 2
+        start = max(0, min(low, limit - size)) // 2 * 2
+        return start, min(size, (limit - start) // 2 * 2)
+
+    x, w = span(min(b[0] for b in boxes), max(b[2] for b in boxes), width)
+    y, h = span(min(b[1] for b in boxes), max(b[3] for b in boxes), height)
+    return x, y, w, h
+
+
 def _video_codec_args(target_w: int, target_h: int, use_hw: bool) -> list[str]:
     short_side = min(target_w, target_h)
     if short_side >= 2160:
@@ -271,12 +306,13 @@ def render_shorts_video(
     raw_video: Path,
     segments: list[Segment],
     subtitle_pngs: list[tuple[Path, float, float]],
-    blur_box: BlurBox,
     output_mp4: Path,
     sub_y_pct: float | None = None,
     output_resolution: str = "original",
+    note_pngs: list[tuple[Path, float, float]] | None = None,
+    blur_masks: list[tuple[Path, float, float]] | None = None,
 ) -> Path:
-    """Composite optional upscale, region boxblur, and single-pass Thai subtitle stream over original audio."""
+    """Composite optional upscale, blur that follows the original captions, notes, and single-pass Thai subtitle stream over original audio."""
     if not raw_video.is_file():
         raise FileNotFoundError(f"Raw video not found: {raw_video}")
 
@@ -292,10 +328,16 @@ def render_shorts_video(
 
     with tempfile.TemporaryDirectory(prefix="subs_stream_") as tmp_dir:
         cmd_inputs: list[str] = ["ffmpeg", "-y", "-i", str(raw_video)]
-        has_subs = any(e > s for _, s, e in subtitle_pngs)
-        if has_subs:
-            manifest = _build_subtitle_concat_file(subtitle_pngs, vid_w, Path(tmp_dir))
+        next_input = 1
+
+        def _add_stream(name: str, pngs: list[tuple[Path, float, float]]) -> str:
+            nonlocal next_input
+            staging = Path(tmp_dir) / name
+            staging.mkdir()
+            manifest = _build_subtitle_concat_file(pngs, vid_w, staging)
             cmd_inputs.extend(["-f", "concat", "-safe", "0", "-i", str(manifest)])
+            next_input += 1
+            return f"[{next_input - 1}:v]"
 
         filter_parts: list[str] = []
         current_v = "0:v"
@@ -307,26 +349,31 @@ def render_shorts_video(
             )
             current_v = "vscaled"
 
-        if blur_box.enabled and vid_w >= 6 and vid_h >= 6:
-            bx = max(0, min(vid_w - 6, round(blur_box.x_pct * vid_w)))
-            by = max(0, min(vid_h - 6, round(blur_box.y_pct * vid_h)))
-            bw = max(6, min(vid_w - bx, round(blur_box.w_pct * vid_w)))
-            bh = max(6, min(vid_h - by, round(blur_box.h_pct * vid_h)))
-            radius = max(1, min(18, (bw // 2 - 1) // 2, (bh // 2 - 1) // 2))
-            src_label = f"[{current_v}]" if current_v != "0:v" else "[0:v]"
+        if blur_masks:
+            mask = _add_stream("masks", blur_masks)
+            # Blurring the whole 4K frame takes four times as long as the rest of the export.
+            x, y, w, h = _masked_area([png for png, _, _ in blur_masks])
+            radius = max(1, min(min(vid_w, vid_h) // 40, w // 4 - 1, h // 4 - 1))
             filter_parts.append(
-                f"{src_label}split[base][blursrc];"
-                f"[blursrc]crop={bw}:{bh}:{bx}:{by},boxblur={radius}:2[blurred];"
-                f"[base][blurred]overlay={bx}:{by}[vblur]"
+                f"[{current_v}]split[base][blursrc];"
+                f"[blursrc]crop={w}:{h}:{x}:{y},boxblur={radius}:2[blurred];"
+                f"{mask}crop={w}:{h}:{x}:{y},format=rgba,alphaextract[mask];"
+                f"[blurred][mask]alphamerge[patch];"
+                f"[base][patch]overlay={x}:{y}[vblur]"
             )
             current_v = "vblur"
 
-        if has_subs:
-            src_label = f"[{current_v}]" if current_v != "0:v" else "[0:v]"
+        if any(e > s for _, s, e in subtitle_pngs):
+            subs = _add_stream("subs", subtitle_pngs)
             filter_parts.append(
-                f"{src_label}[1:v]overlay=0:H*{resolved_sub_y:.4f}-h/2:eof_action=pass[vout]"
+                f"[{current_v}]{subs}overlay=0:H*{resolved_sub_y:.4f}-h/2:eof_action=pass[vout]"
             )
             current_v = "vout"
+
+        if note_pngs:
+            notes = _add_stream("notes", note_pngs)
+            filter_parts.append(f"[{current_v}]{notes}overlay=0:0:eof_action=pass[vnotes]")
+            current_v = "vnotes"
 
         common_tail: list[str] = []
         if filter_parts:

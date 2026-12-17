@@ -7,7 +7,7 @@ import pytest
 
 from backend.config import AppPaths
 from backend.db import Database
-from backend.models import DouyinVideoMeta, Segment
+from backend.models import DouyinVideoMeta, ScreenNote, Segment
 from backend.pipeline.orchestrator import PipelineOrchestrator, _job_error
 
 
@@ -18,6 +18,7 @@ def _no_local_model(monkeypatch):
     translator.shorten.side_effect = lambda seg, attempt, limit: seg.th_text
     monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
     monkeypatch.setattr("backend.pipeline.orchestrator.shutil.disk_usage", lambda p: MagicMock(free=10**12))
+    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda raw, segs: ([], []))
 
 
 def _setup_db_and_video(tmp_path: Path, duration_sec: float = 4.0) -> tuple[AppPaths, Database, int]:
@@ -169,10 +170,11 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
         raw_video,
         segments,
         subtitle_pngs,
-        blur_box,
         output_mp4,
         sub_y_pct=0.75,
         output_resolution="original",
+        note_pngs=None,
+        blur_masks=None,
     ):
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
         output_mp4.write_bytes(b"mp4")
@@ -338,3 +340,25 @@ def test_retranslate_replaces_thai_and_keeps_old_subtitles_on_failure(tmp_path: 
     assert db.get_video(vid_id).status == "review_ready"
     segment = db.get_segments(vid_id)[0]
     assert (segment.zh_text, segment.th_text) == ("你好", "ใหม่")
+
+
+def test_untranslatable_note_does_not_cost_the_others(tmp_path: Path, monkeypatch):
+    paths, db, vid_id = _setup_db_and_video(tmp_path)
+    raw = paths.raw_dir / "999.mp4"
+    raw.write_bytes(b"fake")
+    db.update_video_status(vid_id, "exported", raw_path=str(raw))
+    notes = [ScreenNote(start_sec=i, end_sec=i + 2, zh_text=zh) for i, zh in enumerate(("面馆", "坏字"))]
+    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda *a: ([], notes))
+
+    def translate(segs):
+        if any(s.zh_text == "坏字" for s in segs):
+            raise ValueError("suspect")
+        return [s.model_copy(update={"th_text": "ร้านบะหมี่"}) for s in segs]
+
+    monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider",
+                        lambda s: MagicMock(translate_segments=translate))
+    job_id = db.create_job(vid_id, "screen")
+    PipelineOrchestrator(db, paths).scan_video_screen(vid_id, job_id)
+    video = db.get_video(vid_id)
+    assert db.get_job(job_id).status == "completed" and video.status == "exported"
+    assert [n.th_text for n in video.notes] == ["ร้านบะหมี่", ""]

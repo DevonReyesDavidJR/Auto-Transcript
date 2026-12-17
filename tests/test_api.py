@@ -195,10 +195,10 @@ def test_video_detail_segments_overflow_blur_box_and_media(tmp_path: Path, monke
     # Update blur box
     blur_res = client.put(
         f"/api/videos/{video_id}/blur-box",
-        json={"enabled": True, "x_pct": 0.1, "y_pct": 0.65, "w_pct": 0.8, "h_pct": 0.2},
+        json={"enabled": False},
     )
     assert blur_res.status_code == 200
-    assert blur_res.json()["blur_box"]["y_pct"] == 0.65
+    assert blur_res.json()["blur_box"] == {"enabled": False}
 
     # GET /api/videos/{id} returns video metadata + segments + media URLs in one call
     detail = client.get(f"/api/videos/{video_id}")
@@ -206,7 +206,7 @@ def test_video_detail_segments_overflow_blur_box_and_media(tmp_path: Path, monke
     body = detail.json()
     assert len(body["segments"]) == 2
     assert body["segments"][0]["estimated_overflow"] is False
-    assert body["blur_box"]["y_pct"] == 0.65
+    assert body["blur_box"] == {"enabled": False}
     assert body["raw_media_url"] == "/media/raw/777888.mp4"
 
     # Media static mount serves the file

@@ -357,6 +357,7 @@ def parse_aweme_item(item: dict[str, Any]) -> DouyinVideoMeta | None:
     cover_url = str(cover_list[0]) if isinstance(cover_list, list) and cover_list else ""
 
     title = str(item.get("desc") or "").strip()
+    play_addr = video.get("play_addr") or {}
 
     return DouyinVideoMeta(
         douyin_id=douyin_id,
@@ -365,6 +366,8 @@ def parse_aweme_item(item: dict[str, Any]) -> DouyinVideoMeta | None:
         duration_sec=duration_sec,
         cover_url=cover_url,
         video_url=video_url,
+        width=int(video.get("width") or play_addr.get("width") or 0),
+        height=int(video.get("height") or play_addr.get("height") or 0),
     )
 
 

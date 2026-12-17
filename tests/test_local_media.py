@@ -2,23 +2,22 @@ from unittest.mock import Mock
 
 import pytest
 
-from backend.models import BlurBox, Segment
+from backend.models import BlurBox, CaptionBox, Segment
 from backend.pipeline import orchestrator, video
 from test_orchestrator import _setup_db_and_video
 
 
-@pytest.mark.parametrize(("size", "box", "expected"), [
-    ((1920, 1080), BlurBox(y_pct=0.8, h_pct=0.1), BlurBox(y_pct=0.8, h_pct=0.1)),
-    ((1920, 1080), BlurBox(), BlurBox(y_pct=0.79)),
-    ((1080, 1920), BlurBox(), BlurBox()),
-])
-def test_automatic_render_keeps_source_ratio_and_blur_box(tmp_path, monkeypatch, size, box, expected):
+@pytest.mark.parametrize("blur", [True, False])
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920)])
+def test_automatic_render_keeps_source_ratio_and_finds_captions_itself(tmp_path, monkeypatch, size, blur):
     paths, db, vid = _setup_db_and_video(tmp_path)
     raw = paths.raw_dir / "input.mp4"
     raw.touch()
-    db.update_video_status(vid, "review_ready", raw_path=str(raw), blur_box=box)
+    db.update_video_status(vid, "review_ready", raw_path=str(raw), blur_box=BlurBox(enabled=blur))
     db.replace_segments(vid, [Segment(index=0, start_sec=0, end_sec=4, zh_text="你好", th_text="สวัสดี")])
     render = Mock()
+    caption = CaptionBox(start_sec=0, end_sec=4, x_pct=0.1, y_pct=0.8, w_pct=0.8, h_pct=0.1)
+    monkeypatch.setattr(orchestrator, "scan_screen", lambda raw, segs: ([caption], []))
     monkeypatch.setattr(orchestrator, "get_translation_provider", lambda settings: Mock())
     monkeypatch.setattr(orchestrator, "probe_media_duration", lambda path: 4)
     monkeypatch.setattr(orchestrator, "_probe_video_dimensions", lambda path: size)
@@ -26,7 +25,8 @@ def test_automatic_render_keeps_source_ratio_and_blur_box(tmp_path, monkeypatch,
     job = db.create_job(vid, "render")
     orchestrator.PipelineOrchestrator(db, paths).render_video(vid, job, automatic=True)
     assert db.get_job(job).status == "completed", db.get_job(job).error
-    assert render.call_args.kwargs["blur_box"] == expected
+    assert len(render.call_args.kwargs["blur_masks"]) == (1 if blur else 0)
+    assert db.get_video(vid).captions == ([caption] if blur else None)
     assert video.compute_target_dimensions(*size, render.call_args.kwargs["output_resolution"]) == size
 
 
@@ -44,7 +44,7 @@ def test_subtitle_only_render_preserves_full_thai_text(tmp_path, monkeypatch):
     paths, db, vid = _setup_db_and_video(tmp_path)
     raw = paths.raw_dir / "input.mp4"
     raw.touch()
-    db.update_video_status(vid, "review_ready", raw_path=str(raw))
+    db.update_video_status(vid, "review_ready", raw_path=str(raw), captions=[])
     full_text = "สวัสดีครับ วันนี้เราจะมาลองชิมเมนูเด็ดที่อร่อยมากๆ กันเลย"
     db.replace_segments(vid, [Segment(index=0, start_sec=0, end_sec=2, zh_text="你好", th_text=full_text)])
     translator = Mock()

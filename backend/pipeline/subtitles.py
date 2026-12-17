@@ -1,3 +1,4 @@
+import base64
 import html as html_lib
 from pathlib import Path
 
@@ -143,8 +144,11 @@ def render_subtitle_pngs_batch(
     frame_width: int,
     font_path: Path,
     font_size: int = 48,
+    embed_font: bool = False,
 ) -> list[Path]:
     """Render all Thai subtitle PNGs in one Chromium page for native HarfBuzz Thai shaping.
+
+    embed_font draws with font_path itself instead of the system's Thai fonts.
 
     Falls back to Pillow `render_subtitle_png` automatically if Playwright/Chromium is unavailable.
     """
@@ -169,6 +173,12 @@ def render_subtitle_pngs_batch(
         stroke_px = max(1.5, round(font_size * 0.045, 1))
         est_chars = max(12, int((max_pill_w - 2 * pad_x) / max(font_size * 0.55, 1.0)))
 
+        face, family, weight = "", "'Sukhumvit Set','Thonburi','Noto Sans Thai',sans-serif", 700
+        if embed_font:
+            data = base64.b64encode(font_path.read_bytes()).decode()
+            face = f"<style>@font-face{{font-family:Embedded;src:url(data:font/ttf;base64,{data})}}</style>"
+            family, weight = "Embedded", 400
+
         with sync_playwright() as p:
             browser = p.chromium.launch(**launch_kwargs)
             try:
@@ -177,7 +187,7 @@ def render_subtitle_pngs_batch(
                     device_scale_factor=1,
                 )
                 page.set_content(
-                    f"""<!doctype html><html><body style="margin:0;padding:8px;background:transparent;
+                    f"""<!doctype html><html>{face}<body style="margin:0;padding:8px;background:transparent;
                     display:flex;align-items:flex-start;justify-content:center;">
                     <div id="pill" style="
                       display:inline-block;
@@ -186,8 +196,8 @@ def render_subtitle_pngs_batch(
                       border-radius:{radius}px;
                       padding:{pad_y}px {pad_x}px;
                       text-align:center;
-                      font-family:'Sukhumvit Set','Thonburi','Noto Sans Thai',sans-serif;
-                      font-weight:700;
+                      font-family:{family};
+                      font-weight:{weight};
                       font-size:{font_size}px;
                       line-height:1.40;
                       color:#ffffff;
@@ -197,6 +207,7 @@ def render_subtitle_pngs_batch(
                       word-break:keep-all;
                     "></div></body></html>"""
                 )
+                page.evaluate("document.fonts.load('16px Embedded', 'ก')")
                 pill = page.locator("#pill")
                 for text, out_path in items:
                     lines = wrap_thai_text(text, max_chars_per_line=est_chars) or [text.strip() or " "]

@@ -12,9 +12,11 @@ import uuid
 from backend.models import (
     AppSettings,
     BlurBox,
+    CaptionBox,
     Channel,
     DouyinVideoMeta,
     JobState,
+    ScreenNote,
     Segment,
     Video,
 )
@@ -25,6 +27,8 @@ _VIDEO_UPDATE_COLUMNS = {
     "preview_frame_path": "preview_frame_path",
     "output_path": "output_path",
     "blur_box": "blur_box_json",
+    "notes": "notes_json",
+    "captions": "captions_json",
     "overflow_segment_ids": "overflow_segment_ids_json",
     "video_url": "video_url",
     "cover_url": "cover_url",
@@ -126,10 +130,24 @@ class Database:
                     payload_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS video_topics (
+                    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+                    topic TEXT NOT NULL,
+                    PRIMARY KEY(video_id, topic)
+                );
                 """
             )
-            if "th_title" not in {row["name"] for row in conn.execute("PRAGMA table_info(videos)")}:
-                conn.execute("ALTER TABLE videos ADD COLUMN th_title TEXT NOT NULL DEFAULT ''")
+            existing = {row["name"] for row in conn.execute("PRAGMA table_info(videos)")}
+            for column, spec in (
+                ("th_title", "TEXT NOT NULL DEFAULT ''"),
+                ("width", "INTEGER NOT NULL DEFAULT 0"),
+                ("height", "INTEGER NOT NULL DEFAULT 0"),
+                ("notes_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("captions_json", "TEXT"),
+            ):
+                if column not in existing:
+                    conn.execute(f"ALTER TABLE videos ADD COLUMN {column} {spec}")
 
     def upsert_channel(
         self,
@@ -201,10 +219,10 @@ class Database:
                 """
                 INSERT INTO videos (
                     channel_id, douyin_id, title, like_count, duration_sec,
-                    cover_url, video_url, status, blur_box_json,
+                    cover_url, video_url, width, height, status, blur_box_json,
                     overflow_segment_ids_json, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, '[]', ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, '[]', ?, ?)
                 ON CONFLICT(douyin_id) DO UPDATE SET
                     channel_id = COALESCE(videos.channel_id, excluded.channel_id),
                     title = excluded.title,
@@ -212,6 +230,8 @@ class Database:
                     duration_sec = excluded.duration_sec,
                     cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE videos.cover_url END,
                     video_url = CASE WHEN excluded.video_url != '' THEN excluded.video_url ELSE videos.video_url END,
+                    width = CASE WHEN excluded.width > 0 THEN excluded.width ELSE videos.width END,
+                    height = CASE WHEN excluded.height > 0 THEN excluded.height ELSE videos.height END,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -222,6 +242,8 @@ class Database:
                     video.duration_sec,
                     video.cover_url,
                     video.video_url,
+                    video.width,
+                    video.height,
                     default_blur_json,
                     now,
                     now,
@@ -244,6 +266,10 @@ class Database:
             duration_sec=row["duration_sec"],
             cover_url=row["cover_url"],
             video_url=row["video_url"],
+            width=row["width"],
+            height=row["height"],
+            notes=json.loads(row["notes_json"]),
+            captions=json.loads(row["captions_json"]) if row["captions_json"] else None,
             status=row["status"],
             raw_path=row["raw_path"],
             no_vocals_path=row["no_vocals_path"],
@@ -278,6 +304,17 @@ class Database:
             rows = conn.execute(query, params).fetchall()
         return [self._row_to_video(row) for row in rows]
 
+    def tag_video(self, video_id: int, topic: str) -> None:
+        with self._connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO video_topics VALUES (?, ?)", (video_id, topic))
+
+    def video_topics(self) -> dict[int, set[str]]:
+        topics: dict[int, set[str]] = {}
+        with self._connect() as conn:
+            for row in conn.execute("SELECT video_id, topic FROM video_topics"):
+                topics.setdefault(row["video_id"], set()).add(row["topic"])
+        return topics
+
     def get_video(self, video_id: int) -> Video | None:
         with self._connect() as conn:
             row = conn.execute(
@@ -297,6 +334,9 @@ class Database:
             if key == "blur_box":
                 blur = value if isinstance(value, BlurBox) else BlurBox.model_validate(value)
                 serialized = blur.model_dump_json()
+            elif key in ("notes", "captions"):
+                model = ScreenNote if key == "notes" else CaptionBox
+                serialized = json.dumps([model.model_validate(n).model_dump() for n in value], ensure_ascii=False)
             elif key == "overflow_segment_ids":
                 serialized = json.dumps([int(i) for i in value])
             else:

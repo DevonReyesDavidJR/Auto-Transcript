@@ -1,0 +1,215 @@
+"""Read Chinese text in the picture: burned-in captions to blur, and text worth a Thai note."""
+from difflib import SequenceMatcher
+from functools import lru_cache
+from pathlib import Path
+import re
+import tempfile
+
+from PIL import Image, ImageDraw
+
+from backend.models import CaptionBox, ScreenNote, Segment
+from backend.pipeline.video import probe_media_duration, sample_frames
+
+_EVERY_SEC = 0.5
+_MAX_FRAMES = 480
+_MIN_SCORE = 0.8
+_HAN = re.compile(r"[一-鿿]")
+_WATERMARK = re.compile(r"抖音|剪映|西瓜视频|douyin", re.I)
+
+# A note is only for text the video wants seen: large and held on screen, or talked about.
+_BIG = 0.05  # character size as a share of the frame's short side
+_READABLE = 0.025
+_HELD_SEC, _SPOKEN_HELD_SEC = 1.5, 1.0
+_SURE_SCORE = 0.93  # Korean signs misread as Chinese score 0.85 to 0.91
+_MAX_AT_ONCE = 2
+_MIN_SEC, _MAX_SEC = 2.0, 8.0  # long enough to read, short enough not to sit on the picture
+_TOP = 0.08  # below the YouTube app's own top bar
+_NOTE_BAND = 0.09  # height a note usually takes
+_STRIP = 0.62  # notes live above this line, the main subtitle below it
+
+
+@lru_cache(maxsize=1)
+def _engine():
+    from rapidocr import RapidOCR
+
+    return RapidOCR(params={"Global.log_level": "error"})
+
+
+def _han(text: str) -> str:
+    return "".join(_HAN.findall(text))
+
+
+def _overlap(text: str, other: str) -> float:
+    """Share of text found, in order, in other."""
+    blocks = SequenceMatcher(None, text, other, autojunk=False).get_matching_blocks()
+    return sum(b.size for b in blocks) / max(1, len(text))
+
+
+def _spoken(segments: list[Segment], at: float, margin: float) -> str:
+    return _han("".join(s.zh_text for s in segments if s.start_sec - margin <= at <= s.end_sec + margin))
+
+
+def read_frame(path: Path) -> list[dict]:
+    """Chinese lines in one frame. Box edges are fractions of the frame, size is the character size."""
+    with Image.open(path) as img:
+        width, height = img.size
+    result = _engine()(str(path))
+    lines = []
+    for box, text, score in zip(result.boxes if result.boxes is not None else (), result.txts or (), result.scores or ()):
+        han = _han(text)
+        if score < _MIN_SCORE or not han:
+            continue
+        xs, ys = [float(p[0]) for p in box], [float(p[1]) for p in box]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        lines.append(dict(text=text.strip(), han=han, score=float(score), size=min(w, h) / min(width, height),
+                          x0=min(xs) / width, y0=min(ys) / height, x1=max(xs) / width, y1=max(ys) / height))
+    return lines
+
+
+def _same_row(a: dict, b: dict) -> bool:
+    height = b["y1"] - b["y0"]
+    return (abs((a["y0"] + a["y1"]) - (b["y0"] + b["y1"])) / 2 <= 0.6 * height
+            and 0.6 <= (a["y1"] - a["y0"]) / max(height, 1e-6) <= 1.6)
+
+
+def split_captions(frames: list[list[dict]], every: float, segments: list[Segment]):
+    """Captions are the rows where several different lines repeat what is being said. A sign is not."""
+    said = [line for i, lines in enumerate(frames) for line in lines
+            if len(line["han"]) >= 4 and _overlap(line["han"], _spoken(segments, i * every, 2)) >= 0.7]
+    needed = max(1, min(3, len(segments)))
+    rows: list[dict] = []
+    for line in said:
+        if any(_same_row(line, row) for row in rows):
+            continue
+        if len({other["han"] for other in said if _same_row(other, line)}) >= needed:
+            rows.append(line)
+    captions, rest = [], []
+    for lines in frames:
+        is_caption = [any(_same_row(line, row) for row in rows) for line in lines]
+        captions.append([line for line, yes in zip(lines, is_caption) if yes])
+        rest.append([line for line, yes in zip(lines, is_caption) if not yes])
+    return captions, rest
+
+
+def caption_boxes(captions: list[list[dict]], every: float) -> list[CaptionBox]:
+    """One box per caption. Each reaches to the neighbouring samples, so no caption flashes before its blur."""
+    if every > _EVERY_SEC and any(captions):
+        # Captions change between sparse samples, so cover the widest one seen.
+        every_line = [line for lines in captions for line in lines]
+        x0, x1 = min(l["x0"] for l in every_line), max(l["x1"] for l in every_line)
+        captions = [[{**line, "x0": x0, "x1": x1} for line in lines] for lines in captions]
+    boxes: list[CaptionBox] = []
+    for i, lines in enumerate(captions):
+        start, end = max(0.0, (i - 1) * every), (i + 1) * every
+        for line in lines:
+            pad_y = 0.2 * (line["y1"] - line["y0"])
+            x, y = max(0.0, line["x0"] - 0.015), max(0.0, line["y0"] - pad_y)
+            box = CaptionBox(start_sec=start, end_sec=end, x_pct=round(x, 4), y_pct=round(y, 4),
+                             w_pct=round(min(1.0, line["x1"] + 0.015) - x, 4),
+                             h_pct=round(min(1.0, line["y1"] + pad_y) - y, 4))
+            same = next((b for b in reversed(boxes[-6:]) if b.end_sec >= i * every and all(
+                abs(getattr(b, k) - getattr(box, k)) < 0.01 for k in ("x_pct", "y_pct", "w_pct", "h_pct"))), None)
+            if same:
+                same.end_sec = end
+            else:
+                boxes.append(box)
+    return boxes
+
+
+def build_notes(frames: list[list[dict]], every: float, segments: list[Segment]) -> list[ScreenNote]:
+    """One note per distinct text the video draws attention to."""
+    tracks: list[dict] = []
+    for i, lines in enumerate(frames):
+        at = i * every
+        for line in lines:
+            if len(line["han"]) < 2 or line["size"] < _READABLE or _WATERMARK.search(line["text"]):
+                continue
+            track = next((t for t in tracks if SequenceMatcher(
+                None, t["best"]["han"], line["han"], autojunk=False).ratio() >= 0.7), None)
+            if track is None:
+                tracks.append(dict(best=line, size=line["size"], start=at, end=at + every))
+                continue
+            if at <= track["end"] + every:  # later reappearances were already explained
+                track["end"] = at + every
+                track["size"] = max(track["size"], line["size"])
+            if line["score"] > track["best"]["score"]:
+                track["best"] = line
+
+    chosen = []
+    for track in tracks:
+        best, held = track["best"], track["end"] - track["start"]
+        talked_about = _overlap(best["han"], _spoken(segments, track["start"], 5)) >= 0.8
+        if best["score"] >= _SURE_SCORE and (
+            (track["size"] >= _BIG and held >= _HELD_SEC) or (talked_about and held >= _SPOKEN_HELD_SEC)
+        ):
+            chosen.append((talked_about, track))
+
+    notes: list[ScreenNote] = []
+    for _, track in sorted(chosen, key=lambda c: (c[0], c[1]["size"]), reverse=True):
+        start = track["start"]
+        end = start + min(_MAX_SEC, max(_MIN_SEC, track["end"] - start))
+        if sum(n.start_sec < end and start < n.end_sec for n in notes) >= _MAX_AT_ONCE:
+            continue
+        top, bottom = track["best"]["y0"], track["best"]["y1"]
+        covers = top < _TOP + _NOTE_BAND and bottom > _TOP
+        notes.append(ScreenNote(start_sec=start, end_sec=end, zh_text=track["best"]["text"],
+                                y_pct=round(min(0.5, bottom + 0.01) if covers else _TOP, 4)))
+    return sorted(notes, key=lambda n: n.start_sec)
+
+
+def scan_screen(video: Path, segments: list[Segment]) -> tuple[list[CaptionBox], list[ScreenNote]]:
+    # shortcut: past 4 minutes sampling gets sparser to bound OCR time, so brief signs can be missed.
+    every = max(_EVERY_SEC, probe_media_duration(video) / _MAX_FRAMES)
+    with tempfile.TemporaryDirectory(prefix="screen_") as tmp:
+        frames = [read_frame(f) for f in sample_frames(video, Path(tmp), every)]
+    captions, rest = split_captions(frames, every, segments)
+    return caption_boxes(captions, every), build_notes(rest, every, segments)
+
+
+def _slices(items):
+    """(start, end, items visible throughout) between every change."""
+    cuts = sorted({t for item in items for t in (item.start_sec, item.end_sec)})
+    for start, end in zip(cuts, cuts[1:]):
+        active = [item for item in items if item.start_sec <= start and item.end_sec >= end]
+        if active:
+            yield start, end, active
+
+
+def compose_blur_masks(boxes: list[CaptionBox], width: int, height: int, out_dir: Path) -> list[tuple[Path, float, float]]:
+    """Full-frame masks, opaque where the original caption is at that moment."""
+    masks = []
+    for i, (start, end, active) in enumerate(_slices(boxes)):
+        mask = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(mask)
+        for b in active:
+            draw.rectangle([b.x_pct * width, b.y_pct * height,
+                            (b.x_pct + b.w_pct) * width, (b.y_pct + b.h_pct) * height], fill=(255, 255, 255, 255))
+        path = out_dir / f"blur_mask_{i:04d}.png"
+        mask.save(path)
+        masks.append((path, start, end))
+    return masks
+
+
+def compose_note_strips(
+    notes: list[ScreenNote], pngs: list[Path], width: int, height: int, out_dir: Path
+) -> list[tuple[Path, float, float]]:
+    """Stack the notes visible in each time slice onto one strip, so FFmpeg needs a single overlay."""
+    strip_h = max(2, int(height * _STRIP))
+    gap = max(4, height // 160)
+    image_of = {id(note): png for note, png in zip(notes, pngs, strict=True)}
+    strips = []
+    for i, (start, end, active) in enumerate(_slices(notes)):
+        strip = Image.new("RGBA", (width, strip_h), (0, 0, 0, 0))
+        below = 0
+        for note in sorted(active, key=lambda n: n.y_pct):
+            with Image.open(image_of[id(note)]) as src:
+                img = src.convert("RGBA")
+            y = max(round(note.y_pct * height), below)
+            if y + img.height > strip_h:
+                continue  # never run into the main subtitle
+            strip.paste(img, ((width - img.width) // 2, y), img)
+            below = y + img.height + gap
+        path = out_dir / f"note_strip_{i:04d}.png"
+        strip.save(path)
+        strips.append((path, start, end))
+    return strips

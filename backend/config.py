@@ -7,6 +7,9 @@ DEFAULT_MIN_LIKES = 50000
 DEFAULT_MAX_DURATION_SEC = 0  # 0 = no duration limit
 DEFAULT_SCAN_LIMIT = 30
 
+# Handwritten face, so notes on signs never look like the spoken subtitle.
+NOTE_FONT = PROJECT_ROOT / "backend" / "assets" / "Itim-Regular.ttf"
+
 _THAI_FONT_CANDIDATES = (
     PROJECT_ROOT / "backend" / "assets" / "NotoSansThai-Bold.ttf",
     Path("/System/Library/Fonts/Supplemental/SukhumvitSet.ttc"),

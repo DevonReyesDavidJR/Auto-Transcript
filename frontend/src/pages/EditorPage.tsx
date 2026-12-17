@@ -10,15 +10,25 @@ import {
   Pause,
   Play,
   Save,
+  ScanText,
+  Trash2,
 } from 'lucide-react'
 import { STATUS_META, api, formatDuration, formatTimestamp } from '../api'
-import type { BlurBox, JobState, Segment, Video, VideoDetail } from '../api'
+import type { BlurBox, JobState, ScreenNote, Segment, Video, VideoDetail } from '../api'
 import { BlurBoxPreview } from '../components/BlurBoxPreview'
 
 interface EditorPageProps {
   videoId: number | null
   onSelectVideo: (videoId: number) => void
   onBackToFeed: () => void
+}
+
+type JobStage = 'prepare' | 'render' | 'screen'
+
+const JOB_START: Record<JobStage, string> = {
+  prepare: 'Đang tải video & nhận dạng phụ đề...',
+  render: 'Đang ghép phụ đề tiếng Thái & xuất video...',
+  screen: 'Đang dò vùng chữ & dịch chữ trên hình...',
 }
 
 export function EditorPage({
@@ -30,6 +40,8 @@ export function EditorPage({
   const [video, setVideo] = useState<VideoDetail | null>(null)
   const [segments, setSegments] = useState<Segment[]>([])
   const [segmentsDirty, setSegmentsDirty] = useState(false)
+  const [notes, setNotes] = useState<ScreenNote[]>([])
+  const [notesDirty, setNotesDirty] = useState(false)
   const [outputResolution, setOutputResolution] = useState('1080p')
   const [whisperModel, setWhisperModel] = useState('paraformer-zh')
   const [translator, setTranslator] = useState('local')
@@ -39,8 +51,6 @@ export function EditorPage({
   const [notice, setNotice] = useState<string | null>(null)
 
   const [savingSegments, setSavingSegments] = useState(false)
-  const [savingBlur, setSavingBlur] = useState(false)
-  const [blurSavedAt, setBlurSavedAt] = useState<number | null>(null)
   const [downloadingPreview, setDownloadingPreview] = useState(false)
   const autoPreviewedIdRef = useRef<number | null>(null)
 
@@ -70,6 +80,8 @@ export function EditorPage({
     setVideo(detail)
     setSegments(detail.segments)
     setSegmentsDirty(false)
+    setNotes(detail.notes)
+    setNotesDirty(false)
     setActiveSegmentIdx(detail.segments[0]?.index ?? null)
     return detail
   }, [])
@@ -80,7 +92,7 @@ export function EditorPage({
     try {
       const detail = await api.downloadPreview(id)
       setVideo(detail)
-      setNotice('Đã tải khung hình thật từ video (đúng tỉ lệ). Bạn có thể căn vùng làm mờ ngay.')
+      setNotice('Đã tải khung hình thật từ video (đúng tỉ lệ).')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể tải video xem trước.')
     } finally {
@@ -116,7 +128,7 @@ export function EditorPage({
             startJobPolling(
               detail.active_job.id,
               detail.id,
-              detail.active_job.stage === 'render' ? 'render' : 'prepare',
+              detail.active_job.stage in JOB_START ? (detail.active_job.stage as JobStage) : 'prepare',
             )
           }
           // Cover thumbnails can have a different aspect ratio than the real video, so fetch the real one.
@@ -133,6 +145,7 @@ export function EditorPage({
         } else {
           setVideo(null)
           setSegments([])
+          setNotes([])
         }
       } catch (err) {
         if (!cancelled) {
@@ -239,26 +252,54 @@ export function EditorPage({
     }
   }
 
-  function handleBlurChange(next: BlurBox) {
-    setVideo((prev) => (prev ? { ...prev, blur_box: next } : prev))
-  }
-
-  async function handleBlurCommit(next: BlurBox) {
+  async function handleBlurToggle(next: BlurBox) {
     if (!video) return
-    setSavingBlur(true)
     setError(null)
     try {
-      const updated = await api.updateBlurBox(video.id, next)
-      setVideo(updated)
-      setBlurSavedAt(Date.now())
+      setVideo(await api.updateBlurBox(video.id, next))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể lưu tọa độ vùng làm mờ.')
-    } finally {
-      setSavingBlur(false)
+      setError(err instanceof Error ? err.message : 'Không thể lưu lựa chọn làm mờ.')
     }
   }
 
-  function startJobPolling(jobId: string, targetVideoId: number, stage: 'prepare' | 'render') {
+  function changeNotes(next: ScreenNote[]) {
+    setNotes(next)
+    setNotesDirty(true)
+  }
+
+  async function handleSaveNotes(): Promise<boolean> {
+    if (!video) return false
+    setError(null)
+    try {
+      setNotes(await api.updateNotes(video.id, notes))
+      setNotesDirty(false)
+      setNotice('Đã lưu chú thích trên hình.')
+      return true
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu chú thích.')
+      return false
+    }
+  }
+
+  async function handleScanScreen() {
+    if (!video) return
+    if (
+      notes.length > 0 &&
+      !window.confirm(`Quét lại sẽ thay ${notes.length} chú thích hiện tại, kể cả các câu bạn đã sửa. Tiếp tục?`)
+    ) return
+    setError(null)
+    setNotice(null)
+    // The job reloads the video when it ends, so unsaved subtitle edits must be stored first.
+    if (segmentsDirty && !(await handleSaveSegments())) return
+    try {
+      const { job_id } = await api.scanScreen(video.id)
+      startJobPolling(job_id, video.id, 'screen')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể quét chữ trên hình.')
+    }
+  }
+
+  function startJobPolling(jobId: string, targetVideoId: number, stage: JobStage) {
     stopPolling()
     setActiveJob({
       id: jobId,
@@ -266,7 +307,7 @@ export function EditorPage({
       stage,
       status: 'running',
       progress: 5,
-      step: stage === 'prepare' ? 'Đang tải video & nhận dạng phụ đề...' : 'Đang ghép phụ đề tiếng Thái & xuất video...',
+      step: JOB_START[stage],
       error: null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -283,8 +324,10 @@ export function EditorPage({
             if (stage === 'render') {
               setNotice('Xuất video sub Thái thành công! Bạn có thể xem trước hoặc mở thư mục chứa file.')
               if (refreshed.output_media_url) setPreviewMode('exported')
+            } else if (stage === 'screen') {
+              setNotice(`Đã dò xong chữ trên hình: ${refreshed.notes.length} chú thích.`)
             } else {
-              setNotice('Phụ đề tiếng Thái đã sẵn sàng. Hãy duyệt lại trước khi xuất.')
+              setNotice(`${job.step}. Hãy duyệt lại trước khi xuất.`)
             }
           } else if (job.status === 'failed') {
             setError(job.error || 'Tác vụ thất bại.')
@@ -301,7 +344,7 @@ export function EditorPage({
     if (
       segments.length > 0 &&
       !window.confirm(
-        `Nhận dạng lại bằng ${whisperModel} sẽ thay toàn bộ ${segments.length} câu thoại hiện tại, kể cả các câu Thái bạn đã sửa. Tiếp tục?`,
+        `Nhận dạng lại bằng ${whisperModel} sẽ thay toàn bộ ${segments.length} câu thoại và ${notes.length} chú thích hiện tại, kể cả phần bạn đã sửa. Tiếp tục?`,
       )
     ) return
     setError(null)
@@ -324,6 +367,7 @@ export function EditorPage({
     setError(null)
     setNotice(null)
     try {
+      if (notesDirty && !(await handleSaveNotes())) return
       const { job_id } = await api.retranslateVideo(video.id, translator)
       startJobPolling(job_id, video.id, 'prepare')
     } catch (err) {
@@ -339,6 +383,7 @@ export function EditorPage({
       const ok = await handleSaveSegments()
       if (!ok) return
     }
+    if (notesDirty && !(await handleSaveNotes())) return
     try {
       const { job_id } = await api.renderVideo(video.id, {
         output_resolution: outputResolution,
@@ -516,7 +561,7 @@ export function EditorPage({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Bản gốc &amp; Vùng mờ
+                Bản gốc &amp; Xem trước
               </button>
               <button
                 type="button"
@@ -559,13 +604,12 @@ export function EditorPage({
               previewFrameUrl={video.preview_frame_url}
               coverUrl={video.cover_url}
               blurBox={video.blur_box}
+              captions={video.captions}
+              notes={notes}
               subtitleText={activeSegment?.th_text ?? ''}
-              saving={savingBlur}
-              savedAt={blurSavedAt}
               downloadingPreview={downloadingPreview}
               onDownloadPreview={() => void handleDownloadPreview(video.id)}
-              onChange={handleBlurChange}
-              onCommit={handleBlurCommit}
+              onChange={(next) => void handleBlurToggle(next)}
             />
           )}
         </div>
@@ -734,6 +778,66 @@ export function EditorPage({
               </button>
             </div>
           </div>
+
+          {/* Thai notes for signs and b-roll text */}
+          <section className="rounded-xl border border-white/[0.08] bg-[#121216]">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">Chú thích chữ trên hình ({notes.length})</h2>
+                <p className="text-xs text-zinc-500">
+                  Chỉ lấy chữ to, giữ lâu hoặc được nhắc trong lời thoại. Để trống câu Thái thì không hiện.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                {notesDirty && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveNotes()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white/[0.1]"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Lưu chú thích
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleScanScreen()}
+                  disabled={isJobRunning || !video.raw_media_url}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white/[0.1] disabled:opacity-45"
+                >
+                  <ScanText className="h-3.5 w-3.5" />
+                  {video.captions === null ? 'Quét chữ trên hình' : 'Quét lại chữ trên hình'}
+                </button>
+              </div>
+            </div>
+            {notes.length > 0 && (
+              <ul className="divide-y divide-white/[0.06] border-t border-white/[0.08]">
+                {notes.map((note, i) => (
+                  <li key={`${note.start_sec}-${note.zh_text}`} className="grid items-center gap-3 px-4 py-2.5 md:grid-cols-[110px_1fr_1.35fr_auto]">
+                    <span className="studio-mono text-[11px] text-zinc-500">
+                      {formatTimestamp(note.start_sec)} – {formatTimestamp(note.end_sec)}
+                    </span>
+                    <span lang="zh" className="break-words text-sm text-zinc-300">{note.zh_text}</span>
+                    <input
+                      lang="th"
+                      value={note.th_text}
+                      onChange={(e) => changeNotes(notes.map((n, j) => (j === i ? { ...n, th_text: e.target.value } : n)))}
+                      aria-label={`Chú thích tiếng Thái cho ${note.zh_text}`}
+                      className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-50 focus-visible:border-amber-400 focus-visible:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => changeNotes(notes.filter((_, j) => j !== i))}
+                      aria-label={`Xoá chú thích ${note.zh_text}`}
+                      className="rounded-md p-2 text-zinc-500 hover:bg-white/[0.06] hover:text-rose-300"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
           {/* Subtitle Timecode Cue Sheet */}
           <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#121216]">

@@ -48,30 +48,6 @@ export function SettingsPage() {
     setSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
   }
 
-  function updateDefaultBlur(patch: Partial<AppSettings['default_blur_box']>) {
-    setSettings((prev) => {
-      if (!prev) return prev
-      const minSize = 0.04
-      const round4 = (v: number) => Math.round(v * 10000) / 10000
-      const next = { ...prev.default_blur_box, ...patch }
-      if (patch.x_pct !== undefined) {
-        next.x_pct = round4(Math.min(1 - minSize, Math.max(0, patch.x_pct)))
-        next.w_pct = round4(Math.max(minSize, Math.min(next.w_pct, 1 - next.x_pct)))
-      } else if (patch.w_pct !== undefined) {
-        next.w_pct = round4(Math.min(1, Math.max(minSize, patch.w_pct)))
-        next.x_pct = round4(Math.max(0, Math.min(next.x_pct, 1 - next.w_pct)))
-      }
-      if (patch.y_pct !== undefined) {
-        next.y_pct = round4(Math.min(1 - minSize, Math.max(0, patch.y_pct)))
-        next.h_pct = round4(Math.max(minSize, Math.min(next.h_pct, 1 - next.y_pct)))
-      } else if (patch.h_pct !== undefined) {
-        next.h_pct = round4(Math.min(1, Math.max(minSize, patch.h_pct)))
-        next.y_pct = round4(Math.max(0, Math.min(next.y_pct, 1 - next.h_pct)))
-      }
-      return { ...prev, default_blur_box: next }
-    })
-  }
-
   async function handleTestConnection() {
     if (!settings) return
     setTestingCookie(true)
@@ -394,11 +370,11 @@ export function SettingsPage() {
         </details>
       </section>
 
-      {/* 3. Output Resolution & Default Blur Box */}
+      {/* 3. Output Resolution & Caption Blur */}
       <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
         <div className="flex items-center gap-2">
           <Sliders className="h-4 w-4 text-amber-400" />
-          <h2 className="text-sm font-semibold text-zinc-100">3. Xuất video &amp; Vùng làm mờ mặc định</h2>
+          <h2 className="text-sm font-semibold text-zinc-100">3. Xuất video &amp; Làm mờ tự động</h2>
         </div>
 
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
@@ -426,42 +402,13 @@ export function SettingsPage() {
               <input
                 type="checkbox"
                 checked={settings.default_blur_box.enabled}
-                onChange={(e) => updateDefaultBlur({ enabled: e.target.checked })}
+                onChange={(e) => updateField('default_blur_box', { enabled: e.target.checked })}
                 className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500"
               />
-              <span>Tự động bật khung làm mờ chữ Trung cho video mới</span>
+              <span>Tự động làm mờ phụ đề Trung gốc cho video mới</span>
             </label>
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              {(
-                [
-                  ['x_pct', 'X (%)'],
-                  ['y_pct', 'Y (%)'],
-                  ['w_pct', 'Rộng (%)'],
-                  ['h_pct', 'Cao (%)'],
-                ] as const
-              ).map(([field, label]) => (
-                <div key={field}>
-                  <label htmlFor={`blur-${field}`} className="mb-1 block text-[11px] text-slate-400">
-                    {label}
-                  </label>
-                  <input
-                    id={`blur-${field}`}
-                    type="number"
-                    min={field === 'w_pct' || field === 'h_pct' ? 4 : 0}
-                    max={field === 'x_pct' || field === 'y_pct' ? 96 : 100}
-                    step={1}
-                    value={Math.round(settings.default_blur_box[field] * 100)}
-                    onChange={(e) => {
-                      const raw = Number(e.target.value)
-                      if (Number.isNaN(raw)) return
-                      updateDefaultBlur({ [field]: raw / 100 })
-                    }}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white tabular-nums focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
-              ))}
-            </div>
+            <p className="text-xs text-slate-400">App tự dò phụ đề Trung gốc và làm mờ theo từng câu.</p>
           </div>
         </div>
       </section>

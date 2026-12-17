@@ -10,10 +10,12 @@ from urllib.parse import quote
 
 from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+import httpx
 from pydantic import BaseModel, Field, ValidationError
 
+from backend.api.find import find_routes, find_worker
 from backend.api.series import routes, worker
 from backend.automation import Studio
 from backend.config import (
@@ -24,7 +26,8 @@ from backend.config import (
     PROJECT_ROOT,
 )
 from backend.db import Database
-from backend.models import AppSettings, BlurBox, Channel, DouyinVideoMeta, JobState, Segment, Video
+from backend.finder import Finder
+from backend.models import AppSettings, BlurBox, Channel, DouyinVideoMeta, JobState, ScreenNote, Segment, Video
 from backend.pipeline.orchestrator import PipelineOrchestrator
 from backend.pipeline.video import extract_preview_frame, extract_remote_preview_frame
 from backend.providers.ai import ProviderConfigError, validate_provider_settings
@@ -76,6 +79,10 @@ class VideoFromUrlRequest(BaseModel):
 
 class SegmentsUpdateRequest(BaseModel):
     segments: list[Segment]
+
+
+class NotesUpdateRequest(BaseModel):
+    notes: list[ScreenNote]
 
 
 class TitleUpdateRequest(BaseModel):
@@ -171,6 +178,7 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
     orchestrator = PipelineOrchestrator(db=db, paths=paths)
 
     studio = Studio(db, paths, orchestrator)
+    finder = Finder(studio)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -196,6 +204,7 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
 
         task = asyncio.create_task(_auto_scan_loop())
         jobs = [asyncio.create_task(worker(studio, scan)) for scan in (True, False)]
+        jobs.append(asyncio.create_task(find_worker(finder)))
         try:
             yield
         finally:
@@ -211,6 +220,7 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
 
     app = FastAPI(title="Douyin-to-Thai Shorts Studio", lifespan=lifespan)
     app.include_router(routes(studio))
+    app.include_router(find_routes(finder))
     app.state.studio = studio
     app.state.paths = paths
     app.state.db = db
@@ -430,6 +440,74 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         updated = db.get_video(video_id)
         assert updated is not None
         return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]
+
+    @app.get("/api/videos/{video_id}/stream")
+    def stream_video(video_id: int, request: Request) -> StreamingResponse:
+        """Play a Douyin video that is not downloaded yet. Links expire, so refresh once on failure."""
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        headers = {"User-Agent": MOBILE_USER_AGENT, "Range": request.headers.get("range", "bytes=0-")}
+        client = httpx.Client(timeout=20, follow_redirects=True)
+        try:
+            upstream = None
+            for refresh in (False, True):
+                url = video.video_url
+                if refresh or not url:
+                    meta = get_douyin_provider(db.get_settings()).fetch_single_video(video.douyin_id)
+                    db.upsert_video(meta)
+                    url = meta.video_url
+                if not url:
+                    continue
+                try:
+                    upstream = client.send(client.build_request("GET", url, headers=headers), stream=True)
+                except httpx.HTTPError:
+                    continue
+                if upstream.status_code < 400 and "video" in upstream.headers.get("content-type", ""):
+                    break
+                upstream.close()
+                upstream = None
+            if upstream is None:
+                raise HTTPException(status_code=502, detail="Douyin không cho phát video này.")
+        except BaseException:
+            client.close()
+            raise
+
+        def body():
+            try:
+                yield from upstream.iter_raw()
+            finally:
+                upstream.close()
+                client.close()
+
+        kept = ("content-type", "content-length", "content-range", "accept-ranges")
+        return StreamingResponse(
+            body(), status_code=upstream.status_code,
+            headers={k: upstream.headers[k] for k in kept if k in upstream.headers},
+        )
+
+    @app.put("/api/videos/{video_id}/notes", response_model=list[ScreenNote])
+    def update_notes(video_id: int, payload: NotesUpdateRequest) -> list[ScreenNote]:
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        db.update_video_status(video_id, video.status, notes=payload.notes)
+        return payload.notes
+
+    @app.post("/api/videos/{video_id}/screen-scan")
+    def scan_video_screen(video_id: int, background_tasks: BackgroundTasks) -> dict[str, str]:
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        if video.status in ("preparing", "rendering"):
+            raise HTTPException(
+                status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
+            )
+        if not video.raw_path or not Path(video.raw_path).is_file():
+            raise HTTPException(status_code=400, detail="Hãy tải video trước khi quét chữ trên hình.")
+        job_id = db.create_job(video_id, "screen")
+        background_tasks.add_task(orchestrator.scan_video_screen, video_id, job_id)
+        return {"job_id": job_id}
 
     @app.put("/api/videos/{video_id}/title")
     def update_title(video_id: int, payload: TitleUpdateRequest) -> dict[str, str]:
