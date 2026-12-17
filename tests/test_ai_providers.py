@@ -276,6 +276,7 @@ def test_funasr_paraformer_parses_sentence_info_and_normalizes_chinese(tmp_path:
     with (
         patch("backend.providers.ai.asr.subprocess.run") as mock_run,
         patch("funasr.AutoModel", return_value=fake_model),
+        patch("backend.providers.ai.asr._funasr_model_dir", side_effect=lambda alias: (alias, "hf")),
     ):
         segs = FunASRParaformer().transcribe(video)
 
@@ -337,3 +338,29 @@ def test_sensevoice_tokens_keep_their_own_times():
 
     chars = _token_chars(["鱼", "饭", "1", "、", "面", "包"], [1.5, 1.8, 4.5, 4.8, 5.1, 5.3], 30.0, 36.0)
     assert [(c.start_sec, c.zh_text) for c in _speech_cues(chars)] == [(31.5, "鱼饭"), (34.5, "1、面包")]
+
+
+def test_funasr_model_dir_falls_back_to_modelscope_when_huggingface_fails(tmp_path: Path):
+    from backend.providers.ai.asr import _funasr_model_dir
+
+    ms_dir = tmp_path / "punc"
+    ms_dir.mkdir()
+    (ms_dir / "configuration.json").write_text("{}")
+
+    with (
+        patch("huggingface_hub.snapshot_download", side_effect=OSError("connection reset")),
+        patch("modelscope.hub.snapshot_download.snapshot_download", return_value=str(ms_dir)) as ms,
+    ):
+        assert _funasr_model_dir("ct-punc") == (str(ms_dir), "ms")
+    ms.assert_called_once_with("iic/punc_ct-transformer_cn-en-common-vocab471067-large")
+
+
+def test_funasr_model_dir_reports_both_failures():
+    from backend.providers.ai.asr import _funasr_model_dir
+
+    with (
+        patch("huggingface_hub.snapshot_download", side_effect=OSError("hf down")),
+        patch("modelscope.hub.snapshot_download.snapshot_download", side_effect=OSError("ms down")),
+        pytest.raises(RuntimeError, match="ct-punc.*hf down.*ms down"),
+    ):
+        _funasr_model_dir("ct-punc")
