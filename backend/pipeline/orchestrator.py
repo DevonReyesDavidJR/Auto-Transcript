@@ -20,6 +20,7 @@ from backend.pipeline.subtitles import (
     render_subtitle_png,
     render_subtitle_pngs_batch,
 )
+from backend.pipeline.vision_judge import VisionJudge
 from backend.pipeline.video import (
     _probe_video_dimensions,
     compute_target_dimensions,
@@ -133,12 +134,31 @@ class PipelineOrchestrator:
         ]
         self.db.replace_segments(video.id, cleaned)
 
+    def _judge(self, settings: AppSettings) -> VisionJudge | None:
+        """The local vision model, when it is on and installed. Either way self.judge_message says what happened."""
+        if not settings.vision_judge:
+            self.judge_message = ""
+            return None
+        judge = VisionJudge(settings.ollama_base_url, settings.vision_model)
+        available = judge.available()
+        self.judge_message = judge.message
+        if not available:
+            return None
+        self._last_judge = judge
+        return judge
+
+    def _judge_note(self) -> str:
+        judge = getattr(self, "_last_judge", None)
+        message = judge.message if judge is not None else getattr(self, "judge_message", "")
+        self._last_judge, self.judge_message = None, ""
+        return f" ({message})" if message else ""
+
     def _scan_screen(
         self, video_id: int, raw_path: Path, settings: AppSettings, *, with_notes: bool = True, scanned=None
     ) -> list[CaptionBox]:
         """Locate every Chinese text to blur, and store the Thai that goes in place of each one nobody says aloud."""
         video = self.db.get_video(video_id)
-        captions, notes = scanned or scan_screen(raw_path, self.db.get_segments(video_id))
+        captions, notes = scanned or scan_screen(raw_path, self.db.get_segments(video_id), judge=self._judge(settings))
         self.db.update_video_status(video_id, video.status, captions=captions)
         if not with_notes:
             return captions
@@ -174,7 +194,7 @@ class PipelineOrchestrator:
             self.db.update_video_status(video_id, "preparing")
             self.db.update_job(job_id, "running", 20, step)
             self._scan_screen(video_id, Path(video.raw_path), self.db.get_settings())
-            self.db.update_job(job_id, "completed", 100, "Đã dò xong chữ trên hình")
+            self.db.update_job(job_id, "completed", 100, "Đã dò xong chữ trên hình" + self._judge_note())
         except Exception as exc:
             self.db.update_job(job_id, "failed", 20, step, error=_job_error(exc))
         finally:
@@ -273,7 +293,7 @@ class PipelineOrchestrator:
                 progress = 60
                 step = "Không có lời nói, đang đọc phụ đề trên hình"
                 self.db.update_job(job_id, "running", progress, step)
-                captions, unspoken = scan_screen(raw_path, [])
+                captions, unspoken = scan_screen(raw_path, [], judge=self._judge(settings))
                 if not unspoken:
                     raise ValueError("Video không có lời nói và không thấy phụ đề chữ Trung trên hình.")
                 segments = [Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text)
@@ -292,8 +312,7 @@ class PipelineOrchestrator:
             step = "Đang dò vùng chữ & dịch chữ trên hình"
             self.db.update_job(job_id, "running", progress, step)
             try:
-                # Series publish unreviewed, so they get no machine-read notes.
-                self._scan_screen(video_id, raw_path, settings, with_notes=not automatic, scanned=scanned)
+                self._scan_screen(video_id, raw_path, settings, scanned=scanned)
             except Exception:
                 # Finished subtitles must survive. Export scans again if the captions are still unknown.
                 logging.getLogger(__name__).warning("Screen text scan failed for video %s", video_id, exc_info=True)
@@ -306,7 +325,7 @@ class PipelineOrchestrator:
                 overflow_segment_ids=[],
             )
 
-            self.db.update_job(job_id, "completed", 100, done)
+            self.db.update_job(job_id, "completed", 100, done + self._judge_note())
         except Exception as exc:
             self.db.update_job(job_id, "failed", progress, step, error=_job_error(exc))
             if video is not None:

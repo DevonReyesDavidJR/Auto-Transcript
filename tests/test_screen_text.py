@@ -170,3 +170,19 @@ def test_no_text_means_no_judge_call(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "probe_media_duration", lambda v: 2.0)
     monkeypatch.setattr(st, "sample_frames", lambda v, d, e: [d / "a.jpg", d / "b.jpg"])
     assert scan_screen(tmp_path / "v.mp4", [], judge=Boom()) == ([], [])
+
+
+def test_placement_above_and_below_moves_the_note_and_falls_back_in_place(tmp_path):
+    png = tmp_path / "n.png"
+    Image.new("RGBA", (100, 40), (255, 255, 255, 255)).save(png)
+
+    def top_of(placement, y=0.5):
+        note = ScreenNote(start_sec=0, end_sec=1, zh_text="字", th_text="ก", kind="caption", y_pct=y,
+                          h_pct=0.04, placement=placement)
+        (strip, _, _), = compose_note_strips([note], [png], 500, 1000, tmp_path)
+        with Image.open(strip) as img:
+            return img.getchannel("A").getbbox()[1]
+
+    assert top_of("above") + 40 <= 480
+    assert top_of("below") >= 520
+    assert top_of("above", 0.02) == top_of("in_place", 0.02)

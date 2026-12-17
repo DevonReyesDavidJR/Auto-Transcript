@@ -18,7 +18,7 @@ def _no_local_model(monkeypatch):
     translator.shorten.side_effect = lambda seg, attempt, limit: seg.th_text
     monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
     monkeypatch.setattr("backend.pipeline.orchestrator.shutil.disk_usage", lambda p: MagicMock(free=10**12))
-    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda raw, segs: ([], []))
+    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda *a, **k: ([], []))
 
 
 def _setup_db_and_video(tmp_path: Path, duration_sec: float = 4.0) -> tuple[AppPaths, Database, int]:
@@ -337,7 +337,7 @@ def test_untranslatable_note_does_not_cost_the_others(tmp_path: Path, monkeypatc
     raw.write_bytes(b"fake")
     db.update_video_status(vid_id, "exported", raw_path=str(raw))
     notes = [ScreenNote(start_sec=i, end_sec=i + 2, zh_text=zh) for i, zh in enumerate(("面馆", "坏字"))]
-    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda *a: ([], notes))
+    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda *a, **k: ([], notes))
 
     def translate(segs):
         if any(s.zh_text == "坏字" for s in segs):
@@ -363,7 +363,7 @@ def test_prepare_silent_video_subtitles_its_burned_in_captions(tmp_path: Path, m
     box = CaptionBox(start_sec=0, end_sec=4, x_pct=0.2, y_pct=0.8, w_pct=0.6, h_pct=0.05)
     scans = []
 
-    def _scan(raw_path, segs):
+    def _scan(raw_path, segs, judge=None):
         scans.append(segs)
         return [box], [ScreenNote(start_sec=0.0, end_sec=2.0, zh_text="黑虎虾去头", kind="caption"),
                        ScreenNote(start_sec=2.0, end_sec=4.0, zh_text="加少许黑胡椒", kind="caption")]
@@ -439,3 +439,43 @@ def test_text_is_redrawn_at_its_size_and_low_text_moves_above_speech(tmp_path: P
 
     assert sizes["เคาะแป้งออก"] < sizes["อร่อย"] <= sizes["ตักขึ้น"]  # about the size of what it replaces
     assert [n.y_pct for n in placed] == [0.45, pytest.approx(0.56)]  # out of the speaking subtitle's way
+
+
+def _prepare_with_scan(tmp_path, monkeypatch, notes, *, automatic=False):
+    from backend.models import CaptionBox
+    paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=6.0)
+    raw = paths.raw_dir / "999.mp4"
+    raw.write_bytes(b"raw")
+    db.update_video_status(vid_id, "new", raw_path=str(raw))
+    box = CaptionBox(start_sec=0, end_sec=4, x_pct=0.2, y_pct=0.3, w_pct=0.6, h_pct=0.05)
+    translator = MagicMock()
+    translator.translate_segments.side_effect = lambda segs: [s.model_copy(update={"th_text": "ไทย"}) for s in segs]
+    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda *a, **k: ([box], notes))
+    monkeypatch.setattr("backend.pipeline.orchestrator.get_asr_provider", lambda s: MagicMock(transcribe=lambda p: [
+        Segment(index=0, start_sec=0, end_sec=2, zh_text="今天做菜")]))
+    monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
+    monkeypatch.setattr("backend.pipeline.orchestrator.extract_preview_frame", lambda *a, **k: (1080, 1920))
+    monkeypatch.setattr("backend.pipeline.orchestrator.probe_media_duration", lambda p: 6.0)
+    job_id = db.create_job(vid_id, "prepare")
+    PipelineOrchestrator(db, paths).prepare_video(vid_id, job_id, automatic=automatic)
+    return db, vid_id, job_id
+
+
+def test_series_prepare_now_stores_onscreen_thai(tmp_path: Path, monkeypatch):
+    note = ScreenNote(start_sec=0, end_sec=2, zh_text="加盐", kind="caption")
+    db, vid_id, job_id = _prepare_with_scan(tmp_path, monkeypatch, [note], automatic=True)
+    assert db.get_job(job_id).status == "completed", db.get_job(job_id).error
+    assert [n.th_text for n in db.get_video(vid_id).notes] == ["ไทย"]
+
+
+def test_judge_unavailable_is_reported_not_fatal(tmp_path: Path, monkeypatch):
+    from backend.pipeline.vision_judge import VisionJudge
+
+    def unavailable(self):
+        self.message = "Bỏ qua AI: không kết nối được Ollama. Hãy mở Ollama."
+        return False
+
+    monkeypatch.setattr(VisionJudge, "available", unavailable)
+    db, vid_id, job_id = _prepare_with_scan(tmp_path, monkeypatch, [])
+    job = db.get_job(job_id)
+    assert job.status == "completed" and "Bỏ qua AI" in job.step

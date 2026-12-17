@@ -319,6 +319,12 @@ def compose_note_strips(
             if note.kind == "caption":
                 x = round(note.x_pct * width - img.width / 2)
                 y = round(note.y_pct * height - img.height / 2)
+                # The judge moves the Thai off the text when it would cover hands or food, if it fits there.
+                half = note.h_pct * height / 2
+                moved = {"above": round(note.y_pct * height - half - gap - img.height),
+                         "below": round(note.y_pct * height + half + gap)}.get(note.placement)
+                if moved is not None and 0 <= moved and moved + img.height <= strip_h:
+                    y = moved
             else:
                 x, y = (width - img.width) // 2, round(note.y_pct * height)
             x = min(max(0, x), max(0, width - img.width))

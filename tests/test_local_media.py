@@ -17,7 +17,7 @@ def test_automatic_render_keeps_source_ratio_and_finds_captions_itself(tmp_path,
     db.replace_segments(vid, [Segment(index=0, start_sec=0, end_sec=4, zh_text="你好", th_text="สวัสดี")])
     render = Mock()
     caption = CaptionBox(start_sec=0, end_sec=4, x_pct=0.1, y_pct=0.8, w_pct=0.8, h_pct=0.1)
-    monkeypatch.setattr(orchestrator, "scan_screen", lambda raw, segs: ([caption], []))
+    monkeypatch.setattr(orchestrator, "scan_screen", lambda *a, **k: ([caption], []))
     monkeypatch.setattr(orchestrator, "get_translation_provider", lambda settings: Mock())
     monkeypatch.setattr(orchestrator, "probe_media_duration", lambda path: 4)
     monkeypatch.setattr(orchestrator, "_probe_video_dimensions", lambda path: size)
