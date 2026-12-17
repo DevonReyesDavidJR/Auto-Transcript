@@ -404,6 +404,21 @@ class JsApi:
         if self._session is not None:
             _thread(self._session.install_update)
 
+    def choose_folder(self, start: str = "") -> str | None:
+        """The OS folder picker, for the app's Settings ("Chọn thư mục…"); None when cancelled."""
+        if self._session is None:
+            return None
+        try:
+            import webview
+
+            kind = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+        except ImportError:  # tests
+            kind = "folder"
+        picked = self._session.window.create_file_dialog(kind, directory=start or "")
+        if not picked:
+            return None
+        return str(picked[0] if isinstance(picked, (list, tuple)) else picked)
+
 
 def _log(layout: Layout, text: str) -> None:
     try:

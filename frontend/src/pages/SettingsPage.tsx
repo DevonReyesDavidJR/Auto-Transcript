@@ -12,7 +12,7 @@ import {
   Wifi,
 } from 'lucide-react'
 import { api } from '../api'
-import type { AppSettings, LegacyLocation, UpdateStatus, VisionJudgeCheck } from '../api'
+import type { AppSettings, LegacyLocation, OutputFolder, UpdateStatus, VisionJudgeCheck } from '../api'
 import { PRESET_COLORS, subtitleTextStyle } from '../components/SubtitleStyle'
 
 /** What the preview shows when the colour follows the original captions: a typical yellow Douyin caption. */
@@ -437,6 +437,7 @@ export function SettingsPage() {
       </section>
 
       <SubtitleSection settings={settings} updateField={updateField} />
+      <OutputFolderSection />
       <VersionSection />
       <LegacySection />
     </form>
@@ -739,6 +740,86 @@ function VersionSection() {
 
 function formatGb(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+}
+
+type FolderPicker = { choose_folder?: (start: string) => Promise<string | null> }
+
+function folderPicker(): FolderPicker | undefined {
+  return (window as unknown as { pywebview?: { api?: FolderPicker } }).pywebview?.api
+}
+
+function OutputFolderSection() {
+  const [folder, setFolder] = useState<OutputFolder | null>(null)
+  const [typed, setTyped] = useState('')
+  const [message, setMessage] = useState('')
+
+  useEffect(() => {
+    api.getOutputFolder().then((f) => { setFolder(f); setTyped(f.path) }).catch(() => undefined)
+  }, [])
+
+  async function save(outputDir: string) {
+    setMessage('')
+    try {
+      await api.updateSettings({ output_dir: outputDir })
+      const f = await api.getOutputFolder()
+      setFolder(f)
+      setTyped(f.path)
+      setMessage('Đã lưu. Video xuất từ giờ sẽ nằm ở thư mục này.')
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Không lưu được thư mục.')
+    }
+  }
+
+  async function choose() {
+    const picked = await folderPicker()?.choose_folder?.(folder?.path ?? '')
+    if (picked) await save(picked)
+  }
+
+  const canPick = Boolean(folderPicker()?.choose_folder)
+  return (
+    <section className="space-y-3 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+      <h2 className="text-sm font-semibold text-zinc-100">Thư mục lưu video xuất</h2>
+      {canPick ? (
+        <p className="break-all text-sm text-zinc-300">{folder?.path ?? '…'}</p>
+      ) : (
+        <input
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          aria-label="Thư mục lưu video xuất"
+          className="w-full rounded-lg border border-white/[0.12] bg-black/30 px-3 py-2 text-sm text-zinc-100"
+        />
+      )}
+      <div className="flex flex-wrap items-center gap-3">
+        {canPick ? (
+          <button
+            type="button"
+            onClick={choose}
+            className="rounded-lg bg-amber-400 px-3 py-2 text-sm font-semibold text-zinc-950 hover:bg-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-200"
+          >
+            Chọn thư mục…
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => save(typed.trim())}
+            className="rounded-lg bg-amber-400 px-3 py-2 text-sm font-semibold text-zinc-950 hover:bg-amber-300"
+          >
+            Lưu thư mục
+          </button>
+        )}
+        {folder?.custom && (
+          <button
+            type="button"
+            onClick={() => save('')}
+            className="rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm font-medium text-zinc-100 hover:bg-white/[0.08]"
+          >
+            Dùng thư mục mặc định
+          </button>
+        )}
+      </div>
+      {message && <p role="status" className="text-sm text-zinc-300">{message}</p>}
+    </section>
+  )
 }
 
 function LegacySection() {

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -53,6 +54,14 @@ class AppPaths:
     def ensure_dirs(self) -> None:
         for directory in (self.data_dir, self.raw_dir, self.work_dir, self.outputs_dir):
             directory.mkdir(parents=True, exist_ok=True)
+
+
+def export_dir(paths: "AppPaths", settings: Any) -> Path:
+    """Where finished videos go: the folder chosen in Settings, else the app's outputs folder."""
+    chosen = (getattr(settings, "output_dir", "") or "").strip()
+    folder = Path(chosen) if chosen else paths.outputs_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
 
 
 DEFAULT_PATHS = AppPaths(PROJECT_ROOT)

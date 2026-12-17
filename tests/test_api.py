@@ -557,3 +557,30 @@ def test_vision_judge_check_reports_missing_model(tmp_path, monkeypatch):
     body = client.get("/api/vision-judge/check").json()
     assert body == {"ok": False, "message": "Bỏ qua AI: chưa có mô hình qwen2.5vl:7b.",
                     "pull_command": "ollama pull qwen2.5vl:7b"}
+
+
+def test_exports_go_to_the_chosen_folder_and_still_play(tmp_path):
+    from backend.config import export_dir
+
+    app = create_app(root_dir=tmp_path / "app")
+    client = TestClient(app)
+    paths = app.state.paths
+    folder = client.get("/api/output-folder").json()
+    assert folder == {"path": str(paths.outputs_dir), "default": str(paths.outputs_dir), "custom": False}
+
+    chosen = tmp_path / "Video xuất" / "Thái"
+    assert client.put("/api/settings", json={"output_dir": str(chosen)}).status_code == 200
+    assert chosen.is_dir()
+    assert export_dir(paths, app.state.db.get_settings()) == chosen
+    assert client.get("/api/output-folder").json()["custom"] is True
+    assert client.put("/api/settings", json={"output_dir": "relative/folder"}).status_code == 422
+
+    vid = app.state.db.upsert_video(DouyinVideoMeta(douyin_id="8", title="菜", like_count=1, duration_sec=1))
+    out = chosen / "ไข่.mp4"
+    out.write_bytes(b"mp4")
+    app.state.db.update_video_status(vid, "exported", output_path=str(out))
+    url = client.get(f"/api/videos/{vid}").json()["output_media_url"]
+    assert client.get(url).content == b"mp4"
+
+    assert client.put("/api/settings", json={"output_dir": ""}).status_code == 200
+    assert export_dir(paths, app.state.db.get_settings()) == paths.outputs_dir

@@ -427,3 +427,18 @@ def test_closing_stops_a_running_step_command(tmp_path):
     steps_mod.kill_running()
     assert done.wait(10)
     assert result[0] != 0
+
+
+def test_choose_folder_returns_the_picked_folder(tmp_path):
+    class Window:
+        def create_file_dialog(self, kind, directory=""):
+            self.asked = (kind, directory)
+            return (str(tmp_path / "Video Thái"),)
+
+    api = main_mod.JsApi()
+    session, _, _ = make_session(tmp_path, FakePopen(), start_thread=Deferred())
+    session.window = Window()
+    api._session = session
+    assert api.choose_folder(str(tmp_path)) == str(tmp_path / "Video Thái")
+    session.window.create_file_dialog = lambda kind, directory="": None  # cancelled
+    assert api.choose_folder("") is None

@@ -27,6 +27,7 @@ from backend.config import (
     DEFAULT_MIN_LIKES,
     DEFAULT_SCAN_LIMIT,
     PROJECT_ROOT,
+    export_dir,
 )
 from backend.db import Database
 from backend.finder import Finder
@@ -141,9 +142,8 @@ def _serialize_video(
         "preview_frame_url": _to_media_url(
             video.preview_frame_path, paths.work_dir, "/media/work"
         ),
-        "output_media_url": _to_media_url(
-            video.output_path, paths.outputs_dir, "/media/outputs"
-        ),
+        "output_media_url": _to_media_url(video.output_path, paths.outputs_dir, "/media/outputs")
+        or (f"/media/output/{video.id}" if video.output_path else None),  # in a folder chosen in Settings
     }
     base = {**video.model_dump(), **media}
     if segments is None:
@@ -698,7 +698,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
         has_file = bool(video.output_path and Path(video.output_path).exists())
-        target = Path(video.output_path) if has_file else paths.outputs_dir
+        target = Path(video.output_path) if has_file else export_dir(paths, db.get_settings())
         system = platform.system()
         if system == "Darwin":
             subprocess.Popen(["open", "-R", str(target)] if has_file else ["open", str(target)])
@@ -771,6 +771,22 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         return {"ok": ok, "message": f"Ollama đã sẵn sàng với {model}" if ok else judge.message,
                 "pull_command": f"ollama pull {model}"}
 
+    @app.get("/api/output-folder")
+    def output_folder() -> dict[str, Any]:
+        settings = db.get_settings()
+        return {
+            "path": str(export_dir(paths, settings)),
+            "default": str(paths.outputs_dir),
+            "custom": bool(settings.output_dir.strip()),
+        }
+
+    @app.get("/media/output/{video_id}")
+    def output_media(video_id: int) -> FileResponse:
+        video = db.get_video(video_id)
+        if video is None or not video.output_path or not Path(video.output_path).is_file():
+            raise HTTPException(status_code=404, detail="Chưa có video xuất.")
+        return FileResponse(video.output_path, media_type="video/mp4")
+
     @app.put("/api/settings", response_model=AppSettings)
     def update_settings(payload: dict[str, Any]) -> AppSettings:
         merged = {**db.get_settings().model_dump(), **payload}
@@ -779,6 +795,15 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=exc.errors()) from exc
         validate_provider_settings(updated)
+        if updated.output_dir.strip():
+            folder = Path(updated.output_dir.strip())
+            if not folder.is_absolute():
+                raise HTTPException(422, "Thư mục lưu video phải là đường dẫn đầy đủ, ví dụ D:\\Video Thai.")
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise HTTPException(422, f"Không tạo được thư mục {folder}: {exc}") from exc
+            updated = updated.model_copy(update={"output_dir": str(folder)})
         if updated.dtk_url:
             from backend.providers.douyin.dtk import Dtk
 
