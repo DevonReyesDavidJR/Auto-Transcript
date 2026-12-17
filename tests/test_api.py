@@ -1,3 +1,4 @@
+import platform
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -277,7 +278,7 @@ def test_prepare_and_render_queueing_and_validation(tmp_path: Path, monkeypatch)
     # Migrated profiles must never send user media to a legacy provider without API key.
     app.state.db.save_settings(AppSettings(translation_provider="gemini", asr_provider="openai"))
     migrated = client.get("/api/settings").json()
-    assert migrated["translation_provider"] == "local"
+    assert migrated["translation_provider"] == ("local" if platform.system() == "Darwin" else "google_free")
     assert migrated["asr_provider"] == "faster_whisper"
 
 
@@ -326,7 +327,7 @@ def test_lifespan_open_output_folder_and_spa_fallback(tmp_path: Path, monkeypatc
 
         res = client.post(f"/api/videos/{video_id}/open-output-folder")
         assert res.status_code == 200
-        assert popen_calls == [["open", "-R", str(out_file)]]
+        assert popen_calls in ([["open", "-R", str(out_file)]], [["explorer", "/select,", str(out_file)]])
 
 
 
@@ -352,7 +353,7 @@ def test_update_thai_title_and_unicode_media_url(tmp_path):
     assert client.put(f"/api/videos/{vid}/title", json={"th_title": " ไข่ #1? "}).json() == {"th_title": "ไข่ #1?"}
     assert client.put(f"/api/videos/{vid}/title", json={"th_title": "ก" * 101}).status_code == 422
     assert client.put("/api/videos/99/title", json={"th_title": "x"}).status_code == 404
-    out = app.state.paths.outputs_dir / "ไข่ #1?.mp4"
+    out = app.state.paths.outputs_dir / "ไข่ #1.mp4"  # "?" is not allowed in Windows file names
     out.write_bytes(b"mp4")
     app.state.db.update_video_status(vid, "exported", output_path=str(out))
     detail = client.get(f"/api/videos/{vid}").json()

@@ -273,7 +273,7 @@ def test_thai_title_is_cleaned_limited_and_names_the_export(tmp_path, monkeypatc
     paths, db, vid_id = _setup_db_and_video(tmp_path)
     translator = MagicMock()
     translator.translate_segments.side_effect = lambda segs: [
-        segs[0].model_copy(update={"th_text": "หมู/ไก่: " + "อร่อย " * 30})]
+        segs[0].model_copy(update={"th_text": "หมู/ไก่?: " + "อร่อย " * 30})]
     monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
     orch = PipelineOrchestrator(db, paths)
     video = db.get_video(vid_id).model_copy(update={"title": "好吃的猪肉 #美食 #热门"})

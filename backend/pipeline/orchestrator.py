@@ -102,7 +102,7 @@ class PipelineOrchestrator:
     def _output_stem(self, video_id: int) -> str:
         """Name exports after the Thai title, which YouTube prefills from the file name."""
         video = self.db.get_video(video_id)
-        stem = re.sub(r'[/\\:\s\x00-\x1f]+', " ", video.th_title).strip(" .")
+        stem = re.sub(r'[/\\:*?"<>|\s\x00-\x1f]+', " ", video.th_title).strip(" .")
         if not stem:
             return f"{video.douyin_id}_thai"
         target = self.paths.outputs_dir / f"{stem}.mp4"
