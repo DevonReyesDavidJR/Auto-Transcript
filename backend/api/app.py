@@ -7,10 +7,11 @@ import platform
 import subprocess
 from typing import Any, Literal
 from urllib.parse import quote
+import uuid
 
 from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field, ValidationError
@@ -485,6 +486,28 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
             body(), status_code=upstream.status_code,
             headers={k: upstream.headers[k] for k in kept if k in upstream.headers},
         )
+
+    @app.get("/api/videos/{video_id}/frame")
+    def video_frame(video_id: int):
+        """A real frame 2 seconds in. Douyin covers, and openings that repeat them, can be portrait on a landscape video."""
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        frame = paths.work_dir / str(video_id) / "frame.jpg"
+        if not frame.is_file():
+            partial = frame.with_name(f"frame-{uuid.uuid4().hex}.jpg")
+            try:
+                if video.raw_path and Path(video.raw_path).is_file():
+                    extract_preview_frame(Path(video.raw_path), partial, at_sec=2.0)
+                else:
+                    extract_remote_preview_frame(video.video_url, partial, at_sec=2.0, user_agent=MOBILE_USER_AGENT)
+                partial.replace(frame)
+            except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError):
+                partial.unlink(missing_ok=True)
+                if video.cover_url:
+                    return RedirectResponse(video.cover_url)
+                raise HTTPException(status_code=404, detail="Không lấy được khung hình.")
+        return FileResponse(frame)
 
     @app.put("/api/videos/{video_id}/notes", response_model=list[ScreenNote])
     def update_notes(video_id: int, payload: NotesUpdateRequest) -> list[ScreenNote]:

@@ -295,9 +295,7 @@ export function FindPage({ onOpenEditor }: { onOpenEditor: (videoId: number) => 
                   aria-label={`Xem trước ${title}`}
                   className="group relative aspect-[9/16] w-full bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-400"
                 >
-                  {(v.preview_frame_url || v.cover_url) && (
-                    <img src={v.preview_frame_url || v.cover_url} alt="" loading="lazy" className="h-full w-full object-contain" />
-                  )}
+                  <img src={`/api/videos/${v.id}/frame`} alt="" loading="lazy" className="h-full w-full object-contain" />
                   <span className="absolute inset-0 flex items-center justify-center">
                     <span className="rounded-full bg-black/60 p-3 text-white transition-colors group-hover:bg-amber-500 group-hover:text-zinc-950">
                       <Play className="h-5 w-5" />
@@ -375,8 +373,8 @@ function PreviewDialog({ video, onClose, children }: { video: Video; onClose: ()
         </p>
       ) : (
         <video
-          src={video.raw_media_url || `/api/videos/${video.id}/stream`}
-          poster={video.preview_frame_url || video.cover_url || undefined}
+          src={`${video.raw_media_url || `/api/videos/${video.id}/stream`}#t=2`}
+          poster={`/api/videos/${video.id}/frame`}
           controls
           autoPlay
           playsInline

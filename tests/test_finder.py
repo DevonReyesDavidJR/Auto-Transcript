@@ -126,3 +126,28 @@ def test_notes_roundtrip_and_scan_needs_a_downloaded_video(tmp_path, monkeypatch
     app.state.db.upsert_video(meta(1))  # a rescan keeps the edits
     assert client.get(f"/api/videos/{video_id}").json()["notes"] == [note]
     assert client.post(f"/api/videos/{video_id}/screen-scan").status_code == 400
+
+
+def test_frame_is_taken_two_seconds_in_cached_and_falls_back_to_the_cover(tmp_path, monkeypatch):
+    app, client = make(tmp_path, monkeypatch, None)
+    db = app.state.db
+    video_id = db.upsert_video(meta(1))
+    asked = []
+
+    def grab(_url, out, at_sec, user_agent):
+        asked.append(at_sec)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"jpg")
+
+    monkeypatch.setattr("backend.api.app.extract_remote_preview_frame", grab)
+    for _ in range(2):
+        assert client.get(f"/api/videos/{video_id}/frame").content == b"jpg"
+    assert asked == [2.0]
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("expired")
+
+    monkeypatch.setattr("backend.api.app.extract_remote_preview_frame", broken)
+    other = db.upsert_video(meta(2).model_copy(update={"cover_url": "https://cdn.example/c.jpg"}))
+    response = client.get(f"/api/videos/{other}/frame", follow_redirects=False)
+    assert response.headers["location"] == "https://cdn.example/c.jpg"
