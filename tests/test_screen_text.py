@@ -132,3 +132,41 @@ def test_scan_reads_a_real_frame(tmp_path):
 
 
 STEPS = ("黑虎虾去头去脚", "再用刀开深一点", "加少许黑胡椒和盐")
+
+
+def _judged(verdict, y=0.4):
+    frames = [[line("营业时间", y=y)]] * 4
+    track, = text_tracks(frames, 0.5)
+    track["verdict"] = verdict
+    return track
+
+
+def test_judge_can_drop_misreads_and_watermarks_but_not_captions():
+    from backend.pipeline.vision_judge import Verdict
+    assert track_boxes([_judged(Verdict("not_text", False, False, "in_place", 0.9))], 0.5) == []
+    assert track_boxes([_judged(Verdict("watermark", False, False, "in_place", 0.8))], 0.5) == []
+    assert len(track_boxes([_judged(Verdict("not_text", False, False, "in_place", 0.5))], 0.5)) == 1
+    box, = track_boxes([_judged(Verdict("caption", False, True, "in_place", 0.9))], 0.5)  # blur wins
+    assert box.role == "caption"
+
+
+def test_judge_decides_translation_and_placement():
+    from backend.pipeline.vision_judge import Verdict
+    assert track_notes([_judged(Verdict("label", True, False, "in_place", 0.9))], 0.5, []) == []
+    note, = track_notes([_judged(Verdict("title", True, True, "above", 0.9))], 0.5, [])
+    assert (note.role, note.placement) == ("title", "above") and note.h_pct > 0
+
+
+def test_no_text_means_no_judge_call(tmp_path, monkeypatch):
+    import backend.pipeline.screen_text as st
+
+    class Boom:
+        message = ""
+
+        def judge(self, *a):
+            raise AssertionError("judge called with no text")
+
+    monkeypatch.setattr(st, "read_frame", lambda p: [])
+    monkeypatch.setattr(st, "probe_media_duration", lambda v: 2.0)
+    monkeypatch.setattr(st, "sample_frames", lambda v, d, e: [d / "a.jpg", d / "b.jpg"])
+    assert scan_screen(tmp_path / "v.mp4", [], judge=Boom()) == ([], [])

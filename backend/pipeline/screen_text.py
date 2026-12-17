@@ -4,12 +4,16 @@ from functools import lru_cache
 from pathlib import Path
 import re
 import tempfile
+from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from backend.models import CaptionBox, ScreenNote, Segment
 from backend.pipeline.video import probe_media_duration, sample_frames
+
+if TYPE_CHECKING:
+    from backend.pipeline.vision_judge import VisionJudge
 
 _EVERY_SEC = 0.5
 _MAX_FRAMES = 480
@@ -162,11 +166,29 @@ def text_tracks(frames: list[list[dict]], every: float) -> list[dict]:
     return [t for t in tracks if len(t["samples"]) >= 2 or t["best"]["score"] >= _SURE_SCORE]
 
 
+_DROP_ROLES = ("not_text", "watermark")
+_SURE_VERDICT = 0.7
+
+
+def _dropped(track: dict) -> bool:
+    """The vision judge may only take away a blur when it is sure the text is a misread or a watermark:
+    any other disagreement blurs, so no Chinese is left showing."""
+    verdict = track.get("verdict")
+    return bool(verdict and verdict.role in _DROP_ROLES and verdict.confidence >= _SURE_VERDICT)
+
+
+def _role(track: dict) -> str:
+    verdict = track.get("verdict")
+    return verdict.role if verdict else ""
+
+
 def track_boxes(tracks: list[dict], every: float) -> list[CaptionBox]:
     """The blur for each track, following its text. Each sample reaches to its neighbours, so nothing
     flashes before its blur."""
     boxes: list[CaptionBox] = []
     for track in tracks:
+        if _dropped(track):
+            continue
         own: list[CaptionBox] = []
         for i, block in track["samples"]:
             start, end = max(0.0, (i - 1) * every), (i + 1) * every
@@ -174,7 +196,8 @@ def track_boxes(tracks: list[dict], every: float) -> list[CaptionBox]:
             x, y = max(0.0, block["x0"] - 0.015), max(0.0, block["y0"] - pad_y)
             box = CaptionBox(start_sec=start, end_sec=end, x_pct=round(x, 4), y_pct=round(y, 4),
                              w_pct=round(min(1.0, block["x1"] + 0.015) - x, 4),
-                             h_pct=round(min(1.0, block["y1"] + pad_y) - y, 4), color=block["color"])
+                             h_pct=round(min(1.0, block["y1"] + pad_y) - y, 4), color=block["color"],
+                             role=_role(track))
             last = own[-1] if own else None
             if last and last.end_sec >= start and all(
                     abs(getattr(last, k) - getattr(box, k)) < 0.01 for k in ("x_pct", "y_pct", "w_pct", "h_pct")):
@@ -196,8 +219,8 @@ def track_notes(tracks: list[dict], every: float, segments: list[Segment]) -> li
     notes = []
     for track in tracks:
         start, end = track["first"] * every, (track["last"] + 1) * every
-        best = track["best"]
-        if end - start < 1.0 or len(best["han"]) < 2:
+        best, verdict = track["best"], track.get("verdict")
+        if end - start < 1.0 or len(best["han"]) < 2 or _dropped(track) or (verdict and not verdict.translate):
             continue
         if _overlap(best["han"], _spoken(segments, (start + end) / 2, (end - start) / 2 + 1)) >= 0.7:
             continue
@@ -207,18 +230,26 @@ def track_notes(tracks: list[dict], every: float, segments: list[Segment]) -> li
             x_pct=round(_median((b["x0"] + b["x1"]) / 2 for b in blocks), 4),
             y_pct=round(_median((b["y0"] + b["y1"]) / 2 for b in blocks), 4),
             w_pct=round(_median(b["x1"] - b["x0"] for b in blocks), 4),
-            size=round(_median(b["size"] for b in blocks), 4), color=best["color"]))
+            size=round(_median(b["size"] for b in blocks), 4), color=best["color"],
+            h_pct=round(_median(b["y1"] - b["y0"] for b in blocks), 4), role=_role(track),
+            placement=verdict.placement if verdict else "in_place"))
     return sorted(notes, key=lambda n: n.start_sec)
 
 
-def scan_screen(video: Path, segments: list[Segment]) -> tuple[list[CaptionBox], list[ScreenNote]]:
+def scan_screen(
+    video: Path, segments: list[Segment], judge: "VisionJudge | None" = None
+) -> tuple[list[CaptionBox], list[ScreenNote]]:
     """Every piece of Chinese text in the picture: where to blur it, and, unless it is said aloud, the note
-    that puts its Thai in its place."""
+    that puts its Thai in its place. A judge (a local vision model) refines both when given."""
     # shortcut: past 4 minutes sampling gets sparser to bound OCR time, so brief signs can be missed.
     every = max(_EVERY_SEC, probe_media_duration(video) / _MAX_FRAMES)
     with tempfile.TemporaryDirectory(prefix="screen_") as tmp:
-        frames = [read_frame(f) for f in sample_frames(video, Path(tmp), every)]
-    tracks = text_tracks(frames, every)
+        paths = sample_frames(video, Path(tmp), every)
+        frames = [read_frame(f) for f in paths]
+        tracks = text_tracks(frames, every)
+        if judge is not None and tracks:  # no text, no model to load
+            for index, verdict in judge.judge(tracks, paths).items():
+                tracks[index]["verdict"] = verdict
     return track_boxes(tracks, every), track_notes(tracks, every, segments)
 
 
