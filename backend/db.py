@@ -471,6 +471,13 @@ class Database:
             ).fetchone()
         return JobState(**dict(row)) if row else None
 
+    def has_active_jobs(self) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
+            ).fetchone()
+        return row is not None
+
     def recover_stale_jobs(self) -> int:
         """Reset jobs/videos orphaned by a server restart so they are never stuck forever."""
         now = _utc_now()

@@ -42,6 +42,7 @@ from backend.providers.douyin import (
 )
 from backend.providers.douyin.base import DouyinVerificationRequired
 from backend.providers.douyin.cookie_provider import MOBILE_USER_AGENT
+from backend.updates import CACHE_SECONDS, Updater, current_version
 
 
 _CORS_ORIGINS = [
@@ -189,6 +190,15 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
 
     studio = Studio(db, paths, orchestrator)
     finder = Finder(studio)
+    install_root = os.environ.get("DOUYIN_THAI_ROOT")
+    app_bundle = os.environ.get("DOUYIN_THAI_APP_BUNDLE")
+    updater = Updater(
+        paths.root,
+        Path(install_root) if install_root else None,
+        platform.system(),
+        has_jobs=db.has_active_jobs,
+        app_bundle=Path(app_bundle) if app_bundle else None,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -212,10 +222,22 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
                     except (DouyinAuthError, DouyinFetchError):
                         break
 
+        async def _update_check_loop() -> None:
+            # A dev checkout never updates, so it never needs to ask GitHub.
+            if current_version(paths.root) == "dev":
+                return
+            while not stop_event.is_set():
+                await asyncio.to_thread(updater.status, True)
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=CACHE_SECONDS)
+                except asyncio.TimeoutError:
+                    pass
+
         task = asyncio.create_task(_auto_scan_loop())
         jobs = [asyncio.create_task(worker(studio, scan)) for scan in (True, False)]
         jobs.append(asyncio.create_task(find_worker(finder)))
         jobs.append(asyncio.create_task(auto_edit_worker(db, orchestrator, studio)))
+        jobs.append(asyncio.create_task(_update_check_loop()))
         try:
             yield
         finally:
@@ -236,6 +258,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
     app.state.paths = paths
     app.state.db = db
     app.state.orchestrator = orchestrator
+    app.state.updater = updater
 
     app.add_middleware(
         CORSMiddleware,
@@ -679,6 +702,20 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         return job
 
     # --- Settings & Douyin Connection Test ---
+
+    @app.get("/api/update")
+    def update_status(refresh: int = 0) -> dict[str, Any]:
+        return updater.status(refresh=bool(refresh))
+
+    @app.post("/api/update")
+    def update_start() -> dict[str, Any]:
+        if not updater.status()["can_install"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Bản này không tự cập nhật được: hãy cài bản mới từ trang phát hành trên GitHub.",
+            )
+        updater.start()
+        return updater.status()
 
     @app.get("/api/settings", response_model=AppSettings)
     def get_settings() -> AppSettings:
