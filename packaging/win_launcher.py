@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -126,8 +127,13 @@ def _ensure_ffmpeg() -> None:
         print("[2/4] Da cai xong FFmpeg.")
 
 
-def _open_browser_later() -> None:
-    time.sleep(2.5)
+def _open_browser_when_ready() -> None:
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", PORT), timeout=1).close()
+            break
+        except OSError:
+            time.sleep(0.5)
     webbrowser.open(URL)
 
 
@@ -167,7 +173,7 @@ def main() -> int:
         print("(Giu cua so nay mo trong khi su dung app)")
         print()
 
-        threading.Thread(target=_open_browser_later, daemon=True).start()
+        threading.Thread(target=_open_browser_when_ready, daemon=True).start()
         proc = subprocess.run(
             [
                 uv,
@@ -182,7 +188,9 @@ def main() -> int:
             cwd=str(app_dir),
             check=False,
         )
-        return proc.returncode
+        if proc.returncode:
+            raise RuntimeError(f"App da dung (ma loi {proc.returncode}). Xem chi tiet loi o phia tren.")
+        return 0
     except KeyboardInterrupt:
         return 0
     except Exception as exc:

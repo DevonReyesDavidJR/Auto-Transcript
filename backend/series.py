@@ -1,10 +1,26 @@
 """Durable catalogue and per-destination publication order."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import fcntl
+import os
 from sqlite3 import IntegrityError
 
 from backend.db import Database
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+
+def _try_lock(handle) -> bool:
+    try:
+        if os.name == "nt":
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):  # msvcrt reports a held lock as EACCES
+        return False
+    return True
 
 
 class SeriesStore:
@@ -38,12 +54,13 @@ class SeriesStore:
     @contextmanager
     def lock(self, name: str):
         with self.db.db_path.with_name(name + ".lock").open("a") as handle:
+            acquired = _try_lock(handle)
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                yield False
-                return
-            yield True
+                yield acquired
+            finally:
+                # Windows does not promise prompt release when the handle closes.
+                if acquired and os.name == "nt":
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
     def set(self, **values):
         with self.db._connect() as conn:

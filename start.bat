@@ -67,6 +67,6 @@ echo.
 echo Dang khoi dong app tai http://127.0.0.1:8000 ...
 echo (Giu cua so den nay mo trong khi su dung app)
 echo.
-start "" /b cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:8000"
+start "" /b powershell -NoProfile -Command "foreach ($i in 1..600) { try { (New-Object Net.Sockets.TcpClient('127.0.0.1', 8000)).Close(); Start-Process 'http://127.0.0.1:8000'; break } catch { Start-Sleep -Milliseconds 500 } }"
 uv run uvicorn backend.api.app:app --host 127.0.0.1 --port 8000
 pause
