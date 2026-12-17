@@ -315,3 +315,24 @@ def test_update_waits_for_a_find_scan(tmp_path, monkeypatch):
     assert app.state.updater._has_jobs() is False
     with app.state.finder._lock:
         assert app.state.updater._has_jobs() is True
+
+
+def test_windows_installer_breaks_away_from_the_server_job(tmp_path):
+    # The venv python.exe runs the server inside a kill-on-close job; the installer must outlive it.
+    calls = []
+
+    def spawn(cmd, **kwargs):
+        calls.append(kwargs["creationflags"])
+        if kwargs["creationflags"] & 0x01000000 and len(calls) == 1:
+            raise PermissionError("job does not allow breakaway")
+
+    exits = []
+    updater = Updater(
+        _code_root(tmp_path), tmp_path, "Windows", get=_FakeGet(), stream=_fake_stream,
+        has_jobs=lambda: False, spawn=spawn, exit=exits.append, poll_interval=0,
+    )
+    updater.start()
+    updater.join(5)
+    assert calls[0] & 0x01000000  # CREATE_BREAKAWAY_FROM_JOB asked first
+    assert not calls[1] & 0x01000000  # refused: plain detached spawn
+    assert exits == [75]

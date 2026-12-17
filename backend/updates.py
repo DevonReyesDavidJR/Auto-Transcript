@@ -23,6 +23,7 @@ MAC_ASSET = "DouyinThaiSubtitles-mac.dmg"
 MAC_APP_NAME = "DouyinThaiSubtitles.app"
 LATEST_RELEASE_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 UPDATE_EXIT_CODE = 75
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 CACHE_SECONDS = 6 * 3600
 ERROR_CACHE_SECONDS = 15 * 60
 _HEADERS = {"Accept": "application/vnd.github+json", "User-Agent": "DouyinThaiStudio-updater"}
@@ -270,7 +271,16 @@ class Updater:
             self._set("installing")
             pid = self._pid if self._pid is not None else os.getppid()
             command = install_command(self.system, installer, self.root, self.app_bundle, pid)
-            self._spawn(command, **_spawn_kwargs(self.system))
+            kwargs = _spawn_kwargs(self.system)
+            if self.system == "Windows":
+                # The venv python.exe keeps the server in a kill-on-close job: leave it, or the
+                # installer dies with the server. Not every job allows that, so fall back.
+                try:
+                    self._spawn(command, **{**kwargs, "creationflags": kwargs["creationflags"] | CREATE_BREAKAWAY_FROM_JOB})
+                except OSError:
+                    self._spawn(command, **kwargs)
+            else:
+                self._spawn(command, **kwargs)
         except Exception as exc:
             self._set("error", error=f"Cập nhật không thành công: {exc}")
             return
