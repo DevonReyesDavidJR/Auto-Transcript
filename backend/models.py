@@ -17,6 +17,7 @@ class CaptionBox(BaseModel):
     w_pct: float
     h_pct: float
     color: str = ""  # the caption's text colour, "#RRGGBB"; empty when it could not be read
+    role: str = ""  # what the vision judge says the text is (caption, title, label…); empty when not judged
 
 
 class AppSettings(BaseModel):
@@ -39,6 +40,8 @@ class AppSettings(BaseModel):
     subtitle_color: str = Field(default="auto", pattern=r"^(auto|#[0-9A-Fa-f]{6})$")  # auto = the original caption's colour
     auto_scan_interval_hours: int = 0
     auto_edit: bool = False  # prepare and export every new library video unattended
+    vision_judge: bool = True  # ask a local vision model what each on-screen text is
+    vision_model: str = "qwen2.5vl:7b"
 
 
 class Channel(BaseModel):
@@ -77,6 +80,10 @@ class ScreenNote(BaseModel):
     x_pct: float = Field(default=0.5, ge=0, le=1)
     w_pct: float = Field(default=0.0, ge=0, le=1)  # the original text's width; 0 when unknown
     size: float = Field(default=0.0, ge=0, le=1)  # its character height, share of the short side; 0 when unknown
+    h_pct: float = Field(default=0.0, ge=0, le=1)  # the original text block's height; 0 when unknown
+    role: str = ""  # what the vision judge says the text is; empty when not judged
+    # Where the Thai goes: on the original text, or just above or below it when that would cover hands or food.
+    placement: str = Field(default="in_place", pattern=r"^(in_place|above|below)$")
 
 
 class Video(BaseModel):
