@@ -48,6 +48,13 @@ interface ControlsProps {
   className: string
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  caption: 'Phụ đề',
+  title: 'Tiêu đề',
+  label: 'Nhãn',
+  watermark: 'Watermark',
+}
+
 function ratioLabel(w: number, h: number): string {
   const r = w / h
   if (Math.abs(r - 16 / 9) < 0.03) return '16:9'
@@ -276,7 +283,13 @@ export function BlurBoxPreview({
           className={`pointer-events-none absolute z-20 ${
             seeThrough ? 'border-2 border-dashed border-amber-400' : 'backdrop-blur-md'
           }`}
-        />
+        >
+          {seeThrough && c.role && ROLE_LABELS[c.role] && (
+            <span className="absolute -top-5 left-0 rounded bg-amber-400 px-1 text-[10px] font-semibold text-black">
+              {ROLE_LABELS[c.role]}
+            </span>
+          )}
+        </div>
       ))
   }
 
@@ -301,13 +314,20 @@ export function BlurBoxPreview({
         const factor = n.size ? Math.min(1.15, Math.max(0.55, (n.size * 1.05) / (0.056 * subtitleScale))) : 1
         const width = Math.max(0.45, Math.min(0.92, (n.w_pct ?? 0) * 1.6)) * 100
         const centre = Math.min(100 - width / 2, Math.max(width / 2, (n.x_pct ?? 0.5) * 100))
+        // As the export: the judge may move the Thai just above or below the text it replaces.
+        const half = ((n.h_pct ?? 0) / 2) * 100
+        const shift =
+          n.placement === 'above' ? `calc(${(n.y_pct * 100 - half).toFixed(2)}% - 0.5em)` : n.placement === 'below'
+            ? `calc(${(n.y_pct * 100 + half).toFixed(2)}% + 0.5em)` : null
         return (
           <p
             key={`${n.start_sec}-${n.zh_text}`}
             lang="th"
-            className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2"
+            className={`pointer-events-none absolute z-30 -translate-x-1/2 ${
+              n.placement === 'above' ? '-translate-y-full' : n.placement === 'below' ? '' : '-translate-y-1/2'
+            }`}
             style={{
-              top: `${n.y_pct * 100}%`,
+              top: shift ?? `${n.y_pct * 100}%`,
               left: `${centre}%`,
               width: `${width}%`,
               ...subtitleTextStyle(subtitleColor === 'auto' && n.color ? n.color : subColor, subtitleScale, factor),

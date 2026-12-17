@@ -12,6 +12,7 @@ export interface CaptionBox {
   h_pct: number
   /** The caption's text colour, "#RRGGBB"; empty when it could not be read. */
   color?: string
+  role?: string
 }
 
 /** Thai gloss for Chinese text seen in the picture. */
@@ -29,6 +30,10 @@ export interface ScreenNote {
   w_pct?: number
   size?: number
   color?: string
+  /** What the vision judge says the text is (caption, title, label…); empty when not judged. */
+  role?: string
+  placement?: 'in_place' | 'above' | 'below'
+  h_pct?: number
 }
 
 export interface FindFilter {
@@ -73,6 +78,15 @@ export interface AppSettings {
   subtitle_color: string
   auto_scan_interval_hours: number
   auto_edit: boolean
+  /** Ask a local vision model (Ollama) what each on-screen text is. */
+  vision_judge: boolean
+  vision_model: string
+}
+
+export interface VisionJudgeCheck {
+  ok: boolean
+  message: string
+  pull_command: string
 }
 
 export interface Channel {
@@ -324,6 +338,10 @@ export const api = {
 
   // Settings & Douyin connection test
   getSettings: () => request<AppSettings>('/api/settings'),
+  checkVisionJudge: (model: string, baseUrl: string) =>
+    request<VisionJudgeCheck>(
+      `/api/vision-judge/check?model=${encodeURIComponent(model)}&base_url=${encodeURIComponent(baseUrl)}`,
+    ),
   updateSettings: (payload: Partial<AppSettings>) =>
     request<AppSettings>('/api/settings', {
       method: 'PUT',
