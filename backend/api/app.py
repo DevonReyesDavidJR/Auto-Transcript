@@ -620,6 +620,9 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
             )
+        if not video.raw_path or not Path(video.raw_path).is_file():
+            # Checked here so the video is not marked as failed for a step that never ran.
+            raise HTTPException(status_code=400, detail="Video chưa được chuẩn bị (chưa tải nguồn). Hãy bấm Chuẩn bị trước.")
         req = payload or RenderRequest()
         settings = db.get_settings()
         if req.output_resolution is not None:

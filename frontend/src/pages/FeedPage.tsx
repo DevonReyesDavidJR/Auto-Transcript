@@ -209,6 +209,14 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
       },
       start: async (id) => {
         current = id
+        const v = videosRef.current.find((x) => x.id === id)
+        if (stage === 'render' && (!v?.raw_path || v.status === 'new')) {
+          // Not prepared yet: no source to export, so download, transcribe and translate first.
+          const prep = await api.prepareVideo(id)
+          markStarted(id, prep.job_id, 'prepare')
+          const done = await waitJob(id, prep.job_id)
+          if (done.status !== 'completed') throw new Error(done.error || 'Chuẩn bị thất bại')
+        }
         const { job_id } =
           stage === 'prepare'
             ? await api.prepareVideo(id)

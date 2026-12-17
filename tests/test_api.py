@@ -255,6 +255,13 @@ def test_prepare_and_render_queueing_and_validation(tmp_path: Path, monkeypatch)
     assert client.get("/api/settings").json()["whisper_model"] == "large-v3"
     calls.pop()
 
+    # Render needs the downloaded source, and refusing leaves the video's status alone
+    assert client.post(f"/api/videos/{video_id}/render").status_code == 400
+    assert app.state.db.get_video(video_id).status == "new"
+    raw = tmp_path / "raw.mp4"
+    raw.write_bytes(b"raw")
+    app.state.db.update_video_status(video_id, "review_ready", raw_path=str(raw))
+
     # Queue render with options
     rend = client.post(
         f"/api/videos/{video_id}/render",
