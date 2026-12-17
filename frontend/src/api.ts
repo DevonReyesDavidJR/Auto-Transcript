@@ -58,6 +58,7 @@ export interface AppSettings {
   output_resolution: string
   default_blur_box: BlurBox
   auto_scan_interval_hours: number
+  auto_edit: boolean
 }
 
 export interface Channel {

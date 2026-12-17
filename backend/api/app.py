@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.find import find_routes, find_worker
 from backend.api.series import routes, worker
+from backend.auto_edit import auto_edit_worker
 from backend.automation import Studio
 from backend.config import (
     AppPaths,
@@ -208,6 +209,7 @@ def create_app(root_dir: Path | None = None) -> FastAPI:
         task = asyncio.create_task(_auto_scan_loop())
         jobs = [asyncio.create_task(worker(studio, scan)) for scan in (True, False)]
         jobs.append(asyncio.create_task(find_worker(finder)))
+        jobs.append(asyncio.create_task(auto_edit_worker(db, orchestrator, studio)))
         try:
             yield
         finally:

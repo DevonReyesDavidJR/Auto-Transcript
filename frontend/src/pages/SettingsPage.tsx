@@ -178,6 +178,22 @@ export function SettingsPage() {
               <option value="24">Mỗi 24 giờ</option>
             </select>
           </div>
+
+          <div className="md:col-span-2">
+            <label className="flex items-center gap-2.5 text-xs font-medium text-slate-200">
+              <input
+                type="checkbox"
+                checked={settings.auto_edit}
+                onChange={(e) => updateField('auto_edit', e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500"
+              />
+              <span>Tự động chuẩn bị &amp; xuất mọi video mới trong Kho Video</span>
+            </label>
+            <p className="mt-1.5 text-xs text-slate-400">
+              Chạy liên tục khi app mở, video nhiều lượt thích làm trước: chuẩn bị video kế tiếp trong lúc xuất video trước.
+              Tự tắt nếu 3 video liền lỗi (thường do Cookie hết hạn hoặc hết dung lượng). Bật cùng “Tự động quét kênh” để chạy không cần trông.
+            </p>
+          </div>
         </div>
 
         {settings.douyin_provider === 'cookie' ? (

@@ -35,6 +35,7 @@ class AppSettings(BaseModel):
     output_resolution: str = "1080p"  # "original" | "1080p" | "2160p"
     default_blur_box: BlurBox = Field(default_factory=BlurBox)
     auto_scan_interval_hours: int = 0
+    auto_edit: bool = False  # prepare and export every new library video unattended
 
 
 class Channel(BaseModel):
