@@ -238,6 +238,15 @@ def test_portrait_canvas():
     assert portrait_canvas(1080, 2340) == (1080, 1920)
 
 
+def test_text_bands():
+    from backend.pipeline.video import text_bands
+    assert text_bands(1080, 1920) is None
+    assert text_bands(1080, 2340) is None  # bars at the sides, no room above or below
+    assert text_bands(2880, 2160) == (2160, 3840, 1110)
+    w, h, band = text_bands(1920, 1080)
+    assert (w, h) == (1080, 1920) and 650 < band < 660
+
+
 def test_render_removes_partial_and_skips_retry_when_disk_is_full(tmp_path: Path, monkeypatch):
     raw_vid = _make_test_media(tmp_path)
     out = tmp_path / "out.mp4"

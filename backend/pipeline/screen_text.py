@@ -73,8 +73,18 @@ def _same_row(a: dict, b: dict) -> bool:
             and 0.6 <= (a["y1"] - a["y0"]) / max(height, 1e-6) <= 1.6)
 
 
+def _distinct(texts: set[str]) -> int:
+    """How many really different texts, so OCR misreads of one sign do not count as several."""
+    kept: list[str] = []
+    for text in sorted(texts):
+        if all(SequenceMatcher(None, text, k, autojunk=False).ratio() < 0.7 for k in kept):
+            kept.append(text)
+    return len(kept)
+
+
 def split_captions(frames: list[list[dict]], every: float, segments: list[Segment]):
-    """Captions are the rows where several different lines repeat what is being said. A sign is not."""
+    """Captions are the rows where several different lines repeat what is being said, or, said aloud or not
+    (ASMR, music), where centred text keeps changing. A sign keeps its words."""
     said = [line for i, lines in enumerate(frames) for line in lines
             if len(line["han"]) >= 4 and _overlap(line["han"], _spoken(segments, i * every, 2)) >= 0.7]
     needed = max(1, min(3, len(segments)))
@@ -83,6 +93,14 @@ def split_captions(frames: list[list[dict]], every: float, segments: list[Segmen
         if any(_same_row(line, row) for row in rows):
             continue
         if len({other["han"] for other in said if _same_row(other, line)}) >= needed:
+            rows.append(line)
+    centred = [line for lines in frames for line in lines
+               if len(line["han"]) >= 2 and line["size"] >= _READABLE and not _WATERMARK.search(line["text"])
+               and abs((line["x0"] + line["x1"]) / 2 - 0.5) < 0.12]
+    for line in centred:
+        if any(_same_row(line, row) for row in rows):
+            continue
+        if _distinct({other["han"] for other in centred if _same_row(other, line)}) >= 3:
             rows.append(line)
     captions, rest = [], []
     for lines in frames:
@@ -115,6 +133,27 @@ def caption_boxes(captions: list[list[dict]], every: float) -> list[CaptionBox]:
             else:
                 boxes.append(box)
     return boxes
+
+
+def caption_texts(captions: list[list[dict]], every: float, segments: list[Segment]) -> list[tuple[float, float, str]]:
+    """(start, end, text) of each burned-in caption nobody says aloud. Flickers under a second are misreads."""
+    tracks: list[dict] = []
+    for i, lines in enumerate(captions):
+        if not lines:
+            continue
+        text = " ".join(line["text"] for line in sorted(lines, key=lambda l: l["y0"]))
+        score = min(line["score"] for line in lines)
+        last = tracks[-1] if tracks else None
+        if last and last["end"] >= i * every and SequenceMatcher(
+                None, last["han"], _han(text), autojunk=False).ratio() >= 0.7:
+            last["end"] = (i + 1) * every
+            if score > last["score"]:
+                last.update(text=text, han=_han(text), score=score)
+        else:
+            tracks.append(dict(start=i * every, end=(i + 1) * every, text=text, han=_han(text), score=score))
+    return [(t["start"], t["end"], t["text"]) for t in tracks
+            if t["end"] - t["start"] >= 1.0
+            and _overlap(t["han"], _spoken(segments, (t["start"] + t["end"]) / 2, (t["end"] - t["start"]) / 2 + 1)) < 0.7]
 
 
 def build_notes(frames: list[list[dict]], every: float, segments: list[Segment]) -> list[ScreenNote]:
@@ -158,13 +197,16 @@ def build_notes(frames: list[list[dict]], every: float, segments: list[Segment])
     return sorted(notes, key=lambda n: n.start_sec)
 
 
-def scan_screen(video: Path, segments: list[Segment]) -> tuple[list[CaptionBox], list[ScreenNote]]:
+def scan_screen(
+    video: Path, segments: list[Segment]
+) -> tuple[list[CaptionBox], list[ScreenNote], list[tuple[float, float, str]]]:
+    """Caption boxes to blur, notes for other text worth reading, and what the unspoken captions say."""
     # shortcut: past 4 minutes sampling gets sparser to bound OCR time, so brief signs can be missed.
     every = max(_EVERY_SEC, probe_media_duration(video) / _MAX_FRAMES)
     with tempfile.TemporaryDirectory(prefix="screen_") as tmp:
         frames = [read_frame(f) for f in sample_frames(video, Path(tmp), every)]
     captions, rest = split_captions(frames, every, segments)
-    return caption_boxes(captions, every), build_notes(rest, every, segments)
+    return caption_boxes(captions, every), build_notes(rest, every, segments), caption_texts(captions, every, segments)
 
 
 def _slices(items):
@@ -201,10 +243,11 @@ def compose_blur_masks(boxes: list[CaptionBox], width: int, height: int, out_dir
 
 
 def compose_note_strips(
-    notes: list[ScreenNote], pngs: list[Path], width: int, height: int, out_dir: Path
+    notes: list[ScreenNote], pngs: list[Path], width: int, height: int, out_dir: Path, strip_h: int | None = None
 ) -> list[tuple[Path, float, float]]:
-    """Stack the notes visible in each time slice onto one strip, so FFmpeg needs a single overlay."""
-    strip_h = max(2, int(height * _STRIP))
+    """Stack the notes visible in each time slice onto one strip, so FFmpeg needs a single overlay.
+    strip_h: the strip's height when it is not the top of the picture (the top band of a 9:16 fill)."""
+    strip_h = max(2, strip_h or int(height * _STRIP))
     gap = max(4, height // 160)
     image_of = {id(note): png for note, png in zip(notes, pngs, strict=True)}
     strips = []

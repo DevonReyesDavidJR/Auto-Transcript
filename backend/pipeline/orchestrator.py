@@ -8,7 +8,7 @@ from PIL import Image
 
 from backend.config import NOTE_FONT, AppPaths, resolve_thai_font
 from backend.db import Database
-from backend.models import AppSettings, CaptionBox, DouyinVideoMeta, Segment, Video
+from backend.models import AppSettings, CaptionBox, DouyinVideoMeta, ScreenNote, Segment, Video
 from backend.pipeline.screen_text import compose_blur_masks, compose_note_strips, scan_screen
 from backend.pipeline.subtitles import (
     render_subtitle_png,
@@ -22,9 +22,12 @@ from backend.pipeline.video import (
     is_disk_full,
     probe_media_duration,
     render_shorts_video,
+    text_bands,
 )
 
 _REAL_RENDER_SUBTITLE_PNG = render_subtitle_png
+# What is left of a line once fillers ("嗯", "啦啦") and non-Chinese noise ("the。") are gone; empty means no speech.
+_FILLER = re.compile(r"[^一-鿿]|[嗯啊哦呃啦哈呀嘿哎唉噢呐]")
 from backend.providers.ai import (
     get_asr_provider,
     get_translation_provider,
@@ -125,14 +128,17 @@ class PipelineOrchestrator:
         self.db.replace_segments(video.id, cleaned)
 
     def _scan_screen(
-        self, video_id: int, raw_path: Path, settings: AppSettings, *, with_notes: bool = True
+        self, video_id: int, raw_path: Path, settings: AppSettings, *, with_notes: bool = True, scanned=None
     ) -> list[CaptionBox]:
-        """Locate the original captions, and store a Thai gloss for other text worth reading."""
+        """Locate the original captions, and store a Thai gloss for other text worth reading,
+        including burned-in captions nobody says aloud."""
         video = self.db.get_video(video_id)
-        captions, notes = scan_screen(raw_path, self.db.get_segments(video_id))
+        captions, notes, unspoken = scanned or scan_screen(raw_path, self.db.get_segments(video_id))
         self.db.update_video_status(video_id, video.status, captions=captions)
         if not with_notes:
             return captions
+        notes = sorted(notes + [ScreenNote(start_sec=s, end_sec=e, zh_text=t) for s, e, t in unspoken],
+                       key=lambda n: n.start_sec)
         translator = get_translation_provider(settings)
         lines = [
             Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text)
@@ -256,7 +262,19 @@ class PipelineOrchestrator:
             self.db.update_job(job_id, "running", progress, step)
 
             asr = get_asr_provider(settings)
-            segments = asr.transcribe(raw_path)
+            segments = [s for s in asr.transcribe(raw_path) if _FILLER.sub("", s.zh_text)]
+            segments = [s.model_copy(update={"index": i}) for i, s in enumerate(segments)]
+            scanned = None
+            if not segments:
+                # No speech (ASMR, music only): the captions burned into the picture become the subtitles.
+                progress = 60
+                step = "Không có lời nói, đang đọc phụ đề trên hình"
+                self.db.update_job(job_id, "running", progress, step)
+                captions, notes, unspoken = scan_screen(raw_path, [])
+                if not unspoken:
+                    raise ValueError("Video không có lời nói và không thấy phụ đề chữ Trung trên hình.")
+                segments = [Segment(index=i, start_sec=s, end_sec=e, zh_text=t) for i, (s, e, t) in enumerate(unspoken)]
+                scanned = (captions, notes, [])
 
             progress = 80
             step = "Đang dịch phụ đề sang tiếng Thái"
@@ -271,7 +289,7 @@ class PipelineOrchestrator:
             self.db.update_job(job_id, "running", progress, step)
             try:
                 # Series publish unreviewed, so they get no machine-read notes.
-                self._scan_screen(video_id, raw_path, settings, with_notes=not automatic)
+                self._scan_screen(video_id, raw_path, settings, with_notes=not automatic, scanned=scanned)
             except Exception:
                 # Finished subtitles must survive. Export scans again if the captions are still unknown.
                 logging.getLogger(__name__).warning("Screen text scan failed for video %s", video_id, exc_info=True)
@@ -337,7 +355,9 @@ class PipelineOrchestrator:
                     step = "Đang dò vùng chữ Trung cần làm mờ"
                     self.db.update_job(job_id, "running", progress, step)
                     captions = self._scan_screen(video_id, raw_path, settings, with_notes=False)
-            sub_font_size = max(28, min(110, round(min(frame_width, frame_height) * 0.044)))
+            bands = text_bands(frame_width, frame_height)
+            text_width = bands[0] if bands else frame_width
+            sub_font_size = max(28, min(110, round(min(text_width, frame_height) * 0.044)))
             font_path = resolve_thai_font()
             subs_dir = work_dir / "subtitles"
             subs_dir.mkdir(parents=True, exist_ok=True)
@@ -362,7 +382,7 @@ class PipelineOrchestrator:
                 if render_subtitle_png is _REAL_RENDER_SUBTITLE_PNG:
                     render_subtitle_pngs_batch(
                         items,
-                        frame_width=frame_width,
+                        frame_width=text_width,
                         font_path=font_path,
                         font_size=font_size,
                         embed_font=embed_font,
@@ -372,7 +392,7 @@ class PipelineOrchestrator:
                         render_subtitle_png(
                             text,
                             png_path,
-                            frame_width=frame_width,
+                            frame_width=text_width,
                             font_path=font_path,
                             font_size=font_size,
                         )
@@ -389,7 +409,14 @@ class PipelineOrchestrator:
                     NOTE_FONT,
                     embed_font=True,
                 )
-                note_pngs = compose_note_strips(notes, drawn, frame_width, frame_height, subs_dir)
+                if bands:
+                    canvas_w, canvas_h, band = bands
+                    note_pngs = compose_note_strips(
+                        [n.model_copy(update={"y_pct": 0.08}) for n in notes], drawn, canvas_w, canvas_h, subs_dir,
+                        strip_h=band,
+                    )
+                else:
+                    note_pngs = compose_note_strips(notes, drawn, frame_width, frame_height, subs_dir)
 
             progress = 55
             step = "Đang ghép phụ đề & xuất video (giữ âm thanh gốc)"

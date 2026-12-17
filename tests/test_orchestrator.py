@@ -18,7 +18,7 @@ def _no_local_model(monkeypatch):
     translator.shorten.side_effect = lambda seg, attempt, limit: seg.th_text
     monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
     monkeypatch.setattr("backend.pipeline.orchestrator.shutil.disk_usage", lambda p: MagicMock(free=10**12))
-    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda raw, segs: ([], []))
+    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda raw, segs: ([], [], []))
 
 
 def _setup_db_and_video(tmp_path: Path, duration_sec: float = 4.0) -> tuple[AppPaths, Database, int]:
@@ -348,7 +348,7 @@ def test_untranslatable_note_does_not_cost_the_others(tmp_path: Path, monkeypatc
     raw.write_bytes(b"fake")
     db.update_video_status(vid_id, "exported", raw_path=str(raw))
     notes = [ScreenNote(start_sec=i, end_sec=i + 2, zh_text=zh) for i, zh in enumerate(("面馆", "坏字"))]
-    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda *a: ([], notes))
+    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda *a: ([], notes, []))
 
     def translate(segs):
         if any(s.zh_text == "坏字" for s in segs):
@@ -362,3 +362,35 @@ def test_untranslatable_note_does_not_cost_the_others(tmp_path: Path, monkeypatc
     video = db.get_video(vid_id)
     assert db.get_job(job_id).status == "completed" and video.status == "exported"
     assert [n.th_text for n in video.notes] == ["ร้านบะหมี่", ""]
+
+
+def test_prepare_silent_video_subtitles_its_burned_in_captions(tmp_path: Path, monkeypatch):
+    """ASMR: no speech, so the captions read off the picture become the subtitles, and are blurred."""
+    from backend.models import CaptionBox
+    paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=6.0)
+    raw = paths.raw_dir / "999.mp4"
+    raw.write_bytes(b"raw")
+    db.update_video_status(vid_id, "new", raw_path=str(raw))
+    box = CaptionBox(start_sec=0, end_sec=4, x_pct=0.2, y_pct=0.8, w_pct=0.6, h_pct=0.05)
+    scans = []
+
+    def _scan(raw_path, segs):
+        scans.append(segs)
+        return [box], [], [(0.0, 2.0, "黑虎虾去头"), (2.0, 4.0, "加少许黑胡椒")]
+
+    translator = MagicMock()
+    translator.translate_segments.side_effect = lambda segs: [s.model_copy(update={"th_text": "ไทย"}) for s in segs]
+    monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", _scan)
+    monkeypatch.setattr("backend.pipeline.orchestrator.get_asr_provider", lambda s: MagicMock(transcribe=lambda p: [
+        Segment(index=0, start_sec=1, end_sec=2, zh_text="嗯"), Segment(index=1, start_sec=3, end_sec=4, zh_text="the。")]))
+    monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
+    monkeypatch.setattr("backend.pipeline.orchestrator.extract_preview_frame", lambda *a, **k: (1080, 1920))
+
+    job_id = db.create_job(vid_id, "prepare")
+    PipelineOrchestrator(db, paths).prepare_video(vid_id, job_id)
+
+    assert db.get_job(job_id).status == "completed", db.get_job(job_id).error
+    assert [(s.start_sec, s.zh_text) for s in db.get_segments(vid_id)] == [(0.0, "黑虎虾去头"), (2.0, "加少许黑胡椒")]
+    video = db.get_video(vid_id)
+    assert video.captions == [box] and video.notes == []  # not repeated as notes
+    assert scans == [[]]  # read the picture once

@@ -5,7 +5,8 @@ import pytest
 
 from backend.models import ScreenNote, Segment
 from backend.pipeline.screen_text import (
-    build_notes, caption_boxes, compose_blur_masks, compose_note_strips, scan_screen, split_captions,
+    build_notes, caption_boxes, caption_texts, compose_blur_masks, compose_note_strips, scan_screen,
+    split_captions,
 )
 from backend.pipeline.video import render_shorts_video
 
@@ -100,6 +101,24 @@ def test_scan_reads_a_real_frame(tmp_path):
     raw = tmp_path / "raw.mp4"
     subprocess.run(["ffmpeg", "-y", "-loop", "1", "-i", str(tmp_path / "f.png"), "-t", "3", "-pix_fmt", "yuv420p",
                     str(raw)], check=True, capture_output=True)
-    captions, notes = scan_screen(raw, [Segment(index=0, start_sec=0, end_sec=3, zh_text="今天我们来吃面")])
+    captions, notes, _ = scan_screen(raw, [Segment(index=0, start_sec=0, end_sec=3, zh_text="今天我们来吃面")])
     assert [n.zh_text for n in notes] == ["欢迎光临"]
     assert len(captions) == 1 and captions[0].y_pct < 800 / 960 < captions[0].y_pct + captions[0].h_pct
+
+
+STEPS = ("黑虎虾去头去脚", "再用刀开深一点", "加少许黑胡椒和盐")
+
+
+def test_unspoken_captions_are_blurred_and_read():
+    """ASMR and music videos: caption text that keeps changing in one row is a caption, said aloud or not."""
+    frames = [[line(t, y=0.8), line("老王面馆")] for t in STEPS for _ in range(4)]
+    captions, rest = split_captions(frames, 0.5, [])
+    assert all(len(c) == 1 and c[0]["y0"] == 0.8 for c in captions)
+    assert {l["text"] for lines in rest for l in lines} == {"老王面馆"}  # a sign keeps its words
+    assert caption_texts(captions, 0.5, []) == [(0.0, 2.0, STEPS[0]), (2.0, 4.0, STEPS[1]), (4.0, 6.0, STEPS[2])]
+
+
+def test_caption_texts_skip_what_is_spoken_and_flickers():
+    frames = [[line(s.zh_text, y=0.8)] for s in SAID for _ in range(4)]
+    frames.append([line("一闪而过", y=0.8)])
+    assert caption_texts(frames, 0.5, SAID[:2]) == [(4.0, 6.0, SAID[2].zh_text)]

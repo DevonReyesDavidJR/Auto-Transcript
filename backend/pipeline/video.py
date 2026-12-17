@@ -36,6 +36,16 @@ def portrait_canvas(vid_w: int, vid_h: int) -> tuple[int, int] | None:
     return width, round(width * 16 / 9 / 2) * 2
 
 
+def text_bands(vid_w: int, vid_h: int) -> tuple[int, int, int] | None:
+    """(canvas_w, canvas_h, band_h) when the 9:16 fill leaves bands above and below tall enough for the Thai text."""
+    canvas = portrait_canvas(vid_w, vid_h)
+    if not canvas:
+        return None
+    canvas_w, canvas_h = canvas
+    band = (canvas_h - min(canvas_h, round(vid_h * canvas_w / vid_w))) // 2
+    return (canvas_w, canvas_h, band) if band >= 0.12 * canvas_h else None
+
+
 def probe_media_duration(path: Path) -> float:
     """Return media duration in seconds via ffprobe."""
     if not path.is_file():
@@ -338,11 +348,11 @@ def render_shorts_video(
         cmd_inputs: list[str] = ["ffmpeg", "-y", "-i", str(raw_video)]
         next_input = 1
 
-        def _add_stream(name: str, pngs: list[tuple[Path, float, float]]) -> str:
+        def _add_stream(name: str, pngs: list[tuple[Path, float, float]], width: int) -> str:
             nonlocal next_input
             staging = Path(tmp_dir) / name
             staging.mkdir()
-            manifest = _build_subtitle_concat_file(pngs, vid_w, staging)
+            manifest = _build_subtitle_concat_file(pngs, width, staging)
             cmd_inputs.extend(["-f", "concat", "-safe", "0", "-i", str(manifest)])
             next_input += 1
             return f"[{next_input - 1}:v]"
@@ -358,7 +368,7 @@ def render_shorts_video(
             current_v = "vscaled"
 
         if blur_masks:
-            mask = _add_stream("masks", blur_masks)
+            mask = _add_stream("masks", blur_masks, vid_w)
             # Blurring the whole 4K frame takes four times as long as the rest of the export.
             x, y, w, h = _masked_area([png for png, _, _ in blur_masks])
             radius = max(1, min(min(vid_w, vid_h) // 40, w // 4 - 1, h // 4 - 1))
@@ -371,22 +381,24 @@ def render_shorts_video(
             )
             current_v = "vblur"
 
-        if any(e > s for _, s, e in subtitle_pngs):
-            subs = _add_stream("subs", subtitle_pngs)
-            filter_parts.append(
-                f"[{current_v}]{subs}overlay=0:H*{resolved_sub_y:.4f}-h/2:eof_action=pass[vout]"
-            )
-            current_v = "vout"
-
-        if note_pngs:
-            notes = _add_stream("notes", note_pngs)
-            filter_parts.append(f"[{current_v}]{notes}overlay=0:0:eof_action=pass[vnotes]")
-            current_v = "vnotes"
+        def _add_text(width: int, sub_y: float) -> None:
+            nonlocal current_v
+            if any(e > s for _, s, e in subtitle_pngs):
+                subs = _add_stream("subs", subtitle_pngs, width)
+                filter_parts.append(f"[{current_v}]{subs}overlay=0:H*{sub_y:.4f}-h/2:eof_action=pass[vout]")
+                current_v = "vout"
+            if note_pngs:
+                notes = _add_stream("notes", note_pngs, width)
+                filter_parts.append(f"[{current_v}]{notes}overlay=0:0:eof_action=pass[vnotes]")
+                current_v = "vnotes"
 
         out_w, out_h = vid_w, vid_h
         canvas = portrait_canvas(vid_w, vid_h)
+        bands = text_bands(vid_w, vid_h)
+        if not bands:
+            _add_text(vid_w, resolved_sub_y)
         if canvas:
-            # Fill to 9:16 with a blurred copy of the finished frame, so blur, subtitles and notes keep their place.
+            # Fill to 9:16 with a blurred copy of the frame. The caption blur is already in place.
             # shortcut: a landscape source is first upscaled to vid_w then shrunk into the canvas; size it once if export time matters.
             out_w, out_h = canvas
             small_w, small_h = out_w // 8 // 2 * 2, out_h // 8 // 2 * 2
@@ -398,6 +410,9 @@ def render_shorts_video(
                 f"[bg][fit]overlay=(W-w)/2:(H-h)/2[vcanvas]"
             )
             current_v = "vcanvas"
+        if bands:
+            # Thai subtitles in the middle of the bottom band, notes in the top band: readable, off the picture.
+            _add_text(out_w, 1 - bands[2] / 2 / out_h)
 
         common_tail: list[str] = []
         if filter_parts:
