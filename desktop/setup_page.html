@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Douyin → Thai Studio</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7; --accent: #e5484d; --ok: #30a46c; --bg: #ffffff; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --line: #3a3a3c; --bg: #1c1c1e; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 72px 24px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .lead { color: var(--muted); margin: 0 0 32px; }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  li.pending { color: var(--muted); }
+  .mark { width: 20px; height: 20px; flex: none; display: grid; place-items: center; font-weight: 700; }
+  .done .mark { color: var(--ok); }
+  .error .mark { color: var(--accent); }
+  .pending .mark::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+  .spinner { width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .current { margin-top: 24px; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .bar.unknown > div { width: 30%; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+  .message { color: var(--muted); font-size: 13px; margin-top: 8px; min-height: 20px; overflow-wrap: anywhere; }
+  .problem { margin-top: 24px; padding: 16px; border: 1px solid var(--accent); border-radius: 8px; }
+  .problem p { margin: 0 0 12px; overflow-wrap: anywhere; }
+  button { font: inherit; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--fg); cursor: pointer; margin-right: 8px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Douyin → Thai Studio</h1>
+  <p class="lead">Đang chuẩn bị ứng dụng. Lần đầu có thể mất vài phút.</p>
+  <ol id="steps"></ol>
+  <section class="current" id="current">
+    <div class="bar" id="bar"><div></div></div>
+    <div class="message" id="message"></div>
+  </section>
+  <section class="problem" id="problem" hidden>
+    <p id="error"></p>
+    <button class="primary" type="button" onclick="retry()">Thử lại</button>
+    <button type="button" onclick="openLogs()">Mở thư mục log</button>
+  </section>
+</main>
+<script>
+  function render(state) {
+    var list = document.getElementById("steps");
+    list.textContent = "";
+    (state.steps || []).forEach(function (step) {
+      var item = document.createElement("li");
+      item.className = step.state;
+      var mark = document.createElement("span");
+      mark.className = "mark";
+      if (step.state === "done") mark.textContent = "✓";
+      else if (step.state === "error") mark.textContent = "!";
+      else if (step.state === "running") mark.appendChild(Object.assign(document.createElement("span"), { className: "spinner" }));
+      var label = document.createElement("span");
+      label.textContent = step.label;
+      item.appendChild(mark);
+      item.appendChild(label);
+      list.appendChild(item);
+    });
+    var failed = !!state.error;
+    document.getElementById("current").hidden = failed || !state.current;
+    var bar = document.getElementById("bar");
+    var known = typeof state.progress === "number";
+    bar.className = known ? "bar" : "bar unknown";
+    bar.firstElementChild.style.width = known ? Math.round(state.progress * 100) + "%" : "";
+    document.getElementById("message").textContent = state.message || "";
+    document.getElementById("problem").hidden = !failed;
+    document.getElementById("error").textContent = state.error || "";
+  }
+  function retry() {
+    document.getElementById("problem").hidden = true;
+    if (window.pywebview) window.pywebview.api.retry();
+  }
+  function openLogs() {
+    if (window.pywebview) window.pywebview.api.open_logs();
+  }
+  render(/*INITIAL_STATE*/null || { steps: [] });
+</script>
+</body>
+</html>

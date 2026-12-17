@@ -72,7 +72,7 @@ jobs:
           python -m pip install pyinstaller pywebview pillow
           python -c "from PIL import Image; Image.open('packaging/icon.png').save('build/icon.ico', sizes=[(256,256),(64,64),(48,48),(32,32),(16,16)])"
           python packaging/build_payload.py --version $env:TAG --uv build\uvbin\uv.exe --out build\payload
-          pyinstaller --noconfirm --onedir --windowed --name DouyinThaiSubtitles --icon build\icon.ico --paths . --add-data "build\payload;payload" desktop\main.py
+          pyinstaller --noconfirm --onedir --windowed --name DouyinThaiSubtitles --icon build\icon.ico --paths . --add-data "build\payload;payload" --add-data "desktop\setup_page.html;." desktop\main.py
 
       - name: Self-test the launcher (libraries, FFmpeg with NVENC, server)
         run: |
@@ -125,7 +125,7 @@ jobs:
           python -m pip install pyinstaller pywebview pillow
           python packaging/build_payload.py --version "$TAG" --uv build/uvbin/uv --out build/payload
           pyinstaller --noconfirm --onedir --windowed --name DouyinThaiSubtitles --icon packaging/icon.png \
-            --osx-bundle-identifier vn.douyinthai.studio --paths . --add-data "build/payload:payload" desktop/main.py
+            --osx-bundle-identifier vn.douyinthai.studio --paths . --add-data "build/payload:payload" --add-data "desktop/setup_page.html:." desktop/main.py
 
       - name: Self-test the app (libraries, FFmpeg with VideoToolbox, server)
         run: |
