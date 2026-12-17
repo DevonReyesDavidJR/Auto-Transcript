@@ -113,3 +113,19 @@ def test_lines_left_in_chinese_or_english_are_asked_again_then_dropped(monkeypat
     out = _retranslate_untranslated(results, call_batch)
     assert asked == [[1, 2]]
     assert [s.th_text for s in out] == ["ใส่ปลา", "กระเทียมสับ", ""]
+
+
+def test_a_stray_english_word_in_thai_is_retranslated_or_kept(monkeypatch):
+    results = [_seg(0, "翻炒入味", "ผัดให้เข้าflavor"), _seg(1, "炸至金黄", "ทอดจนเป็นสีทองcrispy"),
+               _seg(2, "加入500ml水", "เติมน้ำ 500ml"), _seg(3, "KFC同款", "สูตรเดียวกับ KFC")]
+
+    def call_batch(batch):
+        assert [s.index for s in batch] == [0, 1]
+        return '[{"index": 0, "th_text": "ผัดให้เข้าเนื้อ"}, {"index": 1, "th_text": "ทอดจนกรอบ golden"}]'
+
+    def google_fails(self, segments):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr("backend.providers.ai.translate.FreeGoogleTranslator.translate_segments", google_fails)
+    out = _retranslate_untranslated(results, call_batch)
+    assert [s.th_text for s in out] == ["ผัดให้เข้าเนื้อ", "ทอดจนเป็นสีทองcrispy", "เติมน้ำ 500ml", "สูตรเดียวกับ KFC"]
