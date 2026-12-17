@@ -271,3 +271,47 @@ def test_lifespan_warms_the_update_cache(tmp_path, monkeypatch):
         assert get.calls == 1
         assert client.get("/api/update").json()["latest"] == "v1.3.0"
     assert get.calls == 1
+
+
+def test_update_waits_for_a_series_episode_still_downloading(tmp_path, monkeypatch):
+    import threading
+
+    import backend.automation as automation
+    from backend.series import LOCAL
+
+    monkeypatch.delenv("DOUYIN_THAI_ROOT", raising=False)
+    app = create_app(root_dir=_code_root(tmp_path), data_root=tmp_path)
+    studio = app.state.studio
+    studio.store.set(enabled="1")
+    studio.store.register({"mix_id": "m1", "author_id": "a1", "author": "A", "title": "Bộ 1", "total": 1})
+    studio.store.approve(LOCAL, "m1", True)
+    studio.store.sync("m1", [{"number": 1, "douyin_id": "7400000000001", "title": "Tập 1"}])
+
+    started, release = threading.Event(), threading.Event()
+
+    class _SlowSource:
+        def download(self, video_key, target):
+            started.set()
+            release.wait(5)
+            raise RuntimeError("stop the test episode")
+
+    monkeypatch.setattr(studio, "source", lambda interactive=False: _SlowSource())
+    monkeypatch.setattr(automation.shutil, "disk_usage", lambda path: type("U", (), {"free": 10 * 1024**4})())
+    runner = threading.Thread(target=studio.tick)
+    runner.start()
+    try:
+        assert started.wait(5)
+        assert app.state.db.has_active_jobs() is False  # no job row while the source downloads
+        assert app.state.updater._has_jobs() is True
+    finally:
+        release.set()
+        runner.join(5)
+    assert app.state.updater._has_jobs() is False
+
+
+def test_update_waits_for_a_find_scan(tmp_path, monkeypatch):
+    monkeypatch.delenv("DOUYIN_THAI_ROOT", raising=False)
+    app = create_app(root_dir=_code_root(tmp_path), data_root=tmp_path)
+    assert app.state.updater._has_jobs() is False
+    with app.state.finder._lock:
+        assert app.state.updater._has_jobs() is True

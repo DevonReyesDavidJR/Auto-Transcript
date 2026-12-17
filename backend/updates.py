@@ -120,6 +120,9 @@ def _spawn_kwargs(system: str) -> dict[str, Any]:
 
 
 class Updater:
+    """Checks, downloads and installs updates. On the Mac the install script waits for `pid`,
+    which defaults to os.getppid(): the launcher that started this server."""
+
     def __init__(
         self,
         code_root: Path,

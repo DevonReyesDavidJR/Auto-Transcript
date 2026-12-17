@@ -192,11 +192,20 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
     finder = Finder(studio)
     install_root = os.environ.get("DOUYIN_THAI_ROOT")
     app_bundle = os.environ.get("DOUYIN_THAI_APP_BUNDLE")
+
+    def _work_in_progress() -> bool:
+        # A Series episode downloads its source before any job row exists, and sits between its
+        # prepare and render jobs; a Find scan has no job row at all.
+        if db.has_active_jobs() or finder._lock.locked():
+            return True
+        with studio.store.lock("worker") as idle:
+            return not idle
+
     updater = Updater(
         paths.root,
         Path(install_root) if install_root else None,
         platform.system(),
-        has_jobs=db.has_active_jobs,
+        has_jobs=_work_in_progress,
         app_bundle=Path(app_bundle) if app_bundle else None,
     )
 
@@ -259,6 +268,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
     app.state.db = db
     app.state.orchestrator = orchestrator
     app.state.updater = updater
+    app.state.finder = finder
 
     app.add_middleware(
         CORSMiddleware,
