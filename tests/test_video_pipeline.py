@@ -268,7 +268,7 @@ def test_blur_mask_covers_the_caption_and_fades_out_softly(tmp_path: Path):
         column = [img.getpixel((540, y))[3] for y in range(1920)]
     top, bottom = round(0.7 * 1920), round(0.76 * 1920)
     assert min(column[top:bottom]) > 215
-    assert column[top - 110] == 0 and column[bottom + 110] == 0
+    assert column[top - 60] == 0 and column[bottom + 60] == 0  # hugs the text
     assert max(abs(a - b) for a, b in zip(column, column[1:])) < 12  # no visible edge
 
 
@@ -288,3 +288,15 @@ def test_windows_exports_on_the_nvidia_encoder_and_falls_back_to_cpu(tmp_path: P
     monkeypatch.setattr("backend.pipeline.video.subprocess.run", run)
     render_shorts_video(raw_vid, [], [], out)
     assert codecs == ["h264_nvenc", "libx264"]
+
+
+def test_caption_blur_is_light_just_enough_to_hide_the_chinese():
+    from backend.pipeline.video import caption_blur
+    # 1080x1920: radius 18 applied twice (was 27 three times), never wider than the blurred patch allows
+    assert caption_blur(1080, 1920, 600, 200) == "boxblur=18:2"
+    assert caption_blur(1080, 1920, 20, 20) == "boxblur=4:2"
+
+
+def test_blur_mask_hugs_the_text():
+    from backend.pipeline import screen_text
+    assert screen_text._BLUR_SOFTNESS <= 0.01

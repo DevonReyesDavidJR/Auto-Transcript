@@ -281,7 +281,7 @@ export function BlurBoxPreview({
             ...(seeThrough ? {} : SOFT_EDGE),
           }}
           className={`pointer-events-none absolute z-20 ${
-            seeThrough ? 'border-2 border-dashed border-amber-400' : 'backdrop-blur-md'
+            seeThrough ? 'border-2 border-dashed border-amber-400' : 'backdrop-blur-sm'
           }`}
         >
           {seeThrough && c.role && ROLE_LABELS[c.role] && (

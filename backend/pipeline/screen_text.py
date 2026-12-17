@@ -26,7 +26,7 @@ _WATERMARK = re.compile(r"抖音|剪映|西瓜视频|douyin", re.I)
 
 _MIN_SIZE = 0.012  # character size as a share of the frame's short side: smaller is fine print
 _SURE_SCORE = 0.93  # Korean signs misread as Chinese score 0.85 to 0.91
-_BLUR_SOFTNESS = 0.02  # fade width as a share of the frame's short side
+_BLUR_SOFTNESS = 0.01  # fade width as a share of the frame's short side: a short fade hugging the text
 _STRIP = 0.62  # notes live above this line, the main subtitle below it
 NOTE_ZONE = _STRIP
 

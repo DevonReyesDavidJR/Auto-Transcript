@@ -341,6 +341,12 @@ def is_disk_full(exc: Exception) -> bool:
     return isinstance(exc, OSError) and exc.errno == errno.ENOSPC
 
 
+def caption_blur(vid_w: int, vid_h: int, w: int, h: int) -> str:
+    """A light blur: just enough that the Chinese cannot be read, the picture still shows through."""
+    radius = max(1, min(min(vid_w, vid_h) // 60, w // 4 - 1, h // 4 - 1))
+    return f"boxblur={radius}:2"
+
+
 def render_shorts_video(
     raw_video: Path,
     segments: list[Segment],
@@ -394,10 +400,9 @@ def render_shorts_video(
             mask = _add_stream("masks", blur_masks, vid_w)
             # Blurring the whole 4K frame takes four times as long as the rest of the export.
             x, y, w, h = _masked_area([png for png, _, _ in blur_masks])
-            radius = max(1, min(min(vid_w, vid_h) // 40, w // 4 - 1, h // 4 - 1))
             filter_parts.append(
                 f"[{current_v}]split[base][blursrc];"
-                f"[blursrc]crop={w}:{h}:{x}:{y},boxblur={radius}:3[blurred];"
+                f"[blursrc]crop={w}:{h}:{x}:{y},{caption_blur(vid_w, vid_h, w, h)}[blurred];"
                 f"{mask}crop={w}:{h}:{x}:{y},format=rgba,alphaextract[mask];"
                 f"[blurred][mask]alphamerge[patch];"
                 f"[base][patch]overlay={x}:{y}[vblur]"

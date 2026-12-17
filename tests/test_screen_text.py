@@ -86,7 +86,7 @@ def frame_at(video, at, tmp_path):
 def test_rendered_blur_and_notes_appear_only_in_their_window(tmp_path):
     raw = tmp_path / "raw.mp4"
     subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i",
-                    "color=black:size=540x960:rate=10:duration=4,drawbox=x=200:y=700:w=20:h=20:color=white:t=fill",
+                    "color=black:size=540x960:rate=10:duration=4,drawbox=x=208:y=708:w=4:h=4:color=white:t=fill",
                     str(raw)], check=True, capture_output=True)
     pngs = []
     for i in range(2):
