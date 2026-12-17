@@ -42,6 +42,7 @@ class AppSettings(BaseModel):
     auto_edit: bool = False  # prepare and export every new library video unattended
     vision_judge: bool = True  # ask a local vision model what each on-screen text is
     vision_model: str = "qwen2.5vl:7b"
+    output_dir: str = ""  # where exported videos go; empty = the app's own outputs folder
 
 
 class Channel(BaseModel):

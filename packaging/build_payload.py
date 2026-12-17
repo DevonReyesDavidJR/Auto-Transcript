@@ -23,6 +23,7 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(args.out)
     app = args.out / "app"
     shutil.copytree(REPO / "backend", app / "backend", ignore=_SKIP)
+    shutil.copytree(REPO / "desktop", app / "desktop", ignore=_SKIP)  # backend.updates uses desktop.update
     shutil.copytree(REPO / "frontend" / "dist", app / "frontend" / "dist")
     for name in ("pyproject.toml", "uv.lock"):
         shutil.copy2(REPO / name, app / name)

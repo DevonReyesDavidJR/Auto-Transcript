@@ -81,6 +81,7 @@ export interface AppSettings {
   /** Ask a local vision model (Ollama) what each on-screen text is. */
   vision_judge: boolean
   vision_model: string
+  output_dir: string
 }
 
 export interface VisionJudgeCheck {
@@ -89,7 +90,7 @@ export interface VisionJudgeCheck {
   pull_command: string
 }
 
-export type UpdateState = 'idle' | 'downloading' | 'waiting' | 'installing' | 'error'
+export type UpdateState = 'idle' | 'downloading' | 'ready' | 'waiting' | 'installing' | 'error'
 
 export interface UpdateStatus {
   current: string
@@ -100,6 +101,13 @@ export interface UpdateStatus {
   state: UpdateState
   progress: number
   message: string
+  install_requested: boolean
+}
+
+export interface OutputFolder {
+  path: string
+  default: string
+  custom: boolean
 }
 
 export interface LegacyLocation {
@@ -367,6 +375,7 @@ export const api = {
     ),
   getUpdate: (refresh = false) => request<UpdateStatus>(`/api/update?refresh=${refresh ? 1 : 0}`),
   startUpdate: () => request<UpdateStatus>('/api/update', { method: 'POST' }),
+  getOutputFolder: () => request<OutputFolder>('/api/output-folder'),
   listLegacy: () => request<LegacyLocation[]>('/api/legacy-locations'),
   removeLegacy: (key: string) =>
     request<void>(`/api/legacy-locations/${encodeURIComponent(key)}`, { method: 'DELETE' }),

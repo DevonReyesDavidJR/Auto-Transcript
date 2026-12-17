@@ -6,7 +6,7 @@ import shutil
 
 from PIL import Image
 
-from backend.config import NOTE_FONT, SUBTITLE_FONT, AppPaths
+from backend.config import NOTE_FONT, SUBTITLE_FONT, AppPaths, export_dir
 from backend.db import Database
 from backend.models import AppSettings, CaptionBox, DouyinVideoMeta, ScreenNote, Segment, Video
 from backend.pipeline.screen_text import (
@@ -112,7 +112,7 @@ class PipelineOrchestrator:
         stem = re.sub(r'[/\\:*?"<>|\s\x00-\x1f]+', " ", video.th_title).strip(" .")
         if not stem:
             return f"{video.douyin_id}_thai"
-        target = self.paths.outputs_dir / f"{stem}.mp4"
+        target = export_dir(self.paths, self.db.get_settings()) / f"{stem}.mp4"
         if target.exists() and str(target) != video.output_path:
             return f"{stem} {video.douyin_id}"
         return stem
@@ -478,7 +478,8 @@ class PipelineOrchestrator:
             else:
                 self._ensure_thai_title(video, settings)
                 stem = self._output_stem(video_id)
-            output_mp4 = self.paths.outputs_dir / f"{stem}.mp4"
+            # Series files stay in the app's folder, where the series worker looks for them.
+            output_mp4 = (self.paths.outputs_dir if automatic else export_dir(self.paths, settings)) / f"{stem}.mp4"
             render_shorts_video(
                 raw_video=raw_path,
                 segments=segments,

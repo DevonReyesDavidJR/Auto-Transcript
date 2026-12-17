@@ -268,7 +268,7 @@ def test_blur_mask_covers_the_caption_and_fades_out_softly(tmp_path: Path):
         column = [img.getpixel((540, y))[3] for y in range(1920)]
     top, bottom = round(0.7 * 1920), round(0.76 * 1920)
     assert min(column[top:bottom]) > 215
-    assert column[top - 110] == 0 and column[bottom + 110] == 0
+    assert column[top - 60] == 0 and column[bottom + 60] == 0  # hugs the text
     assert max(abs(a - b) for a, b in zip(column, column[1:])) < 12  # no visible edge
 
 
@@ -288,3 +288,47 @@ def test_windows_exports_on_the_nvidia_encoder_and_falls_back_to_cpu(tmp_path: P
     monkeypatch.setattr("backend.pipeline.video.subprocess.run", run)
     render_shorts_video(raw_vid, [], [], out)
     assert codecs == ["h264_nvenc", "libx264"]
+
+
+def test_caption_blur_is_light_just_enough_to_hide_the_chinese():
+    from backend.pipeline.video import caption_blur
+    # 1080x1920: radius 18 applied twice (was 27 three times), never wider than the blurred patch allows
+    # Blurred at a quarter of the size, then scaled back: the same look as radius 18 at full size, ~3x faster.
+    assert caption_blur(1080, 1920, 600, 200) == "scale=150:50,boxblur=5:2,scale=600:200:flags=bicubic"
+    # A patch too small to shrink is blurred as it is.
+    assert caption_blur(1080, 1920, 20, 20) == "boxblur=4:2"
+    # A thin strip: the radius never exceeds what the small copy allows.
+    assert caption_blur(1080, 1920, 1080, 64) == "scale=270:16,boxblur=3:2,scale=1080:64:flags=bicubic"
+
+
+def test_upscale_sharpens_before_scaling(tmp_path, monkeypatch):
+    raw_vid = tmp_path / "raw.mp4"
+    raw_vid.write_bytes(b"x")
+    seen = []
+    monkeypatch.setattr("backend.pipeline.video._probe_video_dimensions", lambda p: (720, 1280))
+    monkeypatch.setattr("backend.pipeline.video.platform.system", lambda: "Linux")
+    monkeypatch.setattr("backend.pipeline.video.subprocess.run", lambda cmd, **k: seen.append(cmd))
+    render_shorts_video(raw_vid, [], [], tmp_path / "out.mp4", output_resolution="1080p")
+    graph = seen[0][seen[0].index("-filter_complex") + 1]
+    # Sharpening the small source then scaling costs half of sharpening the upscaled frame.
+    assert "[0:v]unsharp=3:3:0.6:3:3:0.0,scale=1080:1920:flags=lanczos[vscaled]" in graph
+
+
+def test_full_size_overlays_are_used_as_they_are(tmp_path):
+    from backend.pipeline.video import _build_subtitle_concat_file
+    full = tmp_path / "mask.png"
+    Image.new("RGBA", (64, 32), (255, 255, 255, 128)).save(full)
+    small = tmp_path / "sub.png"
+    Image.new("RGBA", (40, 32), (255, 255, 255, 255)).save(small)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    manifest = _build_subtitle_concat_file([(full, 0.0, 1.0), (small, 1.0, 2.0)], 64, staging).read_text()
+    # A PNG already the stream's size is not decoded and saved again (seconds on a 1080x1920 mask).
+    assert str(full.resolve()) in manifest
+    assert "sub_pad_0000.png" not in manifest
+    assert "sub_pad_0001.png" in manifest
+
+
+def test_blur_mask_hugs_the_text():
+    from backend.pipeline import screen_text
+    assert screen_text._BLUR_SOFTNESS <= 0.01

@@ -26,7 +26,7 @@ _WATERMARK = re.compile(r"抖音|剪映|西瓜视频|douyin", re.I)
 
 _MIN_SIZE = 0.012  # character size as a share of the frame's short side: smaller is fine print
 _SURE_SCORE = 0.93  # Korean signs misread as Chinese score 0.85 to 0.91
-_BLUR_SOFTNESS = 0.02  # fade width as a share of the frame's short side
+_BLUR_SOFTNESS = 0.01  # fade width as a share of the frame's short side: a short fade hugging the text
 _STRIP = 0.62  # notes live above this line, the main subtitle below it
 NOTE_ZONE = _STRIP
 
@@ -330,7 +330,7 @@ def compose_note_strips(
     notes: list[ScreenNote], pngs: list[Path], width: int, height: int, out_dir: Path, strip_h: int | None = None
 ) -> list[tuple[Path, float, float]]:
     """Stack the notes visible in each time slice onto one strip, so FFmpeg needs a single overlay.
-    A caption note is centred where its text was; one that would cover another moves just below it.
+    A caption note is centred on the text it replaces; one that would cover another moves just below it.
     strip_h: the strip's height when it is not the whole picture (the top band of a 9:16 fill)."""
     strip_h = max(2, strip_h or height)
     gap = max(4, height // 160)
@@ -344,13 +344,8 @@ def compose_note_strips(
                 img = src.convert("RGBA")
             if note.kind == "caption":
                 x = round(note.x_pct * width - img.width / 2)
+                # Always on the blurred Chinese it replaces (the judge's above/below is not used).
                 y = round(note.y_pct * height - img.height / 2)
-                # The judge moves the Thai off the text when it would cover hands or food, if it fits there.
-                half = note.h_pct * height / 2
-                moved = {"above": round(note.y_pct * height - half - gap - img.height),
-                         "below": round(note.y_pct * height + half + gap)}.get(note.placement)
-                if moved is not None and 0 <= moved and moved + img.height <= strip_h:
-                    y = moved
             else:
                 x, y = (width - img.width) // 2, round(note.y_pct * height)
             x = min(max(0, x), max(0, width - img.width))
@@ -363,6 +358,6 @@ def compose_note_strips(
             strip.paste(img, (x, y), img)
             placed.append((x, y, x + img.width, y + img.height))
         path = out_dir / f"note_strip_{i:04d}.png"
-        strip.save(path)
+        strip.save(path, compress_level=1)
         strips.append((path, start, end))
     return strips
