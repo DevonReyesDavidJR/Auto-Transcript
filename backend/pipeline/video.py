@@ -283,6 +283,26 @@ def _video_codec_args(target_w: int, target_h: int, use_hw: bool) -> list[str]:
         bitrate, maxrate, bufsize = "10M", "14M", "20M"
     else:
         bitrate, maxrate, bufsize = "6M", "8M", "12M"
+    if use_hw and platform.system() != "Darwin":
+        # NVIDIA's encoder: several times faster than libx264 at the same bitrate.
+        return [
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p5",
+            "-rc",
+            "vbr",
+            "-cq",
+            "21",
+            "-b:v",
+            bitrate,
+            "-maxrate",
+            maxrate,
+            "-bufsize",
+            bufsize,
+            "-pix_fmt",
+            "yuv420p",
+        ]
     if use_hw:
         return [
             "-c:v",
@@ -441,7 +461,7 @@ def render_shorts_video(
                 str(output_mp4),
             ]
 
-        prefer_hw = platform.system() == "Darwin"
+        prefer_hw = platform.system() in ("Darwin", "Windows")  # a PC without NVIDIA falls back to libx264
         try:
             subprocess.run(_build_cmd(use_hw=prefer_hw), check=True, capture_output=True, text=True)
         except subprocess.CalledProcessError as exc:

@@ -270,3 +270,21 @@ def test_blur_mask_covers_the_caption_and_fades_out_softly(tmp_path: Path):
     assert min(column[top:bottom]) > 215
     assert column[top - 110] == 0 and column[bottom + 110] == 0
     assert max(abs(a - b) for a, b in zip(column, column[1:])) < 12  # no visible edge
+
+
+def test_windows_exports_on_the_nvidia_encoder_and_falls_back_to_cpu(tmp_path: Path, monkeypatch):
+    raw_vid = _make_test_media(tmp_path)
+    out = tmp_path / "out.mp4"
+    codecs = []
+
+    def run(cmd, **kwargs):
+        codecs.append(cmd[cmd.index("-c:v") + 1])
+        if codecs[-1] == "h264_nvenc":  # a PC with no NVIDIA card
+            raise subprocess.CalledProcessError(1, cmd, stderr="Cannot load nvcuda.dll")
+        out.write_bytes(b"ok")
+
+    monkeypatch.setattr("backend.pipeline.video.platform.system", lambda: "Windows")
+    monkeypatch.setattr("backend.pipeline.video._probe_video_dimensions", lambda p: (540, 960))
+    monkeypatch.setattr("backend.pipeline.video.subprocess.run", run)
+    render_shorts_video(raw_vid, [], [], out)
+    assert codecs == ["h264_nvenc", "libx264"]

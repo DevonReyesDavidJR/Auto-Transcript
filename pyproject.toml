@@ -27,6 +27,8 @@ dependencies = [
     "setuptools>=70,<81",
     "sherpa-onnx>=2.0.4",
     "rapidocr>=3.10.1",
+    # OCR on the graphics card (DirectML). It replaces onnxruntime on Windows: both install the same module.
+    "onnxruntime-directml>=1.24; sys_platform == 'win32'",
 ]
 
 [dependency-groups]
@@ -34,6 +36,9 @@ dev = [
     "pytest",
     "pytest-asyncio",
 ]
+
+[tool.uv]
+override-dependencies = ["onnxruntime; sys_platform != 'win32'"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

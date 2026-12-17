@@ -186,3 +186,32 @@ def test_placement_above_and_below_moves_the_note_and_falls_back_in_place(tmp_pa
     assert top_of("above") + 40 <= 480
     assert top_of("below") >= 520
     assert top_of("above", 0.02) == top_of("in_place", 0.02)
+
+
+def test_ocr_uses_the_graphics_card_on_windows_only_when_it_is_faster(monkeypatch):
+    import time
+    from backend.pipeline import screen_text
+
+    made = []
+
+    class Fake:
+        def __init__(self, params):
+            self.dml = params.get("EngineConfig.onnxruntime.use_dml", False)
+            if self.dml and made and made[0] == "broken":
+                raise RuntimeError("no DirectML")
+            self.delay = 0.0 if self.dml == (made[0] == "fast") else 0.02
+
+        def __call__(self, image):
+            time.sleep(self.delay)
+
+    monkeypatch.setattr("rapidocr.RapidOCR", Fake)
+    monkeypatch.setattr(screen_text.platform, "system", lambda: "Windows")
+    for case, gpu in (("fast", True), ("slow", False), ("broken", False)):
+        made[:] = [case]
+        screen_text._engine.cache_clear()
+        assert screen_text._engine().dml is gpu, case
+    monkeypatch.setattr(screen_text.platform, "system", lambda: "Linux")
+    made[:] = ["fast"]
+    screen_text._engine.cache_clear()
+    assert screen_text._engine().dml is False
+    screen_text._engine.cache_clear()
