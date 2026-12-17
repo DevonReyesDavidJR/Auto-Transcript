@@ -1,0 +1,56 @@
+name: Smoke test Windows EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag whose DouyinThaiSubtitles.exe to test
+        default: v1.2.1
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the released EXE
+        run: gh release download ${{ inputs.tag }} -p DouyinThaiSubtitles.exe -D exe
+
+      - name: FFmpeg (the runner has no winget for the EXE to install it with)
+        run: choco install ffmpeg -y --no-progress
+
+      - name: First launch (installs uv, FFmpeg, libraries) until the server answers
+        run: |
+          $start = Get-Date
+          $p = Start-Process exe\DouyinThaiSubtitles.exe -PassThru -RedirectStandardOutput exe.log -RedirectStandardError exe.err
+          while ($true) {
+            try { Invoke-WebRequest http://127.0.0.1:8000/api/settings -UseBasicParsing -TimeoutSec 5 | Out-Null; break } catch {}
+            if ($p.HasExited) { Get-Content exe.log, exe.err; throw "EXE exited with $($p.ExitCode)" }
+            if (((Get-Date) - $start).TotalMinutes -gt 30) { Get-Content exe.log, exe.err; throw "server never came up" }
+            Start-Sleep 5
+          }
+          "Server up after $([int]((Get-Date) - $start).TotalSeconds) s"
+
+      - name: Prepare, translate, export, auto edit
+        run: |
+          $env:PATH = "$env:USERPROFILE\.local\bin;$env:LOCALAPPDATA\Microsoft\WinGet\Links;$env:PATH"
+          Copy-Item packaging\win_smoke.py $env:LOCALAPPDATA\DouyinThaiSubtitles\
+          Push-Location $env:LOCALAPPDATA\DouyinThaiSubtitles
+          uv run python win_smoke.py "$env:GITHUB_WORKSPACE\smoke"
+          if ($LASTEXITCODE) { throw "smoke failed" }
+
+      - name: Server log
+        if: always()
+        run: Get-Content exe.log, exe.err -Tail 80 -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke
+          path: |
+            smoke
+            exe.log
+            exe.err
