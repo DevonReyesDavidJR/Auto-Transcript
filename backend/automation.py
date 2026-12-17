@@ -5,7 +5,7 @@ import re
 import shutil
 import time
 
-from backend.series import SeriesStore
+from backend.series import LOCAL, SeriesStore
 
 
 def today():
@@ -18,29 +18,23 @@ class Studio:
         self.paths = paths
         self.db = db
         self.pipeline = pipeline
+        self.store.adopt_local()
 
     def source(self, interactive=False):
         from backend.providers.douyin.discovery import Discovery
 
         return Discovery(self.db.get_settings(), self.paths.data_dir / "dtk", interactive=interactive)
 
-    def youtube(self):
-        from backend.youtube import YouTube
-
-        return YouTube(self.paths.data_dir)
-
     def status(self):
         state = self.store.state()
-        channel = state.get("channel", "")
+        channel = LOCAL
         day = today()
         with self.store.lock("discovery") as idle:
             scanning = not idle
         return {
-            "channel": channel, "channel_title": state.get("channel_title", ""),
-            "has_client": self.youtube().has_client(),
-            "enabled": state.get("enabled") == "1", "privacy": state.get("privacy", "private"),
+            "enabled": state.get("enabled") == "1", "outputs_dir": str(self.paths.outputs_dir),
             "scanning": scanning, "scan_message": state.get("scan_message", ""),
-            "message": state.get("message", ""), "published": self.store.count(channel, day),
+            "message": state.get("message", ""), "exported": self.store.count(channel, day),
             "next": self.store.next_episode(channel, day), "mixes": self.store.catalogue(channel),
         }
 
@@ -71,7 +65,7 @@ class Studio:
                     results = source.discover(seed)
                     for item in results:
                         self.store.register(item)
-                    approved = self.store.catalogue(state.get("channel", ""))
+                    approved = self.store.catalogue(LOCAL)
                     for current in approved:
                         if current["approved"] and (current["known"] == 0 or current["done"] >= current["known"]):
                             rows = source.episodes(current["mix_id"])
@@ -85,10 +79,8 @@ class Studio:
             finally:
                 self.store.set(last_scan=str(time.time()))
 
-    def allowed(self, channel, mix):
-        state = self.store.state()
-        return (state.get("enabled") == "1" and state.get("channel") == channel
-                and self.store.approved(channel, mix))
+    def allowed(self, mix):
+        return self.store.state().get("enabled") == "1" and self.store.approved(LOCAL, mix)
 
     def process(self, entry):
         video_key = entry["douyin_id"]
@@ -134,12 +126,10 @@ class Studio:
 
     def tick(self):
         with self.store.lock("worker") as owner:
-            state = self.store.state()
-            channel = state.get("channel")
-            if not owner or not channel or state.get("enabled") != "1":
+            if not owner or self.store.state().get("enabled") != "1":
                 return
             day = today()
-            entry = self.store.next_episode(channel, day)
+            entry = self.store.next_episode(LOCAL, day)
             if not entry:
                 self.store.set(message="Đã hết lượt hôm nay hoặc đang chờ bộ đã duyệt.")
                 return
@@ -149,39 +139,13 @@ class Studio:
                     raise ValueError(entry["issue"])
                 if not entry["douyin_id"]:
                     self.discover(mix=mix)
-                    entry = self.store.next_episode(channel, day)
+                    entry = self.store.next_episode(LOCAL, day)
                     if not entry or not entry["douyin_id"]:
                         raise ValueError("Thiếu tập tiếp theo. Hãy đồng bộ lại danh sách tập.")
-                if not self.allowed(channel, mix) or entry["mix_id"] != mix:
+                if not self.allowed(mix) or entry["mix_id"] != mix:
                     return
-                from backend.models import Segment
-                from backend.providers.ai import get_translation_provider
-
                 output = self.process(entry)
-                translator = get_translation_provider(self.db.get_settings())
-                raw_caption = entry["caption"].split("#")[0].strip() or entry["title"]
-                translated_meta = translator.translate_segments([
-                    Segment(index=0, start_sec=0.0, end_sec=3.0, zh_text=entry["title"]),
-                    Segment(index=1, start_sec=3.0, end_sec=6.0, zh_text=raw_caption),
-                ])
-                playlist = translated_meta[0].th_text
-                caption = translated_meta[1].th_text
-                title = f"{playlist[:40]} • ตอนที่ {entry['number']} | {caption}"[:100]
-                privacy = state["privacy"]
-
-                def allowed():
-                    return (today() == day and self.allowed(channel, mix)
-                            and self.store.state().get("privacy") == privacy)
-
-                if not allowed():
-                    return
-                self.store.set(message=f"Đang đăng tập {entry['number']} lên YouTube…")
-                publisher = self.youtube()
-                remote = publisher.publish(channel, mix, entry["douyin_id"], output,
-                                                playlist, title, caption, entry["number"] - 1,
-                                                privacy, allowed)
-                uploaded = publisher.uploaded_day(channel, entry["douyin_id"])
-                self.store.complete(channel, entry, uploaded or day, remote)
-                self.store.set(message=f"Đã thêm tập {entry['number']} vào playlist.", retry_at="0")
+                self.store.complete(LOCAL, entry, day, output.name)
+                self.store.set(message=f"Đã xuất tập {entry['number']}: {output.name}", retry_at="0")
             except Exception as exc:
                 self.store.set(message=str(exc)[:360], retry_at=str(time.time() + 900))

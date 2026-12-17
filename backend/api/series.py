@@ -1,12 +1,12 @@
 import asyncio
 import logging
 import time
-from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.automation import Studio
+from backend.series import LOCAL
 
 logger = logging.getLogger(__name__)
 
@@ -17,18 +17,11 @@ class Scan(BaseModel):
 
 
 class Approval(BaseModel):
-    channel: str = ""
     approved: bool
 
 
-class Login(BaseModel):
-    client_json: str = Field("", max_length=16384)
-
-
 class Run(BaseModel):
-    channel: str
     enabled: bool
-    privacy: Literal["public", "private"] = "private"
 
 
 async def worker(studio: Studio, scan: bool):
@@ -54,10 +47,6 @@ def routes(studio: Studio):
         if not any(row["mix_id"] == mix for row in store.catalogue("")):
             raise HTTPException(404, "Không tìm thấy bộ.")
 
-    def require_channel(channel: str):
-        if not channel or store.state().get("channel") != channel:
-            raise HTTPException(409, "Kết nối và xác nhận lại kênh YouTube.")
-
     @router.get("")
     def status():
         return studio.status()
@@ -80,45 +69,15 @@ def routes(studio: Studio):
 
     @router.post("/{mix}/approval")
     def approval(mix: str, body: Approval):
-        require_channel(body.channel)
         require_mix(mix)
-        store.approve(body.channel, mix, body.approved)
+        store.approve(LOCAL, mix, body.approved)
         store.set(retry_at="0")
         return studio.status()
 
-    @router.post("/connect")
-    def connect(body: Login):
-        with store.lock("account") as available:
-            if not available:
-                raise HTTPException(409, "Đang kết nối Google.")
-            store.set(enabled="0")
-            try:
-                account = studio.youtube().connect(body.client_json)
-            except (ValueError, RuntimeError) as exc:
-                raise HTTPException(400, str(exc)) from exc
-            store.set(channel=account["id"], channel_title=account["title"], privacy="private",
-                      enabled="0", message="Đã kết nối. Hãy kiểm tra kênh trước khi bật lịch đăng.")
-            return studio.status()
-
-    @router.post("/disconnect")
-    def disconnect(body: Run):
-        require_channel(body.channel)
-        with store.lock("account") as available:
-            if not available:
-                raise HTTPException(409, "Đang kết nối Google.")
-            store.set(enabled="0", channel="", channel_title="", message="")
-            studio.youtube().disconnect()
-            return studio.status()
-
     @router.post("/run")
     def run(body: Run):
-        require_channel(body.channel)
-        if body.enabled:
-            account = studio.youtube().account()
-            if not account or account["id"] != body.channel:
-                raise HTTPException(409, "Hãy kết nối lại YouTube.")
-        store.set(enabled=str(int(body.enabled)), privacy=body.privacy, retry_at="0",
-                  last_scan="0", message="Đang khởi động…" if body.enabled else "Đã tạm dừng.")
+        store.set(enabled=str(int(body.enabled)), retry_at="0", last_scan="0",
+                  message="Đang khởi động…" if body.enabled else "Đã tạm dừng.")
         return studio.status()
 
     return router
