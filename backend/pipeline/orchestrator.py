@@ -19,7 +19,7 @@ from backend.pipeline.screen_text import (
 )
 from backend.pipeline.subtitles import (
     render_subtitle_png,
-    render_subtitle_pngs_batch,
+    SubtitlePainter,
 )
 from backend.pipeline.vision_judge import VisionJudge
 from backend.pipeline.video import (
@@ -367,6 +367,15 @@ class PipelineOrchestrator:
         progress = 0
         step = "Đang chuẩn bị xuất video"
         video: Video | None = None
+        painted = [0, 0]  # drawn, to draw
+
+        def _painted() -> None:
+            painted[0] += 1
+            if painted[0] == painted[1] or painted[0] % 5 == 0:
+                self.db.update_job(job_id, "running", progress,
+                                   f"Đang tạo ảnh phụ đề tiếng Thái: {painted[0]}/{painted[1]}")
+
+        painter = SubtitlePainter(on_item=_painted)
         try:
             self.paths.ensure_dirs()
             video = self.db.get_video(video_id)
@@ -445,7 +454,7 @@ class PipelineOrchestrator:
                     return
                 wrap = width or text_width
                 if render_subtitle_png is _REAL_RENDER_SUBTITLE_PNG:
-                    render_subtitle_pngs_batch(
+                    painter.paint(
                         items,
                         frame_width=wrap,
                         font_path=font_path,
@@ -464,9 +473,10 @@ class PipelineOrchestrator:
                             color=color,
                         )
 
+            notes = [n for n in video.notes if n.th_text.strip() and n.end_sec > n.start_sec and not _HAN.search(n.th_text)]
+            painted[1] = len(render_items) + len(notes)
             _draw(render_items, sub_font_size, SUBTITLE_FONT, sub_color)
 
-            notes = [n for n in video.notes if n.th_text.strip() and n.end_sec > n.start_sec and not _HAN.search(n.th_text)]
             note_pngs: list[tuple[Path, float, float]] = []
             if notes:
                 drawn = [subs_dir / f"note_{i:04d}.png" for i in range(len(notes))]
@@ -500,6 +510,7 @@ class PipelineOrchestrator:
                 else:
                     note_pngs = compose_note_strips(notes, drawn, frame_width, frame_height, subs_dir)
 
+            painter.close()  # Chromium is not needed while FFmpeg encodes
             watch.lap("chuẩn bị chữ")
             progress = 55
             step = "Đang ghép phụ đề & xuất video (giữ âm thanh gốc)"
@@ -534,3 +545,5 @@ class PipelineOrchestrator:
             self.db.update_job(job_id, "failed", progress, step, error=_job_error(exc))
             if video is not None:
                 self.db.update_video_status(video_id, "error")
+        finally:
+            painter.close()
