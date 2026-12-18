@@ -1,0 +1,156 @@
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from backend.config import AppPaths
+from backend.db import Database
+from backend.models import DouyinVideoMeta
+from backend.music_service import MusicFilter, MusicService
+
+NOW = 1_800_000_000
+DAY = 86400
+
+
+def meta(i, likes=50000, dur=200, age_days=1, w=1920, h=1080, title="现场", music="大鱼", singer="周深"):
+    return DouyinVideoMeta(douyin_id=str(i), title=title, like_count=likes, duration_sec=dur, width=w, height=h,
+                           create_time=NOW - age_days * DAY, music_title=music, music_author=singer)
+
+
+class Store:
+    def __init__(self):
+        self.values = {}
+
+    def set(self, **kw):
+        self.values.update(kw)
+
+    def state(self):
+        return dict(self.values)
+
+
+class Source:
+    def __init__(self, found, missed=(), problem="", fail=()):
+        self.found, self.missed, self.problem, self.fail = found, list(missed), problem, set(fail)
+        self.downloads = []
+
+    def search_many(self, keywords, days, **kw):
+        return self.found, self.missed, self.problem
+
+    def download(self, douyin_id, dest):
+        self.downloads.append(douyin_id)
+        if douyin_id in self.fail:
+            dest.with_suffix(".part").write_bytes(b"half")
+            raise RuntimeError("mạng lỗi")
+        dest.write_bytes(b"video-" + douyin_id.encode())
+
+
+class Studio:
+    def __init__(self, source):
+        self.store = Store()
+        self._source = source
+
+    def source(self, interactive=False):
+        return self._source
+
+
+class Queue:
+    @contextmanager
+    def turn(self, key, on_wait=None):
+        yield
+
+
+def service(tmp_path, source, monkeypatch=None):
+    paths = AppPaths(tmp_path)
+    paths.ensure_dirs()
+    db = Database(paths.db_path)
+    db.init_db()
+    db.save_settings(db.get_settings().model_copy(update={"output_dir": str(tmp_path / "out")}))
+    return MusicService(db, paths, Studio(source), Queue(), now=lambda: NOW)
+
+
+def test_run_filters_and_reports_counts(tmp_path):
+    src = Source({"现场": [meta(1), meta(2, age_days=10), meta(3, likes=500), meta(4, dur=20)]})
+    svc = service(tmp_path, src)
+    svc.run()
+    st = svc.status()
+    assert [i.douyin_id for i in st.items] == ["1"]
+    assert "1 quá cũ" in st.message and "1 ít like" in st.message and "1 không hợp độ dài" in st.message
+    assert st.items[0].name == "周深 - 大鱼（现场）"
+
+
+def test_old_videos_are_dropped_even_if_douyin_returns_them(tmp_path):
+    svc = service(tmp_path, Source({"现场": [meta(1, age_days=31)]}))
+    svc.save(MusicFilter(days=30))
+    svc.run()
+    assert svc.status().items == []
+
+
+def test_landscape_first_then_likes(tmp_path):
+    svc = service(tmp_path, Source({"现场": [meta(1, likes=90000, w=1080, h=1920), meta(2, likes=20000),
+                                             meta(3, likes=60000)]}))
+    svc.run()
+    assert [(i.douyin_id, i.landscape) for i in svc.status().items] == [("3", True), ("2", True), ("1", False)]
+
+
+def test_verification_keeps_results_found_so_far(tmp_path):
+    svc = service(tmp_path, Source({"现场": [meta(1)]}, ["AI翻唱"], "Douyin yêu cầu xác minh"))
+    svc.run()
+    st = svc.status()
+    assert [i.douyin_id for i in st.items] == ["1"] and st.needs_verification
+    assert "Chưa tìm: AI翻唱" in st.message
+
+
+def test_edited_name_survives_a_new_run(tmp_path):
+    svc = service(tmp_path, Source({"现场": [meta(1)]}))
+    svc.run()
+    svc.rename("1", "我的名字")
+    svc.run()
+    assert svc.status().items[0].name == "我的名字"
+
+
+def test_ai_filter(tmp_path):
+    svc = service(tmp_path, Source({"AI翻唱": [meta(1, title="AI孙燕姿翻唱", music="晴天", singer="孙燕姿"), meta(2)]}))
+    svc.run()
+    assert [i.douyin_id for i in svc.status(ai="only").items] == ["1"]
+    assert [i.douyin_id for i in svc.status(ai="no").items] == ["2"]
+    assert svc.status(ai="only").items[0].name == "AI翻唱 - 孙燕姿 - 晴天"
+
+
+def test_download_moves_landscape_and_pads_portrait(tmp_path, monkeypatch):
+    import backend.music_service as ms
+
+    padded = []
+
+    def pad(src, dest):
+        padded.append(src.name)
+        dest.write_bytes(b"padded")
+        return dest
+
+    monkeypatch.setattr(ms, "pad_to_landscape", pad)
+    monkeypatch.setattr(ms, "_probe_video_dimensions",
+                        lambda p: (1080, 1920) if p.read_bytes() == b"video-2" else (1920, 1080))
+    src = Source({"现场": [meta(1), meta(2, w=1080, h=1920, music="晴天", singer="周杰伦")]})
+    svc = service(tmp_path, src)
+    svc.run()
+    svc.download(["1", "2"], {})
+    folder = tmp_path / "out" / "Nhạc Trung"
+    assert (folder / "周深 - 大鱼（现场）.mp4").read_bytes() == b"video-1"
+    assert (folder / "周杰伦 - 晴天（现场）.mp4").read_bytes() == b"padded" and padded == ["2.mp4"]
+    assert svc.status().items == []
+    done = svc.status(show_downloaded=True).items
+    assert {i.status for i in done} == {"done"} and all(i.path for i in done)
+
+
+def test_failed_download_marks_error_and_continues(tmp_path, monkeypatch):
+    import backend.music_service as ms
+
+    monkeypatch.setattr(ms, "_probe_video_dimensions", lambda p: (1920, 1080))
+    src = Source({"现场": [meta(1), meta(2, music="晴天", singer="周杰伦")]}, fail={"1"})
+    svc = service(tmp_path, src)
+    svc.run()
+    svc.download(["1", "2"], {"2": "自己的名字"})
+    items = {i.douyin_id: i for i in svc.status(show_downloaded=True).items}
+    assert items["1"].status == "error" and "mạng lỗi" in items["1"].error
+    assert items["2"].status == "done" and items["2"].path.endswith("自己的名字.mp4")
+    folder = tmp_path / "out" / "Nhạc Trung"
+    assert sorted(p.name for p in folder.iterdir()) == ["自己的名字.mp4"]
