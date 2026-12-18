@@ -154,3 +154,32 @@ def test_failed_download_marks_error_and_continues(tmp_path, monkeypatch):
     assert items["2"].status == "done" and items["2"].path.endswith("自己的名字.mp4")
     folder = tmp_path / "out" / "Nhạc Trung"
     assert sorted(p.name for p in folder.iterdir()) == ["自己的名字.mp4"]
+
+
+def test_rows_the_current_filter_rejects_are_hidden(tmp_path):
+    src = Source({"现场": [meta(1, age_days=1), meta(2, age_days=20)]})
+    svc = service(tmp_path, src)
+    svc.save(MusicFilter(days=30))
+    svc.run()
+    assert {i.douyin_id for i in svc.status().items} == {"1", "2"}
+    svc.save(MusicFilter(days=7))
+    assert [i.douyin_id for i in svc.status().items] == ["1"]
+    svc.save(MusicFilter(days=30, min_likes=60000))
+    assert svc.status().items == []
+
+
+def test_a_failed_copy_leaves_no_file_under_the_final_name(tmp_path, monkeypatch):
+    import backend.music_service as ms
+    svc = service(tmp_path, Source({"现场": [meta(1)]}))
+    svc.run()
+    monkeypatch.setattr(ms, "_probe_video_dimensions", lambda p: (1920, 1080))
+
+    def half_copy(src, dst, *a, **k):
+        Path(dst).write_bytes(b"half")
+        raise OSError("ổ đĩa đầy")
+
+    monkeypatch.setattr(ms.shutil, "copyfile", half_copy)
+    monkeypatch.setattr(ms.shutil, "copy2", half_copy)
+    svc.download(["1"], {})
+    assert svc.status(show_downloaded=True).items[0].status == "error"
+    assert list(svc.folder().iterdir()) == []

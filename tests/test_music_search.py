@@ -4,7 +4,7 @@ import pytest
 
 from backend.models import AppSettings, DouyinVideoMeta
 from backend.providers.douyin import discovery
-from backend.providers.douyin.base import DouyinVerificationRequired
+from backend.providers.douyin.base import DouyinNoResults, DouyinVerificationRequired
 from backend.providers.douyin.cookie_provider import parse_aweme_item
 
 
@@ -21,7 +21,7 @@ def _meta(i):
     return DouyinVideoMeta(douyin_id=str(i), title=str(i), like_count=1, duration_sec=60)
 
 
-def _fake(monkeypatch, fail=None):
+def _fake(monkeypatch, fail=None, empty=(), broken=None):
     opened, asked = [], []
 
     class FakeBrowser:
@@ -29,6 +29,10 @@ def _fake(monkeypatch, fail=None):
             asked.append((keyword, limit, days))
             if keyword == fail:
                 raise DouyinVerificationRequired("xác minh")
+            if keyword in empty:
+                raise DouyinNoResults(f"không trả kết quả cho {keyword}, có thể cần xác minh")
+            if keyword == broken:
+                raise discovery.BrowserError("Timeout 35000ms exceeded")
             return [_meta(keyword)]
 
     @contextmanager
@@ -71,3 +75,21 @@ def test_search_many_waits_for_the_shared_browser_lock(monkeypatch, tmp_path):
         discovery.BROWSER_LOCK.release()
     t.join(2)
     assert done
+
+
+def test_search_many_keeps_earlier_results_when_the_browser_fails(monkeypatch, tmp_path):
+    _fake(monkeypatch, broken="b")
+    found, missed, problem = discovery.Discovery(AppSettings(), tmp_path).search_many(["a", "b", "c"], 7)
+    assert list(found) == ["a"] and missed == ["b", "c"] and problem
+
+
+def test_search_many_skips_a_keyword_with_no_results(monkeypatch, tmp_path):
+    _fake(monkeypatch, empty={"b"})
+    found, missed, problem = discovery.Discovery(AppSettings(), tmp_path).search_many(["a", "b", "c"], 7)
+    assert list(found) == ["a", "c"] and missed == [] and "b" in problem
+
+
+def test_search_many_stops_after_two_empty_keywords_in_a_row(monkeypatch, tmp_path):
+    _fake(monkeypatch, empty={"b", "c"})
+    found, missed, problem = discovery.Discovery(AppSettings(), tmp_path).search_many(["a", "b", "c", "d"], 7)
+    assert list(found) == ["a"] and missed == ["c", "d"] and "xác minh" in problem

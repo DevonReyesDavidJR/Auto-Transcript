@@ -54,3 +54,14 @@ def test_unique_path_numbers_clashes(tmp_path):
     assert unique_path(tmp_path, "x").name == "x (2).mp4"
     (tmp_path / "x (2).mp4").touch()
     assert unique_path(tmp_path, "x").name == "x (3).mp4"
+
+
+def test_pinyin_ai_is_not_the_ai_label():
+    assert not is_ai(meta(title="好听 wo ai ni", music_title="原声"))
+    assert not is_ai(meta(title="ai ni yi wan nian 现场"))
+
+
+def test_lowercase_ai_next_to_a_music_word_is_the_ai_label():
+    assert is_ai(meta(title="#ai翻唱 晴天"))
+    assert is_ai(meta(title="ai cover 晴天"))
+    assert is_ai(meta(title="新歌 AI 生成"))

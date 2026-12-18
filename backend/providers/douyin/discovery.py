@@ -13,7 +13,7 @@ from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTi
 from backend.models import AppSettings, DouyinVideoMeta
 from ._dtk5 import parser
 from ._dtk5.errors import UpstreamChanged, UpstreamRiskControl
-from .base import DouyinFetchError, DouyinVerificationRequired
+from .base import DouyinFetchError, DouyinNoResults, DouyinVerificationRequired
 from .cookie_provider import (
     MOBILE_USER_AGENT, _IESDOUYIN_SHARE_VIDEO_URL, parse_iesdouyin_router_data,
     DOUYIN_USER_AGENT, _find_playwright_chromium, _parse_cookie_header,
@@ -299,7 +299,7 @@ class Browser:
                 if meta:
                     found[meta.douyin_id] = meta
         if not found:
-            raise DouyinVerificationRequired(
+            raise DouyinNoResults(
                 f"Douyin không trả kết quả cho “{keyword}”. Có thể Douyin đòi đăng nhập hoặc xác minh.")
         return list(found.values())[:limit]
 
@@ -371,9 +371,11 @@ class Discovery:
         self, keywords: list[str], days: int, limit: int = 30, budget_sec: float = 600, clock=time.monotonic,
     ) -> tuple[dict[str, list[DouyinVideoMeta]], list[str], str]:
         """Each keyword in turn in one browser: (results per keyword, keywords not searched, problem).
-        Stops at a verification wall or once budget_sec has passed, keeping what was found."""
+        Stops at a verification wall, a browser failure, two empty keywords in a row, or once
+        budget_sec has passed, keeping what was found."""
         found: dict[str, list[DouyinVideoMeta]] = {}
         problems: list[str] = []
+        empty: list[str] = []
         started = clock()
         with BROWSER_LOCK:
             try:
@@ -384,6 +386,16 @@ class Discovery:
                             return found, keywords[i:], " ".join(problems)
                         try:
                             found[keyword] = browser.search(keyword, limit, days)
+                            empty.clear()
+                        except DouyinNoResults as exc:
+                            if empty:
+                                problems.append(str(exc))
+                                return found, keywords[i:], " ".join(problems)
+                            empty.append(keyword)
+                            problems.append(f"Không có kết quả cho “{keyword}”.")
+                        except BrowserError:
+                            problems.append(f"Trang Douyin bị lỗi khi tìm “{keyword}”. Hãy thử lại sau.")
+                            return found, keywords[i:], " ".join(problems)
                         except DouyinVerificationRequired as exc:
                             problems.append(str(exc))
                             return found, keywords[i:], " ".join(problems)

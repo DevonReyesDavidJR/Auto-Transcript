@@ -1,6 +1,7 @@
 """Nhạc Trung: search Douyin for recent live and AI music, keep the results, download them as 16:9."""
 import json
 import logging
+import os
 from pathlib import Path
 import shutil
 from threading import Lock
@@ -98,13 +99,18 @@ class MusicService:
         )
 
     def status(self, show_downloaded: bool = False, ai: Literal["all", "no", "only"] = "all") -> MusicStatus:
-        items = [self._item(r) for r in self._rows()]
+        flt = self.filter()
+        rows = self._rows()
+        # Results from earlier runs follow today's filter: too old by now, or the filter got stricter.
+        rows = [r for r in rows if r["status"] not in ("new", "error")
+                or self._reject(DouyinVideoMeta.model_validate_json(r["meta"]), flt) is None]
+        items = [self._item(r) for r in rows]
         items = [i for i in items if (show_downloaded or i.status != "done")
                  and (ai == "all" or i.ai == (ai == "only"))]
         items.sort(key=lambda i: (not i.landscape, -i.likes))
         state = self.studio.store.state()
         return MusicStatus(
-            filter=self.filter(), scanning=self._run_lock.locked(), downloading=self._download_lock.locked(),
+            filter=flt, scanning=self._run_lock.locked(), downloading=self._download_lock.locked(),
             message=state.get("music_message", ""), needs_verification=state.get("music_verify") == "1",
             items=items, folder=str(self.folder()),
         )
@@ -145,8 +151,18 @@ class MusicService:
         finally:
             self._run_lock.release()
 
+    def _reject(self, meta: DouyinVideoMeta, flt: MusicFilter) -> str | None:
+        """Why the filter turns this video away ("old", "likes", "length"), or None if it passes."""
+        if meta.create_time and meta.create_time < self.now() - flt.days * _DAY:
+            return "old"
+        if meta.like_count < flt.min_likes:
+            return "likes"
+        if meta.duration_sec < flt.min_duration_sec or (
+                flt.max_duration_sec and meta.duration_sec > flt.max_duration_sec):
+            return "length"
+        return None
+
     def _keep(self, found: dict[str, list[DouyinVideoMeta]], flt: MusicFilter) -> str:
-        oldest = self.now() - flt.days * _DAY
         old = few = length = done = kept = 0
         known = {r["douyin_id"]: r["status"] for r in self._rows()}
         seen: set[str] = set()
@@ -156,12 +172,12 @@ class MusicService:
                     if meta.douyin_id in seen:
                         continue
                     seen.add(meta.douyin_id)
-                    if meta.create_time and meta.create_time < oldest:
+                    reason = self._reject(meta, flt)
+                    if reason == "old":
                         old += 1
-                    elif meta.like_count < flt.min_likes:
+                    elif reason == "likes":
                         few += 1
-                    elif meta.duration_sec < flt.min_duration_sec or (
-                            flt.max_duration_sec and meta.duration_sec > flt.max_duration_sec):
+                    elif reason == "length":
                         length += 1
                     elif known.get(meta.douyin_id) == "done":
                         done += 1
@@ -215,7 +231,15 @@ class MusicService:
             with self.db._connect() as conn:
                 name = conn.execute("SELECT name FROM music_videos WHERE douyin_id=?", (douyin_id,)).fetchone()[0]
             dest = unique_path(folder, safe_filename(name or music_name(meta, row["keyword"])))
-            shutil.move(str(raw), dest)
+            # Copy under a temporary name first: work_dir and the export folder may be on different
+            # drives, and a copy cut short must never sit in the folder under the song's name.
+            part = dest.with_name(dest.name + ".part")
+            try:
+                shutil.copyfile(raw, part)
+                os.replace(part, dest)
+            except BaseException:
+                part.unlink(missing_ok=True)
+                raise
             self._set(douyin_id, status="done", path=str(dest), width=width, height=height, error="")
         except Exception as exc:
             logging.getLogger(__name__).warning("Music download failed for %s", douyin_id, exc_info=True)

@@ -5,8 +5,10 @@ import unicodedata
 
 from backend.models import DouyinVideoMeta
 
-# "AI" as a word of its own (AI翻唱, 某AI), not inside one (MAIN STAGE).
-_AI = re.compile(r"(?<![A-Za-z])(?:AI|ＡＩ)(?![A-Za-z])|人工智能", re.I)
+# Capital "AI" as a word of its own (AI翻唱, 某AI), not inside one (MAIN STAGE). Lower-case "ai" is
+# pinyin as often as not (wo ai ni), so it counts only right before a music word (#ai翻唱, ai cover).
+_AI = re.compile(r"(?<![A-Za-z])(?:AI|ＡＩ)(?![A-Za-z])|人工智能"
+                 r"|(?<![A-Za-z])(?i:ai)\s*(?:翻唱|歌|音乐|演唱|生成|版|(?i:cover))")
 _ORIGINAL_SOUND = re.compile(r"^\s*$|原声|original sound", re.I)
 _CONCERT = re.compile(r"演唱会")
 _LIVE = re.compile(r"现场|live|音乐节|乐队现场", re.I)
