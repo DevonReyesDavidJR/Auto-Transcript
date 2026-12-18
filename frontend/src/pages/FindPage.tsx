@@ -5,7 +5,7 @@ import { STATUS_META, api, formatDuration, formatLikes } from '../api'
 import type { FindFilter, FindStatus, Video } from '../api'
 
 const FIELD =
-  'w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none'
+  'w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none'
 const LABEL = 'mb-1.5 block text-xs font-medium text-zinc-300'
 
 function orientationLabel(v: Video): string {
@@ -137,7 +137,7 @@ export function FindPage({ onOpenEditor }: { onOpenEditor: (videoId: number) => 
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-4">
+      <form onSubmit={handleSubmit} className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-4">
         <div className="grid gap-4 md:grid-cols-2">
           <div>
             <label htmlFor="find-topic" className={LABEL}>Chủ đề (tiếng Việt hoặc tiếng Trung, cách nhau bằng dấu phẩy)</label>
@@ -238,7 +238,7 @@ export function FindPage({ onOpenEditor }: { onOpenEditor: (videoId: number) => 
           <button
             type="submit"
             disabled={busy || scanning}
-            className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-400 disabled:opacity-45"
+            className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-45"
           >
             {busy || scanning ? (
               <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
@@ -260,7 +260,7 @@ export function FindPage({ onOpenEditor }: { onOpenEditor: (videoId: number) => 
       {status.message && !scanning && (
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#121216] px-4 py-3 text-sm text-zinc-300"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-panel px-4 py-3 text-sm text-zinc-300"
         >
           <span>{status.message}</span>
           {status.needs_verification && (
@@ -278,7 +278,7 @@ export function FindPage({ onOpenEditor }: { onOpenEditor: (videoId: number) => 
       )}
 
       {status.videos.length === 0 ? (
-        <div className="rounded-xl border border-white/[0.08] bg-[#121216] px-6 py-16 text-center">
+        <div className="rounded-xl border border-white/[0.08] bg-panel px-6 py-16 text-center">
           <Film className="mx-auto h-10 w-10 text-zinc-600" />
           <p className="mt-3 text-sm font-medium text-zinc-300">Chưa có video nào phù hợp</p>
           <p className="mt-1 text-xs text-zinc-500">Bấm Tìm ngay, hoặc hạ lượt thích tối thiểu.</p>
@@ -288,7 +288,7 @@ export function FindPage({ onOpenEditor }: { onOpenEditor: (videoId: number) => 
           {status.videos.map((v) => {
             const title = v.th_title || v.title || `Douyin #${v.douyin_id}`
             return (
-              <article key={v.id} className="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#121216]">
+              <article key={v.id} className="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-panel">
                 <button
                   type="button"
                   onClick={() => setPreview(v)}
@@ -337,7 +337,7 @@ function EditButton({ busy, disabled, onClick }: { busy: boolean; disabled: bool
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white disabled:opacity-45"
+      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.12] px-3 py-2 text-xs font-semibold text-zinc-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 disabled:opacity-45"
     >
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" /> : <Edit3 className="h-3.5 w-3.5" />}
       Biên tập
@@ -359,7 +359,7 @@ function PreviewDialog({ video, onClose, children }: { video: Video; onClose: ()
       onClose={onClose}
       onClick={(e) => e.target === ref.current && ref.current?.close()}
       aria-label="Xem trước video"
-      className="m-auto w-fit max-w-[92vw] rounded-xl border border-white/[0.12] bg-[#121216] p-3 text-zinc-100 backdrop:bg-black/80"
+      className="m-auto w-fit max-w-[92vw] rounded-xl border border-white/[0.12] bg-panel p-3 text-zinc-100 backdrop:bg-black/80"
     >
       <div className="mb-2 flex items-center justify-between gap-4">
         <p className="line-clamp-1 max-w-[60vw] text-sm">{video.th_title || video.title}</p>

@@ -121,7 +121,7 @@ export function SettingsPage() {
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-zinc-50 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white disabled:opacity-50"
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-50"
         >
           {saving ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Save className="h-4 w-4" />}
           <span>{saving ? 'Đang lưu...' : 'Lưu cài đặt'}</span>
@@ -143,7 +143,7 @@ export function SettingsPage() {
       )}
 
       {/* 1. Douyin Source */}
-      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">
         <div className="flex items-center gap-2">
           <Wifi className="h-4 w-4 text-amber-400" />
           <h2 className="text-sm font-semibold text-zinc-100">1. Nguồn dữ liệu Douyin</h2>
@@ -158,7 +158,7 @@ export function SettingsPage() {
               id="douyin-provider"
               value={settings.douyin_provider}
               onChange={(e) => updateField('douyin_provider', e.target.value)}
-              className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
             >
               <option value="cookie">Cookie Scraper (Miễn phí - dùng Cookie trình duyệt)</option>
               <option value="api">Third-party API (TikHub / RapidAPI)</option>
@@ -173,7 +173,7 @@ export function SettingsPage() {
               id="auto-scan"
               value={String(settings.auto_scan_interval_hours)}
               onChange={(e) => updateField('auto_scan_interval_hours', Number(e.target.value))}
-              className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
             >
               <option value="0">Tắt (chỉ quét thủ công)</option>
               <option value="1">Mỗi 1 giờ</option>
@@ -274,13 +274,13 @@ export function SettingsPage() {
         </div>
       </section>
 
-      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100"><Cpu size={16} className="text-amber-400" /> 2. Xử lý AI &amp; Dịch thuật</h2>
         <div className="grid gap-4 md:grid-cols-2">
           <label className="block text-sm">
             <span className="mb-1.5 block text-xs font-medium text-zinc-300">Nhận dạng giọng Trung (ASR)</span>
             <select
-              className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
               value={settings.whisper_model}
               onChange={(e) => updateField('whisper_model', e.target.value)}
             >
@@ -297,7 +297,7 @@ export function SettingsPage() {
           <label className="block text-sm">
             <span className="mb-1.5 block text-xs font-medium text-zinc-300">Bộ dịch Trung – Thái</span>
             <select
-              className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
               value={settings.translation_provider || 'local'}
               onChange={(e) => updateField('translation_provider', e.target.value)}
             >
@@ -322,7 +322,7 @@ export function SettingsPage() {
                 value={settings.ollama_model}
                 onChange={(e) => updateField('ollama_model', e.target.value.trim())}
                 placeholder="qwen2.5:7b"
-                className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
+                className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
               />
             </div>
 
@@ -336,7 +336,7 @@ export function SettingsPage() {
                 value={settings.ollama_base_url}
                 onChange={(e) => updateField('ollama_base_url', e.target.value.trim())}
                 placeholder="http://127.0.0.1:11434"
-                className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
+                className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
               />
             </div>
           </div>
@@ -394,7 +394,7 @@ export function SettingsPage() {
       <VisionJudgeSection settings={settings} updateField={updateField} />
 
       {/* 3. Output Resolution & Caption Blur */}
-      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">
         <div className="flex items-center gap-2">
           <Sliders className="h-4 w-4 text-amber-400" />
           <h2 className="text-sm font-semibold text-zinc-100">3. Xuất video &amp; Làm mờ tự động</h2>
@@ -409,7 +409,7 @@ export function SettingsPage() {
               id="default-resolution"
               value={settings.output_resolution || '1080p'}
               onChange={(e) => updateField('output_resolution', e.target.value)}
-              className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-xs text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-xs text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
             >
               <option value="1080p">FHD 1080p (Khuyên dùng)</option>
               <option value="2160p">4K 2160p (Siêu nét cho YouTube)</option>
@@ -458,7 +458,7 @@ function SubtitleSection({
   const px1080 = Math.round(1080 * 0.056 * scale)
 
   return (
-    <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+    <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">
       <div className="flex items-center gap-2">
         <Type className="h-4 w-4 text-amber-400" />
         <h2 className="text-sm font-semibold text-zinc-100">4. Phụ đề tiếng Thái</h2>
@@ -627,7 +627,7 @@ function VisionJudgeSection({
   }
 
   return (
-    <section className="space-y-4 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+    <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">
       <div>
         <h2 className="text-sm font-semibold text-zinc-100">AI nhìn hình (chạy trên máy)</h2>
         <p className="mt-1 text-xs text-zinc-400">
@@ -652,7 +652,7 @@ function VisionJudgeSection({
             value={settings.vision_model}
             onChange={(e) => updateField('vision_model', e.target.value.trim())}
             placeholder="qwen2.5vl:7b"
-            className="mt-1.5 block w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
+            className="mt-1.5 block w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
           />
         </label>
         <button
@@ -716,7 +716,7 @@ function VersionSection() {
   }
 
   return (
-    <section className="space-y-3 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+    <section className="space-y-3 rounded-xl border border-white/[0.08] bg-panel p-5">
       <h2 className="text-sm font-semibold text-zinc-100">Phiên bản</h2>
       <div className="flex flex-wrap items-center gap-3">
         <p className="text-sm text-zinc-300">Đang dùng {status?.current ?? '…'}</p>
@@ -777,7 +777,7 @@ function OutputFolderSection() {
 
   const canPick = Boolean(folderPicker()?.choose_folder)
   return (
-    <section className="space-y-3 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+    <section className="space-y-3 rounded-xl border border-white/[0.08] bg-panel p-5">
       <h2 className="text-sm font-semibold text-zinc-100">Thư mục lưu video xuất</h2>
       {canPick ? (
         <p className="break-all text-sm text-zinc-300">{folder?.path ?? '…'}</p>
@@ -876,7 +876,7 @@ function LegacySection() {
   const total = locations.reduce((sum, l) => sum + l.size_bytes, 0)
 
   return (
-    <section id="old-folders" className="space-y-3 rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+    <section id="old-folders" className="space-y-3 rounded-xl border border-white/[0.08] bg-panel p-5">
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-zinc-100">Thư mục cũ</h2>

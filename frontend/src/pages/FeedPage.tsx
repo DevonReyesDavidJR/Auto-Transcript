@@ -11,9 +11,10 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react'
-import { STATUS_META, api, formatDuration, formatLikes } from '../api'
+import { api, formatDuration, formatLikes } from '../api'
 import type { Channel, JobState, Video } from '../api'
 import { runBatch } from '../batch'
+import { StageRail } from '../components/StageRail'
 
 interface FeedPageProps {
   initialChannelId?: number | null
@@ -58,10 +59,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
     try {
       const [chList, vidList] = await Promise.all([
         api.listChannels(),
-        api.listVideos({
-          channel_id: channelFilter ? Number(channelFilter) : undefined,
-          status: statusFilter || undefined,
-        }),
+        api.listVideos({ channel_id: channelFilter ? Number(channelFilter) : undefined }),
       ])
       setChannels(chList)
       setVideos(vidList)
@@ -70,7 +68,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
     } finally {
       setLoading(false)
     }
-  }, [channelFilter, statusFilter])
+  }, [channelFilter])
 
   useEffect(() => {
     void loadData()
@@ -93,8 +91,14 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
     return map
   }, [channels])
 
+  const statusCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const v of videos) counts[v.status] = (counts[v.status] ?? 0) + 1
+    return counts
+  }, [videos])
+
   const sortedVideos = useMemo(() => {
-    const list = [...videos]
+    const list = statusFilter ? videos.filter((v) => v.status === statusFilter) : [...videos]
     if (sortBy === 'likes') {
       list.sort((a, b) => b.like_count - a.like_count)
     } else if (sortBy === 'newest') {
@@ -103,7 +107,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
       list.sort((a, b) => a.duration_sec - b.duration_sec)
     }
     return list
-  }, [videos, sortBy])
+  }, [videos, sortBy, statusFilter])
 
   async function handleDelete(video: Video) {
     const name = video.th_title || video.title || `Douyin #${video.douyin_id}`
@@ -242,18 +246,57 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
 
   const allSelected = sortedVideos.length > 0 && sortedVideos.every((v) => selected.has(v.id))
 
+  const filters: { key: string; label: string; tone: string }[] = [
+    { key: '', label: 'Tất cả', tone: 'text-zinc-200' },
+    { key: 'new', label: 'Mới', tone: 'text-zinc-200' },
+    { key: 'preparing', label: 'Đang dịch', tone: 'text-amber-300' },
+    { key: 'review_ready', label: 'Chờ duyệt', tone: 'text-sky-300' },
+    { key: 'rendering', label: 'Đang xuất', tone: 'text-amber-300' },
+    { key: 'exported', label: 'Đã xuất', tone: 'text-emerald-300' },
+    { key: 'error', label: 'Lỗi', tone: 'text-rose-300' },
+  ]
+
   return (
-    <div className="space-y-6">
-      {/* Header & Filters */}
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+    <div className="space-y-5">
+      <header>
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Kho Video</h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Chọn video để tải không watermark, tách nhạc nền và dịch phụ đề tiếng Thái.
+          <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-zinc-50">Kho video</h1>
+          <p className="mt-1 max-w-[62ch] text-sm text-zinc-400">
+            Mỗi video đi qua bốn bước: tải về không watermark, dịch phụ đề Thái, duyệt, rồi xuất. Nút chính trên thẻ là
+            bước kế tiếp.
           </p>
         </div>
+      </header>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="group" aria-label="Lọc theo trạng thái" className="flex flex-wrap gap-1.5">
+        {filters.map((f) => {
+          const count = f.key ? (statusCounts[f.key] ?? 0) : videos.length
+          const active = statusFilter === f.key
+          if (f.key && count === 0 && !active) return null
+          return (
+            <button
+              key={f.key || 'all'}
+              type="button"
+              aria-pressed={active}
+              onClick={() => {
+                setStatusFilter(f.key)
+                setSelected(new Set())
+              }}
+              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[13px] transition-colors ${
+                active
+                  ? 'border-amber-400/60 bg-amber-400/10 text-zinc-50'
+                  : 'border-white/[0.08] bg-panel text-zinc-300 hover:border-white/[0.18]'
+              }`}
+            >
+              <span>{f.label}</span>
+              <span className={`tabular-nums font-semibold ${f.tone}`}>{count}</span>
+            </button>
+          )
+        })}
+      </div>
+
+        <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="Lọc theo kênh"
             value={channelFilter}
@@ -261,7 +304,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
               setChannelFilter(e.target.value)
               setSelected(new Set())
             }}
-            className="rounded-lg border border-white/[0.1] bg-[#121216] px-3 py-2 text-sm text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none"
+            className="rounded-lg border border-white/[0.1] bg-panel px-3 py-2 text-sm text-zinc-200"
           >
             <option value="">Tất cả kênh</option>
             {channels.map((ch) => (
@@ -270,63 +313,44 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
               </option>
             ))}
           </select>
-
-          <select
-            aria-label="Lọc theo trạng thái"
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value)
-              setSelected(new Set())
-            }}
-            className="rounded-lg border border-white/[0.1] bg-[#121216] px-3 py-2 text-sm text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none"
-          >
-            <option value="">Tất cả trạng thái</option>
-            <option value="new">Mới</option>
-            <option value="preparing">Đang chuẩn bị</option>
-            <option value="review_ready">Sẵn sàng duyệt</option>
-            <option value="rendering">Đang xuất</option>
-            <option value="exported">Đã xuất</option>
-            <option value="error">Lỗi</option>
-          </select>
-
-          <div className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#121216] px-2.5 py-1.5">
-            <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" />
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-panel px-2.5 py-1.5">
+            <ArrowUpDown className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
             <select
               aria-label="Sắp xếp"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortKey)}
-              className="rounded-md bg-transparent text-sm text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              className="bg-transparent text-sm text-zinc-200 focus-visible:outline-none"
             >
-              <option value="likes">Lượt thích cao nhất</option>
+              <option value="likes">Nhiều lượt thích nhất</option>
               <option value="newest">Mới thêm gần đây</option>
               <option value="duration">Ngắn nhất trước</option>
             </select>
-          </div>
-
+          </label>
           <button
             type="button"
             onClick={() => void loadData()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#121216] px-3 py-2 text-sm text-zinc-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+            title="Tải lại danh sách"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-panel px-3 py-2 text-sm text-zinc-200 transition-colors hover:bg-white/[0.06]"
           >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>Làm mới</span>
           </button>
         </div>
       </div>
 
       {error && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+        <div role="alert" className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-100">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
           <span className="whitespace-pre-line">{error}</span>
         </div>
       )}
 
       {(selected.size > 0 || batch) && (
-        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2.5 rounded-xl border border-white/[0.1] bg-[#16161b]/95 px-4 py-3 text-sm backdrop-blur">
+        <div className="sticky top-2 z-10 flex flex-wrap items-center gap-2.5 rounded-lg border border-amber-400/30 bg-raised/95 px-4 py-3 text-sm shadow-lg shadow-black/30 backdrop-blur">
           {batch ? (
             <span className="inline-flex items-center gap-2 font-medium text-zinc-100 tabular-nums">
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin text-amber-400" aria-hidden="true" />
               {STAGES[batch.stage].doing} {Math.min(batch.done + 1, batch.total)}/{batch.total}
             </span>
           ) : (
@@ -349,7 +373,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
                 disabled={!!batch}
                 className={`rounded-lg px-3 py-1.5 font-semibold transition-colors disabled:opacity-45 ${
                   stage === 'render'
-                    ? 'bg-zinc-50 text-zinc-950 hover:bg-white'
+                    ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300'
                     : 'border border-white/[0.1] text-zinc-100 hover:bg-white/[0.06]'
                 }`}
               >
@@ -368,160 +392,158 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
         </div>
       )}
 
-      {/* Video Grid */}
       {loading ? (
-        <div className="flex items-center justify-center gap-2 py-16 text-sm text-slate-400">
-          <Loader2 className="h-5 w-5 animate-spin" />
-          <span>Đang tải kho video...</span>
+        <div className="flex items-center justify-center gap-2 py-16 text-sm text-zinc-400">
+          <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+          <span>Đang tải kho video…</span>
         </div>
       ) : sortedVideos.length === 0 ? (
-        <div className="rounded-xl border border-white/[0.08] bg-[#121216] px-6 py-16 text-center">
-          <Film className="mx-auto h-10 w-10 text-slate-600" />
-          <p className="mt-3 text-sm font-medium text-slate-300">Chưa có video nào phù hợp bộ lọc</p>
-          <p className="mt-1 text-xs text-slate-500">
-            Hãy vào mục Kênh Douyin để quét kênh hoặc dán link video lẻ.
+        <div className="rounded-lg border border-dashed border-white/[0.12] px-6 py-14 text-center">
+          <Film className="mx-auto h-9 w-9 text-zinc-600" aria-hidden="true" />
+          <p className="mt-3 text-sm font-medium text-zinc-200">
+            {videos.length === 0 ? 'Kho chưa có video nào' : 'Không có video ở trạng thái này'}
+          </p>
+          <p className="mt-1 text-[13px] text-zinc-500">
+            {videos.length === 0
+              ? 'Vào Tìm video hoặc Kênh Douyin để lấy video, hoặc dán link một video lẻ ở trang Kênh Douyin.'
+              : 'Chọn Tất cả để xem lại cả kho.'}
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(232px,1fr))]">
           {sortedVideos.map((video) => {
-            const meta = STATUS_META[video.status] ?? {
-              label: video.status,
-              badgeClass: 'bg-slate-800 text-slate-200 border-slate-700',
-            }
             const job = activeJobs[video.id]
-            const isBusy =
-              video.status === 'preparing' ||
-              video.status === 'rendering' ||
-              job?.status === 'running' ||
-              job?.status === 'queued'
+            const running = job?.status === 'running' || job?.status === 'queued'
+            const isBusy = video.status === 'preparing' || video.status === 'rendering' || running
             const thumb = video.preview_frame_url || video.cover_url
-            const channelName =
-              video.channel_id != null ? channelNameById.get(video.channel_id) : 'Video lẻ'
+            const channelName = video.channel_id != null ? channelNameById.get(video.channel_id) : 'Video lẻ'
+            const isSelected = selected.has(video.id)
+            const needsPrepare = video.status === 'new' || video.status === 'error'
+            const primary =
+              video.status === 'review_ready'
+                ? 'Duyệt phụ đề'
+                : video.status === 'exported'
+                  ? 'Xem & xuất lại'
+                  : 'Mở biên tập'
 
             return (
               <article
                 key={video.id}
-                className="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#121216] transition-colors hover:border-white/[0.16]"
+                className={`flex flex-col overflow-hidden rounded-lg border bg-panel transition-colors ${
+                  isSelected ? 'border-amber-400/70' : 'border-white/[0.07] hover:border-white/[0.16]'
+                }`}
               >
-                {/* Thumbnail */}
-                <div className="relative aspect-[4/5] w-full overflow-hidden bg-slate-950">
+                <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-950">
                   {thumb ? (
-                    <img
-                      src={thumb}
-                      alt={video.title || video.douyin_id}
-                      loading="lazy"
-                      className="h-full w-full object-cover"
-                    />
+                    <img src={thumb} alt="" loading="lazy" className="h-full w-full object-cover" />
                   ) : (
-                    <div className="flex h-full w-full items-center justify-center text-slate-600">
-                      <Film className="h-10 w-10" />
+                    <div className="flex h-full w-full items-center justify-center text-zinc-700">
+                      <Film className="h-9 w-9" aria-hidden="true" />
                     </div>
                   )}
-
-                  <label className="absolute right-2 top-2 flex h-9 w-9 cursor-pointer items-center justify-center">
+                  <label className="absolute left-1.5 top-1.5 flex h-9 w-9 items-center justify-center rounded-md bg-black/35 backdrop-blur-sm">
                     <input
                       type="checkbox"
-                      checked={selected.has(video.id)}
+                      checked={isSelected}
                       onChange={() => toggleSelected(video.id)}
                       disabled={!!batch}
                       aria-label={`Chọn video ${videoName(video)}`}
-                      className="h-5 w-5 cursor-pointer accent-amber-400"
+                      className="h-4 w-4"
                     />
                   </label>
-
-                  {/* Top status badge */}
-                  <div className="absolute left-3 top-3">
-                    <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold backdrop-blur-md ${meta.badgeClass}`}
-                    >
-                      {meta.label}
-                    </span>
-                  </div>
-
-                  {/* Bottom metrics overlay */}
-                  <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/85 via-black/40 to-transparent px-3 pb-2.5 pt-8 text-xs font-medium text-white tabular-nums">
-                    <span className="inline-flex items-center gap-1">
-                      <Heart className="h-3.5 w-3.5 text-rose-400" />
+                  <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/80 to-transparent px-3 pb-2 pt-8 text-xs font-medium text-white tabular-nums">
+                    <span className="inline-flex items-center gap-1" title="Lượt thích trên Douyin">
+                      <Heart className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
                       {formatLikes(video.like_count)}
                     </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3.5 w-3.5 text-slate-300" />
+                    <span className="inline-flex items-center gap-1" title="Thời lượng">
+                      <Clock className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
                       {formatDuration(video.duration_sec)}
                     </span>
                   </div>
                 </div>
 
-                {/* Body */}
-                <div className="flex flex-1 flex-col justify-between gap-3 p-4">
-                  <div>
-                    <p className="text-[11px] font-medium text-indigo-400">
-                      {channelName || 'Douyin'}
-                    </p>
-                    <h3
-                      title={video.title || video.douyin_id}
-                      className="mt-1 line-clamp-2 text-sm font-medium leading-snug text-slate-100"
-                    >
-                      {video.th_title || video.title || `Douyin #${video.douyin_id}`}
-                    </h3>
+                <div className="flex flex-1 flex-col gap-3 p-3.5">
+                  <StageRail video={video} />
+
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[11.5px] text-zinc-500">{channelName || 'Douyin'}</p>
+                    {video.th_title ? (
+                      <>
+                        <h3 lang="th" title={video.th_title} className="thai mt-0.5 line-clamp-2 text-[14px] leading-snug text-zinc-50">
+                          {video.th_title}
+                        </h3>
+                        <p lang="zh" title={video.title} className="mt-0.5 truncate text-[12px] text-zinc-500">
+                          {video.title}
+                        </p>
+                      </>
+                    ) : (
+                      <h3 lang="zh" title={video.title} className="mt-0.5 line-clamp-2 text-[14px] font-medium leading-snug text-zinc-100">
+                        {video.title || `Douyin #${video.douyin_id}`}
+                      </h3>
+                    )}
                   </div>
 
-                  {/* Inline progress bar when preparing */}
-                  {job && (job.status === 'running' || job.status === 'queued') && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px] text-indigo-300">
-                        <span className="truncate">{job.step || 'Đang xử lý...'}</span>
+                  {running && job && (
+                    <div className="space-y-1" aria-live="polite">
+                      <div className="flex items-center justify-between gap-2 text-[11.5px] text-amber-200">
+                        <span className="truncate">{job.step || 'Đang xử lý…'}</span>
                         <span className="tabular-nums">{job.progress}%</span>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.08]">
                         <div
-                          className="h-full rounded-full bg-indigo-500 transition-[width] duration-300 motion-reduce:transition-none"
+                          className="h-full rounded-full bg-amber-400 transition-[width] duration-300 motion-reduce:transition-none"
                           style={{ width: `${Math.max(5, job.progress)}%` }}
                         />
                       </div>
                     </div>
                   )}
 
-                  {/* Actions */}
-                  <div className="flex items-center gap-2">
-                    {(video.status === 'new' || video.status === 'error') && (
+                  <div className="flex items-center gap-1.5">
+                    {needsPrepare ? (
                       <button
                         type="button"
                         onClick={() => handlePrepare(video)}
                         disabled={isBusy}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white disabled:opacity-45"
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-amber-400 px-3 py-2 text-[13px] font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-50"
                       >
-                        {isBusy ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" />
-                        )}
-                        <span>{isBusy ? 'Đang xử lý...' : 'Tải & Dịch'}</span>
+                        {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
+                        <span>{isBusy ? 'Đang xử lý…' : video.status === 'error' ? 'Thử lại' : 'Tải & dịch'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onOpenEditor(video.id)}
+                        className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-2 text-[13px] font-semibold transition-colors ${
+                          video.status === 'review_ready'
+                            ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300'
+                            : 'border border-white/[0.12] text-zinc-100 hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{primary}</span>
                       </button>
                     )}
-
-                    <button
-                      type="button"
-                      onClick={() => onOpenEditor(video.id)}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
-                        video.status === 'new' || video.status === 'error'
-                          ? 'border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-                          : 'flex-1 bg-zinc-50 text-zinc-950 hover:bg-white'
-                      }`}
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                      <span>Mở biên tập</span>
-                    </button>
-
+                    {needsPrepare && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenEditor(video.id)}
+                        title="Mở biên tập"
+                        aria-label={`Mở biên tập ${videoName(video)}`}
+                        className="inline-flex items-center justify-center rounded-md border border-white/[0.12] px-2.5 py-2 text-zinc-300 transition-colors hover:bg-white/[0.06] hover:text-zinc-50"
+                      >
+                        <Edit3 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleDelete(video)}
                       disabled={isBusy}
-                      aria-label={`Xóa video ${video.th_title || video.title || video.douyin_id}`}
+                      aria-label={`Xóa video ${videoName(video)}`}
                       title="Xóa video"
-                      className="inline-flex items-center justify-center rounded-lg border border-white/[0.1] px-2.5 py-2 text-zinc-400 transition-colors hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-45"
+                      className="inline-flex items-center justify-center rounded-md border border-white/[0.12] px-2.5 py-2 text-zinc-500 transition-colors hover:border-rose-500/50 hover:text-rose-300 disabled:opacity-45"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </button>
                   </div>
                 </div>

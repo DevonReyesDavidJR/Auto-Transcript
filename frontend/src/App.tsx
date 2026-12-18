@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Clapperboard, Film, ListVideo, Search, Settings, SlidersHorizontal, Tv } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Captions, Film, ListVideo, Search, Settings, SlidersHorizontal, Tv } from 'lucide-react'
 import { SeriesPage } from './pages/SeriesPage'
 import { ChannelsPage } from './pages/ChannelsPage'
 import { EditorPage } from './pages/EditorPage'
@@ -8,22 +8,96 @@ import { FindPage } from './pages/FindPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { UpdateBanner } from './components/UpdateBanner'
 import { LegacyNotice } from './components/LegacyNotice'
+import { api } from './api'
 
 type TabKey = 'find' | 'series' | 'channels' | 'feed' | 'editor' | 'settings'
 
-const NAV_ITEMS: { key: TabKey; label: string; icon: typeof Tv }[] = [
-  { key: 'find', label: 'Tìm video', icon: Search },
-  { key: 'series', label: 'Series', icon: ListVideo },
-  { key: 'channels', label: 'Kênh Douyin', icon: Tv },
-  { key: 'feed', label: 'Kho Video', icon: Film },
-  { key: 'editor', label: 'Biên tập Sub', icon: SlidersHorizontal },
-  { key: 'settings', label: 'Cài đặt', icon: Settings },
+interface NavItem {
+  key: TabKey
+  label: string
+  hint: string
+  icon: typeof Tv
+}
+
+// Grouped in the order the work happens: get videos, then turn them into Thai Shorts.
+const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
+  {
+    title: 'Lấy video',
+    items: [
+      { key: 'find', label: 'Tìm video', hint: 'Theo chủ đề', icon: Search },
+      { key: 'channels', label: 'Kênh Douyin', hint: 'Kênh theo dõi, link lẻ', icon: Tv },
+      { key: 'series', label: 'Series', hint: 'Tự xuất theo tập', icon: ListVideo },
+    ],
+  },
+  {
+    title: 'Làm phụ đề',
+    items: [
+      { key: 'feed', label: 'Kho video', hint: 'Tải, dịch, xuất', icon: Film },
+      { key: 'editor', label: 'Biên tập', hint: 'Sửa sub, làm mờ', icon: SlidersHorizontal },
+    ],
+  },
 ]
+
+const COUNT_POLL_MS = 15000
+
+function useVideoCounts() {
+  const [counts, setCounts] = useState({ review: 0, running: 0 })
+  const load = useCallback(async () => {
+    try {
+      const videos = await api.listVideos()
+      setCounts({
+        review: videos.filter((v) => v.status === 'review_ready').length,
+        running: videos.filter((v) => v.status === 'preparing' || v.status === 'rendering').length,
+      })
+    } catch {
+      // The pages show their own errors.
+    }
+  }, [])
+  useEffect(() => {
+    void load()
+    const timer = window.setInterval(() => void load(), COUNT_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [load])
+  return counts
+}
+
+function NavButton({
+  item,
+  active,
+  onClick,
+  badge,
+}: {
+  item: NavItem
+  active: boolean
+  onClick: () => void
+  badge?: React.ReactNode
+}) {
+  const Icon = item.icon
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? 'page' : undefined}
+      className={`group relative flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${
+        active ? 'bg-raised text-zinc-50' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'
+      }`}
+    >
+      {active && <span aria-hidden="true" className="absolute inset-y-2 left-0 w-[3px] rounded-full bg-amber-400" />}
+      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-amber-400' : 'text-zinc-500 group-hover:text-zinc-300'}`} aria-hidden="true" />
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] font-medium leading-tight">{item.label}</span>
+        <span className="hidden truncate text-[11px] leading-tight text-zinc-500 lg:block">{item.hint}</span>
+      </span>
+      {badge}
+    </button>
+  )
+}
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('channels')
   const [feedChannelId, setFeedChannelId] = useState<number | null>(null)
   const [selectedVideoId, setSelectedVideoId] = useState<number | null>(null)
+  const counts = useVideoCounts()
 
   function handleOpenFeed(channelId?: number) {
     setFeedChannelId(channelId ?? null)
@@ -35,96 +109,96 @@ export function App() {
     setActiveTab('editor')
   }
 
+  function go(key: TabKey) {
+    if (key === 'feed') setFeedChannelId(null)
+    setActiveTab(key)
+  }
+
+  const feedBadge =
+    counts.review > 0 ? (
+      <span
+        title={`${counts.review} video chờ duyệt phụ đề`}
+        className="rounded-full bg-sky-500/20 px-1.5 py-px text-[11px] font-semibold tabular-nums text-sky-300"
+      >
+        {counts.review}
+      </span>
+    ) : counts.running > 0 ? (
+      <span title={`${counts.running} video đang xử lý`} className="relative flex h-2 w-2">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-60" />
+        <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-400" />
+      </span>
+    ) : null
+
   return (
-    <div className="min-h-screen w-full overflow-x-hidden bg-[#0A0A0C] text-zinc-100">
-      {/* Studio Workstation Top Bar */}
-      <header className="sticky top-0 z-40 border-b border-white/[0.08] bg-[#0A0A0C]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1440px] flex-col gap-2.5 px-4 py-2.5 sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8">
-          <button
-            type="button"
-            onClick={() => setActiveTab('channels')}
-            className="flex items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded-lg"
-          >
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-zinc-950">
-              <Clapperboard className="h-4 w-4" aria-hidden="true" />
-            </div>
-            <div className="flex items-baseline gap-2.5">
-              <span className="text-sm font-semibold tracking-tight text-zinc-50">
-                Douyin → Thai Sub
-              </span>
-              <span className="studio-mono hidden text-[11px] text-zinc-500 sm:inline">
-                STUDIO
-              </span>
-            </div>
-          </button>
+    <div className="flex min-h-screen w-full bg-canvas text-zinc-100">
+      <aside className="sticky top-0 flex h-screen w-[68px] shrink-0 flex-col border-r border-white/[0.06] bg-zinc-950 md:w-[208px] lg:w-[228px]">
+        <button
+          type="button"
+          onClick={() => go('channels')}
+          className="flex items-center gap-2.5 px-4 pb-5 pt-5 text-left"
+        >
+          <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-amber-400 text-zinc-950">
+            <Captions className="h-[18px] w-[18px]" />
+          </span>
+          <span className="hidden min-w-0 md:block">
+            <span className="block text-[13px] font-semibold leading-tight text-zinc-50">Douyin sang Thái</span>
+            <span className="block text-[11px] leading-tight text-zinc-500">Phụ đề cho Shorts</span>
+          </span>
+        </button>
 
-          <nav aria-label="Điều hướng chính" className="flex flex-wrap items-center gap-1">
-            {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
-              const active = activeTab === key
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    if (key === 'feed') setFeedChannelId(null)
-                    setActiveTab(key)
-                  }}
-                  aria-current={active ? 'page' : undefined}
-                  className={`relative inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 sm:text-[13px] ${
-                    active
-                      ? 'bg-white/[0.09] text-zinc-50'
-                      : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'
-                  }`}
-                >
-                  <Icon
-                    className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-amber-400' : 'text-zinc-500'}`}
-                    aria-hidden="true"
+        <nav aria-label="Điều hướng chính" className="flex-1 space-y-5 overflow-y-auto px-2">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.title}>
+              <p className="mb-1 hidden px-3 text-[11px] font-medium text-zinc-500 md:block">{group.title}</p>
+              <div className="space-y-0.5">
+                {group.items.map((item) => (
+                  <NavButton
+                    key={item.key}
+                    item={item}
+                    active={activeTab === item.key}
+                    onClick={() => go(item.key)}
+                    badge={item.key === 'feed' ? <span className="hidden md:inline-flex">{feedBadge}</span> : undefined}
                   />
-                  <span>{label}</span>
-                  {active && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-3 -bottom-[11px] hidden h-[2px] rounded-full bg-amber-400 md:block"
-                    />
-                  )}
-                </button>
-              )
-            })}
-          </nav>
+                ))}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        <div className="border-t border-white/[0.06] p-2">
+          <NavButton
+            item={{ key: 'settings', label: 'Cài đặt', hint: 'Cookie, AI, xuất video', icon: Settings }}
+            active={activeTab === 'settings'}
+            onClick={() => go('settings')}
+          />
         </div>
-      </header>
-      <UpdateBanner />
-      {activeTab !== 'settings' && <LegacyNotice onOpen={() => setActiveTab('settings')} />}
+      </aside>
 
-      {/* Main Content */}
-      <main className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
-        {activeTab === 'find' && <FindPage onOpenEditor={handleOpenEditor} />}
-        {activeTab === 'series' && <SeriesPage />}
-        {activeTab === 'channels' && (
-          <ChannelsPage
-            onOpenSettings={() => setActiveTab('settings')}
-            onOpenFeed={handleOpenFeed}
-            onOpenEditor={handleOpenEditor}
-          />
-        )}
+      <div className="min-w-0 flex-1">
+        <UpdateBanner />
+        {activeTab !== 'settings' && <LegacyNotice onOpen={() => setActiveTab('settings')} />}
 
-        {activeTab === 'feed' && (
-          <FeedPage
-            initialChannelId={feedChannelId}
-            onOpenEditor={handleOpenEditor}
-          />
-        )}
-
-        {activeTab === 'editor' && (
-          <EditorPage
-            videoId={selectedVideoId}
-            onSelectVideo={setSelectedVideoId}
-            onBackToFeed={() => setActiveTab('feed')}
-          />
-        )}
-
-        {activeTab === 'settings' && <SettingsPage />}
-      </main>
+        <main className="mx-auto w-full max-w-[1360px] px-4 py-6 sm:px-6 lg:px-8">
+          {activeTab === 'find' && <FindPage onOpenEditor={handleOpenEditor} />}
+          {activeTab === 'series' && <SeriesPage />}
+          {activeTab === 'channels' && (
+            <ChannelsPage
+              onOpenSettings={() => setActiveTab('settings')}
+              onOpenFeed={handleOpenFeed}
+              onOpenEditor={handleOpenEditor}
+            />
+          )}
+          {activeTab === 'feed' && <FeedPage initialChannelId={feedChannelId} onOpenEditor={handleOpenEditor} />}
+          {activeTab === 'editor' && (
+            <EditorPage
+              videoId={selectedVideoId}
+              onSelectVideo={setSelectedVideoId}
+              onBackToFeed={() => setActiveTab('feed')}
+            />
+          )}
+          {activeTab === 'settings' && <SettingsPage />}
+        </main>
+      </div>
     </div>
   )
 }
