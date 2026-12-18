@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { AlertTriangle, Download, FolderOpen, Heart, Loader2, Music2, Play, ShieldAlert, X } from 'lucide-react'
 import { api, formatDuration, formatLikes } from '../api'
-import type { MusicAi, MusicFilter, MusicItem, MusicStatus } from '../api'
+import type { MusicFilter, MusicItem, MusicStatus } from '../api'
 
 const FIELD =
   'w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none'
@@ -37,7 +37,6 @@ const STATE: Record<MusicItem['status'], { label: string; tone: string } | null>
 export function MusicPage() {
   const [status, setStatus] = useState<MusicStatus | null>(null)
   const [filter, setFilter] = useState<MusicFilter | null>(null)
-  const [ai, setAi] = useState<MusicAi>('all')
   const [showDownloaded, setShowDownloaded] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [names, setNames] = useState<Record<string, string>>({})
@@ -48,11 +47,11 @@ export function MusicPage() {
   const fail = (err: unknown, fallback: string) => setError(err instanceof Error ? err.message : fallback)
 
   const load = useCallback(async () => {
-    const s = await api.getMusic(showDownloaded, ai)
+    const s = await api.getMusic(showDownloaded)
     setStatus(s)
     setFilter((f) => f ?? s.filter)
     return s
-  }, [showDownloaded, ai])
+  }, [showDownloaded])
 
   useEffect(() => {
     load().catch((err) => fail(err, 'Không thể tải trang Nhạc Trung.'))
@@ -274,23 +273,7 @@ export function MusicPage() {
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        {(
-          [
-            ['all', 'Tất cả'],
-            ['no', 'Không AI'],
-            ['only', 'Chỉ AI'],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setAi(key)}
-            className={`${CHIP} ${ai === key ? 'border-amber-400/70 bg-amber-400/15 text-amber-200' : 'border-white/[0.1] text-zinc-300 hover:bg-white/[0.05]'}`}
-          >
-            {label}
-          </button>
-        ))}
-        <label className="ml-2 inline-flex items-center gap-2 text-xs text-zinc-300">
+        <label className="inline-flex items-center gap-2 text-xs text-zinc-300">
           <input type="checkbox" checked={showDownloaded} onChange={(e) => setShowDownloaded(e.target.checked)} />
           Hiện cả video đã tải
         </label>
@@ -335,7 +318,6 @@ export function MusicPage() {
                     />
                   </label>
                   <div className="absolute right-1.5 top-1.5 flex gap-1">
-                    {item.ai && <span className="rounded bg-sky-500/85 px-1.5 py-0.5 text-[11px] font-semibold text-white">AI</span>}
                     <span className="rounded bg-black/65 px-1.5 py-0.5 text-[11px] font-semibold text-white">
                       {resolutionLabel(item.width, item.height)}
                     </span>

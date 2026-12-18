@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from backend.config import export_dir
 from backend.models import DouyinVideoMeta
-from backend.music import is_ai, music_name, safe_filename, unique_path
+from backend.music import music_name, safe_filename, unique_path
 from backend.pipeline.video import _probe_video_dimensions, pad_to_landscape
 from backend.providers.douyin.base import DouyinVerificationRequired
 
@@ -40,7 +40,6 @@ class MusicItem(BaseModel):
     width: int
     height: int
     create_time: int
-    ai: bool
     landscape: bool
     status: str
     path: str = ""
@@ -94,19 +93,18 @@ class MusicService:
         return MusicItem(
             douyin_id=row["douyin_id"], name=row["name"], title=meta.title, author=meta.author,
             cover_url=meta.cover_url, likes=meta.like_count, duration_sec=meta.duration_sec,
-            width=width, height=height, create_time=meta.create_time, ai=is_ai(meta),
+            width=width, height=height, create_time=meta.create_time,
             landscape=width > height > 0, status=row["status"], path=row["path"], error=row["error"],
         )
 
-    def status(self, show_downloaded: bool = False, ai: Literal["all", "no", "only"] = "all") -> MusicStatus:
+    def status(self, show_downloaded: bool = False) -> MusicStatus:
         flt = self.filter()
         rows = self._rows()
         # Results from earlier runs follow today's filter: too old by now, or the filter got stricter.
         rows = [r for r in rows if r["status"] not in ("new", "error")
                 or self._reject(DouyinVideoMeta.model_validate_json(r["meta"]), flt) is None]
         items = [self._item(r) for r in rows]
-        items = [i for i in items if (show_downloaded or i.status != "done")
-                 and (ai == "all" or i.ai == (ai == "only"))]
+        items = [i for i in items if show_downloaded or i.status != "done"]
         items.sort(key=lambda i: (not i.landscape, -i.likes))
         state = self.studio.store.state()
         return MusicStatus(

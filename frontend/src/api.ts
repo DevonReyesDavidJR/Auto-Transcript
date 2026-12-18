@@ -286,7 +286,6 @@ export interface MusicItem {
   width: number
   height: number
   create_time: number
-  ai: boolean
   landscape: boolean
   status: 'new' | 'queued' | 'downloading' | 'converting' | 'done' | 'error'
   path: string
@@ -303,7 +302,6 @@ export interface MusicStatus {
   folder: string
 }
 
-export type MusicAi = 'all' | 'no' | 'only'
 
 export const api = {
   // Channels
@@ -415,8 +413,8 @@ export const api = {
     request<{ keywords: string }>('/api/find/translate', { method: 'POST', body: JSON.stringify({ text }) }),
 
   // Nhạc Trung
-  getMusic: (showDownloaded: boolean, ai: MusicAi) =>
-    request<MusicStatus>(`/api/music?show_downloaded=${showDownloaded}&ai=${ai}`),
+  getMusic: (showDownloaded: boolean) =>
+    request<MusicStatus>(`/api/music?show_downloaded=${showDownloaded}`),
   saveMusic: (filter: MusicFilter) =>
     request<MusicStatus>('/api/music', { method: 'PUT', body: JSON.stringify(filter) }),
   runMusic: (interactive: boolean) =>

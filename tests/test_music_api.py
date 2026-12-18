@@ -7,7 +7,7 @@ from backend.music_service import MusicFilter, MusicItem, MusicStatus
 
 def item(**kw):
     base = dict(douyin_id="1", name="周深 - 大鱼", title="t", author="a", cover_url="", likes=1, duration_sec=60,
-                width=1920, height=1080, create_time=0, ai=False, landscape=True, status="new")
+                width=1920, height=1080, create_time=0, landscape=True, status="new")
     return MusicItem(**{**base, **kw})
 
 
@@ -20,8 +20,8 @@ class Fake:
         self.scanning = False
         self.opened = []
 
-    def status(self, show_downloaded=False, ai="all"):
-        self.calls.append(("status", show_downloaded, ai))
+    def status(self, show_downloaded=False):
+        self.calls.append(("status", show_downloaded))
         return MusicStatus(filter=self.flt, scanning=self.scanning, downloading=False, message="", 
                            needs_verification=False, items=[item()], folder=self.folder)
 
@@ -51,9 +51,9 @@ def client(fake):
 
 def test_status_passes_filters():
     fake = Fake()
-    r = client(fake).get("/api/music", params={"show_downloaded": "true", "ai": "only"})
+    r = client(fake).get("/api/music", params={"show_downloaded": "true"})
     assert r.status_code == 200 and r.json()["items"][0]["name"] == "周深 - 大鱼"
-    assert fake.calls[-1] == ("status", True, "only")
+    assert fake.calls[-1] == ("status", True)
 
 
 def test_save_filter():

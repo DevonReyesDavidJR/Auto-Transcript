@@ -179,3 +179,9 @@ The user chose 1, then 2.
 - How publish-time/sort filters are passed to Douyin's search, after checking the live page.
 - Exact FFmpeg settings for the 16:9 conversion and the "AI" detection words beyond those above.
 - Card layout details, within the existing design language.
+
+## Change after phase 1 (2026-12-18)
+
+The user asked for no AI label. The AI badge, the `AI歌曲 - ` / `AI翻唱 - ` name prefix and the
+Tất cả / Không AI / Chỉ AI filter are gone. The AI keywords stay in the default list, so AI music is
+still found; it is named like any other song.

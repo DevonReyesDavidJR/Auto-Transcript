@@ -108,12 +108,11 @@ def test_edited_name_survives_a_new_run(tmp_path):
     assert svc.status().items[0].name == "我的名字"
 
 
-def test_ai_filter(tmp_path):
-    svc = service(tmp_path, Source({"AI翻唱": [meta(1, title="AI孙燕姿翻唱", music="晴天", singer="孙燕姿"), meta(2)]}))
+def test_ai_music_is_listed_without_a_label(tmp_path):
+    svc = service(tmp_path, Source({"AI翻唱": [meta(1, title="AI孙燕姿翻唱", music="晴天", singer="孙燕姿")]}))
     svc.run()
-    assert [i.douyin_id for i in svc.status(ai="only").items] == ["1"]
-    assert [i.douyin_id for i in svc.status(ai="no").items] == ["2"]
-    assert svc.status(ai="only").items[0].name == "AI翻唱 - 孙燕姿 - 晴天"
+    item = svc.status().items[0]
+    assert item.name == "孙燕姿 - 晴天" and "ai" not in item.model_dump()
 
 
 def test_download_moves_landscape_and_pads_portrait(tmp_path, monkeypatch):

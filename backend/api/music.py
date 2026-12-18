@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel, Field
@@ -25,8 +24,8 @@ def music_routes(service, open_folder):
     router = APIRouter(prefix="/api/music")
 
     @router.get("", response_model=MusicStatus)
-    def status(show_downloaded: bool = False, ai: Literal["all", "no", "only"] = "all"):
-        return service.status(show_downloaded=show_downloaded, ai=ai)
+    def status(show_downloaded: bool = False):
+        return service.status(show_downloaded=show_downloaded)
 
     @router.put("", response_model=MusicStatus)
     def save(payload: MusicFilter):
