@@ -3,7 +3,9 @@ import { Download } from 'lucide-react'
 import { api, RELEASES_URL } from '../api'
 import type { UpdateStatus } from '../api'
 
-const IDLE_POLL_MS = 30 * 60 * 1000
+// Reading the server's state is cheap (it checks GitHub itself every few hours), so look often.
+const IDLE_POLL_MS = 2 * 60 * 1000
+export const UPDATE_EVENT = 'update-status'
 const BUSY_POLL_MS = 2000
 const BUSY = new Set(['downloading', 'waiting', 'installing'])
 const LOCKED = new Set(['waiting', 'installing'])
@@ -32,7 +34,9 @@ export function UpdateBanner() {
 
   const load = useCallback(async () => {
     try {
-      setStatus(await api.getUpdate())
+      const fresh = await api.getUpdate()
+      setStatus(fresh)
+      window.dispatchEvent(new CustomEvent(UPDATE_EVENT, { detail: fresh }))
     } catch {
       // No banner when the check itself fails; Settings shows why.
     }
@@ -40,6 +44,10 @@ export function UpdateBanner() {
 
   useEffect(() => {
     void load()
+    // Settings' check reports here at once, so the bar appears without waiting for the next poll.
+    const onStatus = (e: Event) => setStatus((e as CustomEvent<UpdateStatus>).detail)
+    window.addEventListener(UPDATE_EVENT, onStatus)
+    return () => window.removeEventListener(UPDATE_EVENT, onStatus)
   }, [load])
 
   const busy = status ? BUSY.has(status.state) : false
@@ -60,7 +68,7 @@ export function UpdateBanner() {
   }
 
   return (
-    <div role="status" className="border-b border-amber-400/30 bg-amber-950/60">
+    <div role="status" className="sticky top-0 z-30 border-b border-amber-400/30 bg-amber-950/95 backdrop-blur">
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center gap-3 px-4 py-2.5 sm:px-6 lg:px-8">
         <Download className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
         <p className="text-sm font-medium text-amber-50">{headline(status)}</p>
@@ -97,12 +105,33 @@ export function UpdateBanner() {
             </a>
           )}
         </div>
+        {status.state === 'downloading' && <DownloadBar progress={status.progress} />}
         {showNotes && (
           <pre className="w-full whitespace-pre-wrap rounded-lg bg-black/30 p-3 font-sans text-sm text-amber-50/90">
             {status.notes}
           </pre>
         )}
       </div>
+    </div>
+  )
+}
+
+/** How much of the new version is downloaded, as a bar. */
+export function DownloadBar({ progress }: { progress: number }) {
+  const pct = Math.max(0, Math.min(100, Math.round(progress * 100)))
+  return (
+    <div
+      role="progressbar"
+      aria-label="Tải bản mới"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct}
+      className="h-1.5 w-full overflow-hidden rounded-full bg-black/40"
+    >
+      <div
+        className="h-full rounded-full bg-amber-400 transition-[width] duration-500 motion-reduce:transition-none"
+        style={{ width: `${Math.max(2, pct)}%` }}
+      />
     </div>
   )
 }

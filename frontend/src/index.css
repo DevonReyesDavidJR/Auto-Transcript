@@ -117,7 +117,8 @@
   body {
     margin: 0;
     padding: 0;
-    overflow-x: hidden;
+    /* clip, not hidden: hidden makes body a scroll box and the sidebar and update bar stop sticking */
+    overflow-x: clip;
     background-color: var(--color-canvas);
     color: var(--color-zinc-100);
     font-family: var(--font-sans);
