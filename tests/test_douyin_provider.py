@@ -140,11 +140,22 @@ def test_cookie_provider_download_video_falls_back_to_yt_dlp(tmp_path: Path):
         assert cmd[0] == "yt-dlp"
         dest.write_bytes(b"fake-mp4-bytes")
 
-    with patch("backend.providers.douyin.cookie_provider.subprocess.run", side_effect=fake_run) as mock_run:
+    with patch("backend.providers.douyin.cookie_provider.subprocess.run", side_effect=fake_run) as mock_run, \
+            patch("backend.providers.douyin.cookie_provider.shutil.which", return_value="/usr/bin/yt-dlp"):
         result = provider.download_video(meta, dest)
         assert result == dest
         assert dest.read_bytes() == b"fake-mp4-bytes"
         assert mock_run.called
+
+
+def test_without_yt_dlp_the_error_says_douyin_refused(tmp_path: Path):
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(403)))
+    provider = CookieDouyinProvider(cookie="sessionid=abc", client=client)
+    meta = DouyinVideoMeta(douyin_id="7", title="", like_count=0, duration_sec=5, video_url="https://cdn.example/x")
+    with patch.object(provider, "fetch_single_video", side_effect=DouyinFetchError("gone")), \
+            patch("backend.providers.douyin.cookie_provider.shutil.which", return_value=None), \
+            pytest.raises(DouyinFetchError, match="Douyin từ chối"):
+        provider.download_video(meta, tmp_path / "v.mp4")
 
 
 def test_api_provider_fetch_channel_unwraps_data_and_filters():

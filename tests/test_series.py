@@ -72,7 +72,7 @@ def test_clean_download(tmp_path, monkeypatch):
                 streams=[dict(url="https://example.org/dirty", width=4000, height=3000, watermark=True),
                          dict(url="https://example.org/clean", width=1080, height=1920)]))
 
-    def save(client, url, headers, dest):
+    def save(client, url, headers, dest, **kw):
         assert url == "https://example.org/clean"
         dest.write_bytes(b"saved")
         return True
