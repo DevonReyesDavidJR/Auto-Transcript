@@ -15,6 +15,7 @@ from backend.models import DouyinVideoMeta
 from backend.music import first_link, music_name, safe_filename, unique_path
 from backend.pipeline.video import _probe_video_dimensions, pad_to_landscape
 from backend.providers.douyin import get_douyin_provider
+from backend.providers.douyin.base import DouyinFetchError
 from backend.providers.douyin.base import DouyinVerificationRequired
 
 DEFAULT_KEYWORDS = ["现场", "演唱会", "live现场", "翻唱现场", "乐队现场", "音乐节", "热歌", "新歌", "AI翻唱", "AI歌曲", "AI音乐"]
@@ -245,7 +246,16 @@ class MusicService:
             def progress(done: int, total: int, speed: float) -> None:
                 self._progress[douyin_id] = (done, total, speed)
 
-            self.provider().download_video(meta, raw, on_progress=progress)
+            try:
+                self.provider().download_video(meta, raw, on_progress=progress)
+            except DouyinFetchError:
+                # Douyin refused both the found link and a fresh one: fetch it the way Series does,
+                # through the signed-in browser, which also picks the sharpest clean stream.
+                try:
+                    self.studio.source(False).download(douyin_id, raw, on_progress=progress)
+                except Exception as exc:
+                    raise DouyinFetchError(
+                        f"Douyin từ chối link tải video. Tải qua trình duyệt cũng lỗi: {exc}") from exc
             self._progress.pop(douyin_id, None)
             width, height = _probe_video_dimensions(raw)
             if not width > height:

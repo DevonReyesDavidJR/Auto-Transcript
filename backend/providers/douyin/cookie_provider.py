@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import os
 import re
+import shutil
 import subprocess
 from threading import Lock
 from time import monotonic
@@ -646,6 +647,8 @@ def download_direct_stream(
 
 def download_with_yt_dlp(url: str, dest_path: Path, cookie: str = "") -> Path:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
+    if shutil.which("yt-dlp") is None:  # not bundled with the app: say what really failed
+        raise DouyinFetchError("Douyin từ chối cả link đã lưu và link mới của video này.")
     cmd = [
         "yt-dlp",
         "--no-playlist",

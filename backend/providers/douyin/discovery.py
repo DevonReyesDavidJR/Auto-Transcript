@@ -512,7 +512,7 @@ class Discovery:
             return numbered(mix_id, paginate(lambda cursor: source.get(
                 "mix/posts", mix_id=mix_id, include_raw=True, **({"cursor": cursor} if cursor else {}))))
 
-    def download(self, douyin_id: str, dest: Path) -> DouyinVideoMeta:
+    def download(self, douyin_id: str, dest: Path, on_progress=None) -> DouyinVideoMeta:
         if not douyin_id.isdecimal():
             raise ValueError("Mã video Douyin không hợp lệ")
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -542,7 +542,7 @@ class Discovery:
                 with httpx.Client(timeout=90) as client:
                     for stream in clean:
                         for url in dict.fromkeys([stream["url"], *stream.get("urls", [])]):
-                            if clean_url(url) and download_direct_stream(client, url, headers, temp):
+                            if clean_url(url) and download_direct_stream(client, url, headers, temp, on_progress=on_progress):
                                 temp.replace(dest)
                                 return meta.model_copy(update={"video_url": url})
                 raise DouyinFetchError("Không tải được luồng video sạch")

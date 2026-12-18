@@ -262,3 +262,46 @@ def test_download_progress_is_shown_on_the_card(tmp_path, monkeypatch):
     assert seen == [("downloading", 50_000_000, 200_000_000, 12_500_000.0)]
     done = svc.status(show_downloaded=True).items[0]
     assert done.status == "done" and done.total_bytes == 0
+
+
+class Refused(Source):
+    """Douyin refuses the cookie downloader's links; the browser (Series' downloader) still works."""
+
+    def __init__(self, found, browser_fails=False):
+        super().__init__(found)
+        self.browser_fails, self.browser = browser_fails, []
+
+    def download_video(self, meta, dest, on_progress=None):
+        from backend.providers.douyin.base import DouyinFetchError
+        raise DouyinFetchError("yt-dlp fallback failed for x: [Errno 2] No such file or directory: 'yt-dlp'")
+
+    def download(self, douyin_id, dest, on_progress=None):
+        from backend.providers.douyin.base import DouyinFetchError
+        self.browser.append(douyin_id)
+        if self.browser_fails:
+            raise DouyinFetchError("Không có luồng video sạch")
+        on_progress(5, 10, 1.0)
+        dest.write_bytes(b"browser-" + douyin_id.encode())
+
+
+def test_a_refused_download_is_fetched_through_the_browser(tmp_path, monkeypatch):
+    import backend.music_service as ms
+
+    monkeypatch.setattr(ms, "_probe_video_dimensions", lambda p: (3840, 2160))
+    src = Refused({"现场": [meta(1)]})
+    svc = service(tmp_path, src)
+    svc.run()
+    svc.download(["1"], {})
+    item = svc.status(show_downloaded=True).items[0]
+    assert src.browser == ["1"] and item.status == "done"
+    assert Path(item.path).read_bytes() == b"browser-1"
+
+
+def test_when_both_downloaders_fail_the_card_says_why_without_yt_dlp(tmp_path, monkeypatch):
+    src = Refused({"现场": [meta(1)]}, browser_fails=True)
+    svc = service(tmp_path, src)
+    svc.run()
+    svc.download(["1"], {})
+    item = svc.status(show_downloaded=True).items[0]
+    assert item.status == "error" and "yt-dlp" not in item.error
+    assert "Douyin từ chối" in item.error and "Không có luồng video sạch" in item.error
