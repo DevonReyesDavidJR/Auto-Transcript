@@ -147,13 +147,18 @@ class PipelineOrchestrator:
             title = title[:101].rsplit(" ", 1)[0][:100]
         self.db.set_thai_title(video.id, title)
 
+    def _export_folder(self, video, settings: AppSettings) -> Path:
+        """Thai exports at the top of the export folder; English films (Phim lẻ) in its Phim folder."""
+        folder = export_dir(self.paths, settings)
+        return folder / "Phim" if video.subtitle_lang == "en" else folder
+
     def _output_stem(self, video_id: int) -> str:
         """Name exports after the Thai title, which YouTube prefills from the file name."""
         video = self.db.get_video(video_id)
         stem = re.sub(r'[/\\:*?"<>|\s\x00-\x1f]+', " ", video.th_title).strip(" .")
         if not stem:
             return f"{video.douyin_id}_{LANG_SUFFIX[video.subtitle_lang]}"
-        target = export_dir(self.paths, self.db.get_settings()) / f"{stem}.mp4"
+        target = self._export_folder(video, self.db.get_settings()) / f"{stem}.mp4"
         if target.exists() and str(target) != video.output_path:
             return f"{stem} {video.douyin_id}"
         return stem
@@ -560,7 +565,8 @@ class PipelineOrchestrator:
                 self._ensure_thai_title(video, settings)
                 stem = self._output_stem(video_id)
             # Series files stay in the app's folder, where the series worker looks for them.
-            output_mp4 = (self.paths.outputs_dir if automatic else export_dir(self.paths, settings)) / f"{stem}.mp4"
+            output_mp4 = (self.paths.outputs_dir if automatic else self._export_folder(video, settings)) / f"{stem}.mp4"
+            output_mp4.parent.mkdir(parents=True, exist_ok=True)
             render_shorts_video(
                 raw_video=raw_path,
                 segments=segments,

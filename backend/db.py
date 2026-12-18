@@ -299,6 +299,11 @@ class Database:
             row = conn.execute("SELECT subtitle_lang FROM videos WHERE douyin_id = ?", (douyin_id,)).fetchone()
         return row["subtitle_lang"] if row else None
 
+    def in_library(self) -> set[str]:
+        """Douyin ids of the videos in Kho video now (deleted ones left out), in any language."""
+        with self._connect() as conn:
+            return {r[0] for r in conn.execute(f"SELECT douyin_id FROM videos WHERE {_NOT_DELETED}")}
+
     def list_videos(
         self,
         channel_id: int | None = None,

@@ -135,3 +135,14 @@ def test_paste_route(tmp_path):
     c.app.include_router(film_routes(svc))
     assert c.post("/api/films/link", json={"url": "https://v.douyin.com/x/"}).json()["added"] == ["5"]
     assert c.post("/api/films/link", json={"url": "abc"}).status_code == 400
+
+
+def test_added_means_in_kho_video_now(tmp_path):
+    db, svc = service(tmp_path, {"AI短剧": [meta(1), meta(2), meta(3)]})
+    db.upsert_video(meta(1))  # already in Kho video in Thai, from another page
+    gone = db.upsert_video(meta(2), lang="en")
+    db.delete_video(gone)  # deleted from Kho video: a fresh card again
+    svc.run()
+    assert sorted(i.douyin_id for i in svc.status().items) == ["2", "3"]
+    assert {i.douyin_id: i.added for i in svc.status(show_added=True).items} == {"1": True, "2": False, "3": False}
+    assert "1 đã đưa vào Kho video" in svc.status().message

@@ -53,7 +53,7 @@ def test_thai_video_still_calls_the_translator_the_old_way(tmp_path, monkeypatch
     assert orchestrator.PipelineOrchestrator(db, paths).ensure_title(vid) == "อร่อย"
 
 
-def _render(tmp_path, monkeypatch, text):
+def _render(tmp_path, monkeypatch, text, automatic=True):
     paths, db, vid = _english_video(tmp_path)
     raw = paths.raw_dir / "input.mp4"
     raw.touch()
@@ -74,7 +74,7 @@ def _render(tmp_path, monkeypatch, text):
     monkeypatch.setattr(orchestrator, "render_shorts_video", render)
     monkeypatch.setattr(orchestrator, "scan_screen", lambda *a, **k: ([], []))
     job = db.create_job(vid, "render")
-    orchestrator.PipelineOrchestrator(db, paths).render_video(vid, job, automatic=True)
+    orchestrator.PipelineOrchestrator(db, paths).render_video(vid, job, automatic=automatic)
     assert db.get_job(job).status == "completed", db.get_job(job).error
     return paths, render, drawn
 
@@ -101,3 +101,9 @@ def test_judge_prompt_for_english_is_a_film():
     assert "Thai" not in prompt_for("en") and "film" in prompt_for("en")
     assert prompt_for("th") == PROMPT
     assert VisionJudge("http://x", "m", lang="en").prompt == prompt_for("en")
+
+
+def test_a_film_exported_by_hand_goes_to_the_phim_folder(tmp_path, monkeypatch):
+    paths, render, _ = _render(tmp_path, monkeypatch, "Don't go", automatic=False)
+    out = render.call_args.kwargs["output_mp4"]
+    assert out.parent.name == "Phim" and out.name == "Don't go.mp4" and out.parent.is_dir()

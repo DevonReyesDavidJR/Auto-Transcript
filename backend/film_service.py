@@ -83,9 +83,10 @@ class FilmService:
     def status(self, show_added: bool = False) -> FilmStatus:
         flt = self.filter()
         items = []
+        library = self.db.in_library()  # "added" means in Kho video now, whichever page put it there
         for row in self._rows():
             meta = DouyinVideoMeta.model_validate_json(row["meta"])
-            added = bool(row["added"])
+            added = meta.douyin_id in library
             if (added and not show_added) or (not added and self._reject(meta, flt)):
                 continue
             items.append(FilmItem(
@@ -124,7 +125,7 @@ class FilmService:
     def _keep(self, found: dict[str, list[DouyinVideoMeta]], flt: FilmFilter) -> str:
         counts = {"old": 0, "likes": 0, "length": 0}
         added = kept = 0
-        known = {r["douyin_id"]: r["added"] for r in self._rows()}
+        library = self.db.in_library()
         seen: set[str] = set()
         with self.db._connect() as conn:
             for keyword, metas in found.items():
@@ -135,10 +136,11 @@ class FilmService:
                     reason = self._reject(meta, flt)
                     if reason:
                         counts[reason] += 1
-                    elif known.get(meta.douyin_id):
-                        added += 1
                     else:
-                        kept += 1
+                        if meta.douyin_id in library:
+                            added += 1
+                        else:
+                            kept += 1
                         conn.execute("""
                             INSERT INTO film_videos(douyin_id, meta, keyword, found_at) VALUES (?,?,?,?)
                             ON CONFLICT(douyin_id) DO UPDATE SET meta=excluded.meta""",
