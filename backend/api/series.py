@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 class Scan(BaseModel):
     seed: str = Field("", pattern=r"^[0-9]{0,25}$")
+    link: str = Field("", max_length=2000)  # a pasted episode link, resolved in the background
     interactive: bool = False
 
 
@@ -62,7 +63,7 @@ def routes(studio: Studio, prefix: str = "/api/series"):
 
     @router.post("/discover")
     def discover(body: Scan, tasks: BackgroundTasks):
-        tasks.add_task(studio.discover, body.interactive, body.seed)
+        tasks.add_task(studio.discover, body.interactive, body.seed, link=body.link)
         return {"queued": True}
 
     @router.post("/{mix}/sync")

@@ -7,7 +7,7 @@ import time
 
 from backend.files import place
 from backend.models import Segment
-from backend.music import safe_filename, unique_path
+from backend.music import first_link, safe_filename, unique_path
 from backend.series import LOCAL, LOCAL_EN, SeriesStore
 
 # The English line's own switch, messages and schedule. Per-video checkpoints (source_<id>,
@@ -90,7 +90,18 @@ class Studio:
                     title = ""
                 self.store.rename(item["mix_id"], title or item["title"])
 
-    def discover(self, interactive=False, seed="", mix=""):
+    def resolve(self, link):
+        """The video id behind a pasted episode link; a short v.douyin.com link is asked of Douyin."""
+        from backend.providers.douyin import get_douyin_provider
+
+        return get_douyin_provider(self.db.get_settings()).fetch_single_video(link).douyin_id
+
+    def _seed_from(self, text):
+        link = first_link(text)
+        found = re.search(r"/video/(\d+)", link)
+        return found.group(1) if found else self.resolve(link)
+
+    def discover(self, interactive=False, seed="", mix="", link=""):
         with self.store.lock(self._lock("discovery")) as acquired:
             if not acquired:
                 return
@@ -105,6 +116,8 @@ class Studio:
                     self.store.sync(mix, items)
                     message = f"Đã đối chiếu {len(items)} tập."
                 else:
+                    if link and not seed:
+                        seed = self._seed_from(link)
                     if not seed and self.lang == "en":
                         raise ValueError("Dán link một tập phim để tìm bộ.")
                     if not seed:

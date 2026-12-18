@@ -42,3 +42,22 @@ def test_run_switch_is_per_line(tmp_path):
     assert c.post("/api/films/series/run", json={"enabled": True}).json()["enabled"] is True
     assert c.get("/api/series").json()["enabled"] is False
     assert en.get("enabled") == "1" and th.get("enabled") == ""
+
+
+def test_discover_from_a_pasted_episode_link(tmp_path):
+    c, th, en = client(tmp_path)
+    seen = []
+
+    class Seeds(Source):
+        def discover(self, seed):
+            seen.append(seed)
+            return self.mixes
+
+    use(en, Seeds([mix(2)]))
+    en.resolve = lambda link: "777"  # a short v.douyin.com link is resolved through Douyin
+    text = "7.1 复制打开抖音 https://www.douyin.com/video/7412345 霸道总裁"
+    assert c.post("/api/films/series/discover", json={"link": text}).status_code == 200
+    assert c.post("/api/films/series/discover", json={"link": "https://v.douyin.com/abc/"}).status_code == 200
+    assert seen == ["7412345", "777"]
+    assert c.post("/api/films/series/discover", json={"link": "không có link"}).status_code == 200
+    assert "Không thấy link Douyin" in c.get("/api/films/series").json()["scan_message"]
