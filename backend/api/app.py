@@ -18,6 +18,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.find import find_routes, find_worker
+from backend.api.films import film_routes
 from backend.api.music import music_routes
 from backend.api.series import routes, worker
 from backend.auto_edit import auto_edit_worker
@@ -211,6 +212,9 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
     from backend.music_service import MusicService
 
     music = MusicService(db, paths, studio, orchestrator.queue)
+    from backend.film_service import FilmService
+
+    film_search = FilmService(db, studio)  # Phim lẻ
     install_root = os.environ.get("DOUYIN_THAI_ROOT")
     app_bundle = os.environ.get("DOUYIN_THAI_APP_BUNDLE")
 
@@ -220,7 +224,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         if db.has_active_jobs() or finder._lock.locked():
             return True
         music_now = music.status()
-        if music_now.scanning or music_now.downloading:
+        if music_now.scanning or music_now.downloading or film_search._run_lock.locked():
             return True
         with studio.store.lock("worker") as idle:  # shared by Series and Phim bộ
             return not idle
@@ -300,6 +304,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
     app.include_router(routes(films, prefix="/api/films/series"))
     app.include_router(find_routes(finder))
     app.include_router(music_routes(music, open_folder=_show_folder))
+    app.include_router(film_routes(film_search))
     app.state.studio = studio
     app.state.paths = paths
     app.state.db = db
