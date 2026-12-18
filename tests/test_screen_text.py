@@ -241,3 +241,42 @@ def test_ocr_uses_the_graphics_card_on_windows_only_when_it_is_faster(monkeypatc
     screen_text._engine.cache_clear()
     assert screen_text._engine().dml is False
     screen_text._engine.cache_clear()
+
+
+def test_unchanged_frames_are_read_once_and_a_new_subtitle_is_read_again(tmp_path, monkeypatch):
+    import numpy as np
+    from PIL import Image, ImageDraw
+    import backend.pipeline.screen_text as st
+
+    rng = np.random.default_rng(1)
+    base = Image.fromarray(rng.integers(40, 200, (1280, 720, 3), dtype=np.uint8))
+
+    def frame(name, subtitle=None, noise=0):
+        img = base.copy()
+        if noise:  # what JPEG and a still camera add between two frames of the same picture
+            arr = np.asarray(img).astype(int) + rng.integers(-noise, noise + 1, (1280, 720, 3))
+            img = Image.fromarray(arr.clip(0, 255).astype(np.uint8))
+        if subtitle:
+            ImageDraw.Draw(img).rectangle(subtitle, fill="white")
+        path = tmp_path / name
+        img.save(path, quality=90)
+        return path
+
+    paths = [frame("0.jpg"), frame("1.jpg", noise=3), frame("2.jpg", noise=3),
+             frame("3.jpg", subtitle=(300, 1050, 420, 1090)), frame("4.jpg", subtitle=(300, 1050, 420, 1090))]
+    read = []
+    monkeypatch.setattr(st, "read_frame", lambda p: read.append(p.name) or [dict(text=p.name)])
+    frames = st.read_frames(paths)
+    assert read == ["0.jpg", "3.jpg"]
+    assert [f[0]["text"] for f in frames] == ["0.jpg", "0.jpg", "0.jpg", "3.jpg", "3.jpg"]
+    frames[1][0]["text"] = "changed"  # each frame owns its lines
+    assert frames[0][0]["text"] == "0.jpg"
+
+
+def test_frames_that_cannot_be_compared_are_all_read(tmp_path, monkeypatch):
+    import backend.pipeline.screen_text as st
+
+    read = []
+    monkeypatch.setattr(st, "read_frame", lambda p: read.append(p.name) or [])
+    st.read_frames([tmp_path / "a.jpg", tmp_path / "b.jpg"])
+    assert read == ["a.jpg", "b.jpg"]

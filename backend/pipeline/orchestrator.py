@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import logging
 from pathlib import Path
 import re
@@ -22,6 +23,7 @@ from backend.pipeline.subtitles import (
     SubtitlePainter,
 )
 from backend.pipeline.vision_judge import VisionJudge
+from backend.pipeline.work_queue import WorkQueue
 from backend.pipeline.video import (
     _probe_video_dimensions,
     compute_target_dimensions,
@@ -78,9 +80,10 @@ class Stopwatch:
         self._start = self._mark = clock()
         self._laps: list[tuple[str, float]] = []
 
-    def lap(self, name: str) -> None:
+    def lap(self, name: str, skip_under: float = 0) -> None:
         now = self._clock()
-        self._laps.append((name, now - self._mark))
+        if now - self._mark >= skip_under:
+            self._laps.append((name, now - self._mark))
         self._mark = now
 
     def summary(self) -> str:
@@ -102,6 +105,12 @@ class PipelineOrchestrator:
     def __init__(self, db: Database, paths: AppPaths) -> None:
         self.db = db
         self.paths = paths
+        self.queue = WorkQueue()
+
+    def _wait_turn(self, stack: ExitStack, job_id: str, progress: int) -> None:
+        """Holds the job until no other video is in a heavy step (see WorkQueue)."""
+        stack.enter_context(self.queue.turn(job_id, on_wait=lambda ahead: self.db.update_job(
+            job_id, "running", progress, f"Đang chờ {ahead} video khác xong")))
 
     def _check_disk(self, raw_path: Path, duration: float, bytes_per_sec: int = 5_000_000) -> None:
         # Reserve space for stereo PCM stems, intermediate audio and encoded output.
@@ -216,8 +225,10 @@ class PipelineOrchestrator:
             if video is None or not video.raw_path or not Path(video.raw_path).is_file():
                 raise FileNotFoundError("Chưa tải video gốc.")
             self.db.update_video_status(video_id, "preparing")
-            self.db.update_job(job_id, "running", 20, step)
-            self._scan_screen(video_id, Path(video.raw_path), self.db.get_settings())
+            with ExitStack() as stack:
+                self._wait_turn(stack, job_id, 20)
+                self.db.update_job(job_id, "running", 20, step)
+                self._scan_screen(video_id, Path(video.raw_path), self.db.get_settings())
             self.db.update_job(job_id, "completed", 100, "Đã dò xong chữ trên hình" + self._judge_note())
         except Exception as exc:
             self.db.update_job(job_id, "failed", 20, step, error=_job_error(exc))
@@ -246,6 +257,7 @@ class PipelineOrchestrator:
         progress = 0
         step = "Starting prepare job"
         video: Video | None = None
+        stack = ExitStack()
         try:
             self.paths.ensure_dirs()
             video = self.db.get_video(video_id)
@@ -292,6 +304,8 @@ class PipelineOrchestrator:
                     result = douyin.download_video(meta, raw_dest)
                 raw_path = result if isinstance(result, Path) else raw_dest
             watch.lap("tải")
+            self._wait_turn(stack, job_id, 30)
+            watch.lap("chờ", skip_under=1)
 
             if automatic:
                 self._check_disk(raw_path, probe_media_duration(raw_path))
@@ -360,6 +374,8 @@ class PipelineOrchestrator:
             self.db.update_job(job_id, "failed", progress, step, error=_job_error(exc))
             if video is not None:
                 self.db.update_video_status(video_id, "error")
+        finally:
+            stack.close()
 
     def render_video(
         self, video_id: int, job_id: str, *, automatic: bool = False
@@ -375,6 +391,7 @@ class PipelineOrchestrator:
                                f"Đang tạo ảnh phụ đề tiếng Thái: {painted[0]}/{painted[1]}")
 
         painter = SubtitlePainter(on_item=_painted)
+        stack = ExitStack()
         try:
             self.paths.ensure_dirs()
             video = self.db.get_video(video_id)
@@ -403,6 +420,8 @@ class PipelineOrchestrator:
             progress = 15
             step = "Đang tạo ảnh phụ đề tiếng Thái (HarfBuzz)"
             self.db.update_video_status(video_id, "rendering")
+            self._wait_turn(stack, job_id, progress)
+            watch.lap("chờ", skip_under=1)
             self.db.update_job(job_id, "running", progress, step)
 
             work_dir = self.paths.work_dir / str(video_id)
@@ -546,3 +565,4 @@ class PipelineOrchestrator:
                 self.db.update_video_status(video_id, "error")
         finally:
             painter.close()
+            stack.close()
