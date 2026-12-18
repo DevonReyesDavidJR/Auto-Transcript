@@ -18,6 +18,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.find import find_routes, find_worker
+from backend.api.music import music_routes
 from backend.api.series import routes, worker
 from backend.auto_edit import auto_edit_worker
 from backend.automation import Studio
@@ -181,6 +182,20 @@ def _scan_channel_sync(
     }
 
 
+def _show_folder(target: Path, select: bool = False) -> None:
+    """Open a folder in Explorer/Finder; with select, its parent with the file selected."""
+    system = platform.system()
+    if system == "Darwin":
+        subprocess.Popen(["open", "-R", str(target)] if select else ["open", str(target)])
+    elif system == "Windows":
+        if select:
+            subprocess.Popen(["explorer", "/select,", str(target)])
+        else:
+            os.startfile(str(target))  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["xdg-open", str(target.parent if select else target)])
+
+
 def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> FastAPI:
     if data_root is None and os.environ.get("DOUYIN_THAI_DATA_ROOT"):
         data_root = Path(os.environ["DOUYIN_THAI_DATA_ROOT"])
@@ -192,6 +207,9 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
 
     studio = Studio(db, paths, orchestrator)
     finder = Finder(studio)
+    from backend.music_service import MusicService
+
+    music = MusicService(db, paths, studio, orchestrator.queue)
     install_root = os.environ.get("DOUYIN_THAI_ROOT")
     app_bundle = os.environ.get("DOUYIN_THAI_APP_BUNDLE")
 
@@ -199,6 +217,9 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         # A Series episode downloads its source before any job row exists, and sits between its
         # prepare and render jobs; a Find scan has no job row at all.
         if db.has_active_jobs() or finder._lock.locked():
+            return True
+        music_now = music.status()
+        if music_now.scanning or music_now.downloading:
             return True
         with studio.store.lock("worker") as idle:
             return not idle
@@ -275,6 +296,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
     app = FastAPI(title="Douyin-to-Thai Shorts Studio", lifespan=lifespan)
     app.include_router(routes(studio))
     app.include_router(find_routes(finder))
+    app.include_router(music_routes(music, open_folder=_show_folder))
     app.state.studio = studio
     app.state.paths = paths
     app.state.db = db
@@ -702,16 +724,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
             raise HTTPException(status_code=404, detail="Video not found")
         has_file = bool(video.output_path and Path(video.output_path).exists())
         target = Path(video.output_path) if has_file else export_dir(paths, db.get_settings())
-        system = platform.system()
-        if system == "Darwin":
-            subprocess.Popen(["open", "-R", str(target)] if has_file else ["open", str(target)])
-        elif system == "Windows":
-            if has_file:
-                subprocess.Popen(["explorer", "/select,", str(target)])
-            else:
-                os.startfile(str(target))  # type: ignore[attr-defined]
-        else:
-            subprocess.Popen(["xdg-open", str(target.parent if has_file else target)])
+        _show_folder(target, select=has_file)
         return {"opened": True, "path": str(target)}
 
     # --- Jobs ---
