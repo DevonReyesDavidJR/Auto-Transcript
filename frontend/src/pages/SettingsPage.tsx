@@ -15,6 +15,7 @@ import { api } from '../api'
 import type { AppSettings, LegacyLocation, OutputFolder, UpdateStatus, VisionJudgeCheck } from '../api'
 import { PRESET_COLORS, subtitleTextStyle } from '../components/SubtitleStyle'
 import { ComponentsSection } from '../components/ComponentsSection'
+import { DownloadBar, UPDATE_EVENT } from '../components/UpdateBanner'
 
 /** What the preview shows when the colour follows the original captions: a typical yellow Douyin caption. */
 const AUTO_EXAMPLE = '#F7E912'
@@ -695,12 +696,18 @@ function VersionSection() {
 
   useEffect(() => {
     api.getUpdate().then(setStatus).catch(() => undefined)
+    // The bar at the top polls while a download runs; follow it so the progress shows here too.
+    const onStatus = (e: Event) => setStatus((e as CustomEvent<UpdateStatus>).detail)
+    window.addEventListener(UPDATE_EVENT, onStatus)
+    return () => window.removeEventListener(UPDATE_EVENT, onStatus)
   }, [])
 
   async function runCheck() {
     setChecking(true)
     try {
-      setStatus(await api.getUpdate(true))
+      const fresh = await api.getUpdate(true)
+      setStatus(fresh)
+      window.dispatchEvent(new CustomEvent(UPDATE_EVENT, { detail: fresh }))
     } catch (err) {
       setStatus((prev) =>
         prev ? { ...prev, newer: false, message: err instanceof Error ? err.message : 'Không kiểm tra được.' } : prev,
@@ -711,9 +718,25 @@ function VersionSection() {
     }
   }
 
+  const [restarting, setRestarting] = useState(false)
+  const [restartError, setRestartError] = useState('')
+
+  async function restart() {
+    setRestarting(true)
+    setRestartError('')
+    try {
+      const fresh = await api.startUpdate()
+      setStatus(fresh)
+      window.dispatchEvent(new CustomEvent(UPDATE_EVENT, { detail: fresh }))
+    } catch (err) {
+      setRestartError(err instanceof Error ? err.message : 'Không bắt đầu cập nhật được.')
+      setRestarting(false)
+    }
+  }
+
   let result = ''
-  if (checked && status) {
-    if (status.newer) result = status.state === 'ready' ? `Bản ${status.latest} đã tải xong: bấm Khởi động lại ở thanh trên cùng` : `Có bản mới ${status.latest}, đang tải về`
+  if ((checked || status?.state === 'ready' || status?.state === 'downloading') && status) {
+    if (status.newer) result = status.state === 'ready' ? `Bản ${status.latest} đã tải xong` : status.state === 'downloading' ? `Đang tải bản ${status.latest}… ${Math.round(status.progress * 100)}%` : `Có bản mới ${status.latest}`
     else if (status.message) result = status.message
     else result = 'Đã là bản mới nhất'
   }
@@ -736,7 +759,19 @@ function VersionSection() {
             {result}
           </p>
         )}
+        {status?.newer && status.can_install && (status.state === 'ready' || status.state === 'error') && (
+          <button
+            type="button"
+            onClick={restart}
+            disabled={restarting}
+            className="rounded-lg bg-amber-400 px-3 py-2 text-sm font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-60"
+          >
+            {restarting ? 'Đang khởi động lại…' : status.state === 'error' ? 'Thử lại cập nhật' : 'Khởi động lại để cập nhật'}
+          </button>
+        )}
+        {restartError && <p className="text-sm text-rose-300">{restartError}</p>}
       </div>
+      {status?.state === 'downloading' && <DownloadBar progress={status.progress} />}
     </section>
   )
 }
