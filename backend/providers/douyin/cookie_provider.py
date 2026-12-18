@@ -442,11 +442,11 @@ _PARALLEL_PIECE_BYTES = 1024 * 1024  # small pieces, so the faster CDN host ends
 _SLOW_AFTER_SEC = 4.0
 _SLOW_BYTES_PER_SEC = 150_000
 _PARALLEL_WORKERS = 8
-# 4K files run to hundreds of MB, and Douyin's CDN caps each connection: more connections and
-# fewer round trips per megabyte.
+# 4K files run to hundreds of MB, and Douyin's CDN slows each request after a short burst: more
+# connections, and pieces small enough to finish within the burst.
 _BIG_FILE_BYTES = 100_000_000
 _BIG_FILE_WORKERS = 16
-_BIG_FILE_PIECE_BYTES = 4 * 1024 * 1024
+_BIG_FILE_PIECE_BYTES = 1024 * 1024
 
 
 def _download_parallel_ranges(
@@ -524,12 +524,10 @@ def _download_parallel_ranges(
                                                 state["last_report"] = now
                                                 state["last_bytes"] = state["downloaded"]
                                     waited = monotonic() - asked_at
-                                    if (
-                                        mirror_url
-                                        and waited > _SLOW_AFTER_SEC
-                                        and offset - resumed_at < waited * _SLOW_BYTES_PER_SEC
-                                    ):
-                                        break  # this host is crawling, so fetch the rest from the other one
+                                    if waited > _SLOW_AFTER_SEC and offset - resumed_at < waited * _SLOW_BYTES_PER_SEC:
+                                        # Douyin's CDN sends a fast burst, then slows a request to the video's
+                                        # bitrate: ask again for the rest (from the other host when there is one).
+                                        break
                             if offset <= end:
                                 raise httpx.HTTPError(f"Short read, {end + 1 - offset} bytes missing")
                         except httpx.HTTPError:
