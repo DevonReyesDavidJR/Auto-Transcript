@@ -242,3 +242,16 @@ Added mid-run at the user's request: "với mục nhạc và phim cũng thêm m�
 - [ ] **Step 3: Implement**; pasted cards are kept by `status()` even when today's filter rejects them (a `pasted INTEGER DEFAULT 0` column).
 - [ ] **Step 4: Run** the music and film tests, `npx tsc --noEmit`, `npm run build` — Expected: PASS.
 - [ ] **Step 5: Commit** `Nhạc Trung, Phim: paste one video link`.
+
+### Task 9: Nhạc Trung download progress and faster 4K
+
+Added mid-run at the user's request: "Tối ưu đường truyền của tải video nhạc, 4k tải quá lâu, không có status bar theo dõi % cũng như tốc độ".
+
+**Files:**
+- Modify: `backend/douyin/cookie_provider.py`, `backend/music_service.py`, `frontend/src/api.ts`, `frontend/src/pages/MusicPage.tsx`, `frontend/dist`
+- Test: `tests/test_fast_download.py`, `tests/test_music_service.py`
+
+**Interfaces:**
+- Produces: files of 100 MB or more download over 16 connections in 4 MB pieces; `MusicItem.downloaded_bytes`, `total_bytes`, `speed_bps` (in memory, while downloading); a progress bar per card with %, MB/s and MB downloaded/total.
+
+- [ ] **Step 1**: failing tests (big file uses 16 workers and 4 MB pieces; status shows bytes while downloading); **Step 2**: FAIL; **Step 3**: implement; **Step 4**: PASS; **Step 5: Commit**.
