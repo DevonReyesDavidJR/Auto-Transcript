@@ -45,6 +45,9 @@ class MusicItem(BaseModel):
     status: str
     path: str = ""
     error: str = ""
+    downloaded_bytes: int = 0  # while downloading: bytes so far, of total_bytes, at speed_bps
+    total_bytes: int = 0
+    speed_bps: float = 0
 
 
 class MusicStatus(BaseModel):
@@ -64,6 +67,7 @@ class MusicService:
         # The public share page offers many videos only with a watermark.
         self.provider = provider or (lambda: get_douyin_provider(self.db.get_settings()))
         self._run_lock, self._download_lock = Lock(), Lock()
+        self._progress: dict[str, tuple[int, int, float]] = {}  # douyin id -> (bytes, total, bytes/s)
         with self.db._connect() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS music_videos (
@@ -102,6 +106,8 @@ class MusicService:
             cover_url=meta.cover_url, likes=meta.like_count, duration_sec=meta.duration_sec,
             width=width, height=height, create_time=meta.create_time,
             landscape=width > height > 0, status=row["status"], path=row["path"], error=row["error"],
+            **dict(zip(("downloaded_bytes", "total_bytes", "speed_bps"),
+                       self._progress.get(row["douyin_id"], (0, 0, 0.0)))),
         )
 
     def status(self, show_downloaded: bool = False) -> MusicStatus:
@@ -236,7 +242,11 @@ class MusicService:
             work.mkdir(parents=True, exist_ok=True)
             self._set(douyin_id, status="downloading")
             raw = work / f"{douyin_id}.mp4"
-            self.provider().download_video(meta, raw)
+            def progress(done: int, total: int, speed: float) -> None:
+                self._progress[douyin_id] = (done, total, speed)
+
+            self.provider().download_video(meta, raw, on_progress=progress)
+            self._progress.pop(douyin_id, None)
             width, height = _probe_video_dimensions(raw)
             if not width > height:
                 self._set(douyin_id, status="converting")
@@ -262,4 +272,5 @@ class MusicService:
             logging.getLogger(__name__).warning("Music download failed for %s", douyin_id, exc_info=True)
             self._set(douyin_id, status="error", error=str(exc) or type(exc).__name__)
         finally:
+            self._progress.pop(douyin_id, None)
             shutil.rmtree(work, ignore_errors=True)

@@ -239,3 +239,26 @@ def test_a_pasted_link_without_a_link_is_refused(tmp_path):
     import pytest
     with pytest.raises(ValueError, match="link"):
         svc.add_link("không có gì")
+
+
+def test_download_progress_is_shown_on_the_card(tmp_path, monkeypatch):
+    import backend.music_service as ms
+
+    monkeypatch.setattr(ms, "_probe_video_dimensions", lambda p: (1920, 1080))
+    svc = service(tmp_path, Source({"现场": [meta(1)]}))
+    svc.run()
+    seen = []
+
+    class Provider:
+        def download_video(self, m, dest, on_progress=None):
+            on_progress(50_000_000, 200_000_000, 12_500_000.0)
+            item = svc.status().items[0]
+            seen.append((item.status, item.downloaded_bytes, item.total_bytes, item.speed_bps))
+            dest.write_bytes(b"v")
+            return dest
+
+    svc.provider = lambda: Provider()
+    svc.download(["1"], {})
+    assert seen == [("downloading", 50_000_000, 200_000_000, 12_500_000.0)]
+    done = svc.status(show_downloaded=True).items[0]
+    assert done.status == "done" and done.total_bytes == 0
