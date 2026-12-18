@@ -172,6 +172,33 @@ def test_no_text_means_no_judge_call(tmp_path, monkeypatch):
     assert scan_screen(tmp_path / "v.mp4", [], judge=Boom()) == ([], [])
 
 
+def test_spoken_subtitles_are_not_sent_to_the_judge(tmp_path, monkeypatch):
+    import backend.pipeline.screen_text as st
+    from backend.models import Segment
+
+    def line(text, y):
+        return dict(text=text, score=0.99, size=0.04, x0=0.2, y0=y, x1=0.8, y1=y + 0.04, color="", han=text)
+
+    spoken, sign = "今天教大家做红烧肉", "老王饭店"
+    monkeypatch.setattr(st, "read_frame", lambda p: [line(spoken, 0.8), line(sign, 0.1)])
+    monkeypatch.setattr(st, "probe_media_duration", lambda v: 3.0)
+    monkeypatch.setattr(st, "sample_frames", lambda v, d, e: [d / f"{i}.jpg" for i in range(6)])
+    seen = []
+
+    class Judge:
+        message = ""
+
+        def judge(self, tracks, frames):
+            seen.extend(t["best"]["han"] for t in tracks)
+            return {}
+
+    segments = [Segment(index=0, start_sec=0, end_sec=3, zh_text=spoken)]
+    boxes, _ = scan_screen(tmp_path / "v.mp4", segments, judge=Judge())
+    # The spoken line is already decided (blur, no Thai note): only the sign costs a model call.
+    assert seen == [sign]
+    assert len({round(b.y_pct, 1) for b in boxes}) == 2  # both still blurred
+
+
 def test_thai_always_sits_on_the_blurred_text_whatever_the_placement(tmp_path):
     png = tmp_path / "n.png"
     Image.new("RGBA", (100, 40), (255, 255, 255, 255)).save(png)

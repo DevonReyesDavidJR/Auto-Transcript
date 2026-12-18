@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import subprocess
 import shutil
+import time
 
 from PIL import Image
 
@@ -62,6 +63,29 @@ def _resolve_frame_dimensions(video: Video, raw_path: Path) -> tuple[int, int]:
         return _probe_video_dimensions(raw_path)
     except (OSError, ValueError, subprocess.CalledProcessError):
         return 1080, 1920
+
+
+def _clock_text(seconds: float) -> str:
+    seconds = int(round(seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+class Stopwatch:
+    """How long each stage of a job took, so a slow video shows where its time went."""
+
+    def __init__(self, clock=time.monotonic) -> None:
+        self._clock = clock
+        self._start = self._mark = clock()
+        self._laps: list[tuple[str, float]] = []
+
+    def lap(self, name: str) -> None:
+        now = self._clock()
+        self._laps.append((name, now - self._mark))
+        self._mark = now
+
+    def summary(self) -> str:
+        parts = ", ".join(f"{name} {_clock_text(sec)}" for name, sec in self._laps)
+        return f"Mất {_clock_text(self._mark - self._start)}" + (f" ({parts})" if parts else "")
 
 
 def _job_error(exc: Exception) -> str:
@@ -228,6 +252,7 @@ class PipelineOrchestrator:
             if video is None:
                 raise ValueError(f"Video {video_id} not found")
             settings = self.db.get_settings()
+            watch = Stopwatch()
 
             progress = 10
             step = "Downloading source video"
@@ -266,6 +291,7 @@ class PipelineOrchestrator:
                 except TypeError:
                     result = douyin.download_video(meta, raw_dest)
                 raw_path = result if isinstance(result, Path) else raw_dest
+            watch.lap("tải")
 
             if automatic:
                 self._check_disk(raw_path, probe_media_duration(raw_path))
@@ -287,6 +313,7 @@ class PipelineOrchestrator:
             asr = get_asr_provider(settings)
             segments = [s for s in asr.transcribe(raw_path) if _FILLER.sub("", s.zh_text)]
             segments = [s.model_copy(update={"index": i}) for i, s in enumerate(segments)]
+            watch.lap("nhận dạng")
             scanned = None
             if not segments:
                 # No speech (ASMR, music only): the captions burned into the picture become the subtitles.
@@ -299,6 +326,7 @@ class PipelineOrchestrator:
                 segments = [Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text)
                             for i, n in enumerate(unspoken)]
                 scanned = (captions, [])  # their Thai is the subtitle, not a second copy in place
+                watch.lap("đọc chữ trên hình")
 
             progress = 80
             step = "Đang dịch phụ đề sang tiếng Thái"
@@ -306,6 +334,7 @@ class PipelineOrchestrator:
 
             self._translate(video, segments, settings)
             self._ensure_thai_title(video, settings)
+            watch.lap("dịch")
 
             done = "Phụ đề tiếng Thái đã sẵn sàng"
             progress = 88
@@ -317,6 +346,7 @@ class PipelineOrchestrator:
                 # Finished subtitles must survive. Export scans again if the captions are still unknown.
                 logging.getLogger(__name__).warning("Screen text scan failed for video %s", video_id, exc_info=True)
                 done += ". Chưa đọc được chữ trên hình, hãy bấm “Quét lại chữ trên hình”"
+            watch.lap("quét chữ & AI")
             self.db.update_video_status(
                 video_id,
                 "review_ready",
@@ -325,7 +355,7 @@ class PipelineOrchestrator:
                 overflow_segment_ids=[],
             )
 
-            self.db.update_job(job_id, "completed", 100, done + self._judge_note())
+            self.db.update_job(job_id, "completed", 100, f"{done}{self._judge_note()}. {watch.summary()}")
         except Exception as exc:
             self.db.update_job(job_id, "failed", progress, step, error=_job_error(exc))
             if video is not None:
@@ -348,6 +378,7 @@ class PipelineOrchestrator:
             raw_path = Path(video.raw_path)
             settings = self.db.get_settings()
             segments = self.db.get_segments(video_id)
+            watch = Stopwatch()
 
             if automatic:
                 duration_sec = probe_media_duration(raw_path)
@@ -469,6 +500,7 @@ class PipelineOrchestrator:
                 else:
                     note_pngs = compose_note_strips(notes, drawn, frame_width, frame_height, subs_dir)
 
+            watch.lap("chuẩn bị chữ")
             progress = 55
             step = "Đang ghép phụ đề & xuất video (giữ âm thanh gốc)"
             self.db.update_job(job_id, "running", progress, step)
@@ -489,6 +521,7 @@ class PipelineOrchestrator:
                 note_pngs=note_pngs,
                 blur_masks=compose_blur_masks(captions, frame_width, frame_height, subs_dir),
             )
+            watch.lap("dựng video")
 
             self.db.update_video_status(
                 video_id,
@@ -496,7 +529,7 @@ class PipelineOrchestrator:
                 output_path=str(output_mp4),
                 overflow_segment_ids=[],
             )
-            self.db.update_job(job_id, "completed", 100, "Xuất video hoàn tất")
+            self.db.update_job(job_id, "completed", 100, f"Xuất video hoàn tất. {watch.summary()}")
         except Exception as exc:
             self.db.update_job(job_id, "failed", progress, step, error=_job_error(exc))
             if video is not None:

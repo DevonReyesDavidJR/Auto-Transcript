@@ -53,10 +53,39 @@ def test_pick_frames_covers_every_track_once_and_caps_at_limit():
     assert pick_frames([_track(5, 0.2), _track(5, 0.6)]) == [(5, [0, 1])]
 
 
-def test_mark_frame_downscales_to_1280(tmp_path):
+def test_mark_frame_downscales_to_896(tmp_path):
+    # Fewer image tokens: the model answers about twice as fast and the marked text stays readable.
     path, = _frames(tmp_path, 1, (2160, 3840))
     with Image.open(BytesIO(mark_frame(path, [(1, (0.2, 0.4, 0.8, 0.44))]))) as img:
-        assert max(img.size) == 1280
+        assert max(img.size) == 896
+
+
+def test_judge_looks_at_12_frames_at_most_and_keeps_the_model_loaded(tmp_path):
+    frames = _frames(tmp_path, 20)
+    bodies = []
+
+    def post(url, json, timeout):
+        bodies.append(json)
+        return Reply([])
+
+    VisionJudge("http://x", "m", post=post).judge([_track(i) for i in range(20)], frames)
+    assert len(bodies) == 12
+    assert bodies[0]["keep_alive"] == "30m"  # 10 videos in a row: load the model once
+
+
+def test_judge_stops_when_its_time_is_up(tmp_path):
+    frames = _frames(tmp_path, 6)
+    clock = iter([0, 0, 50, 100, 200, 300, 400, 500])
+    calls = []
+
+    def post(*a, **k):
+        calls.append(1)
+        return Reply([])
+
+    judge = VisionJudge("http://x", "m", post=post, clock=lambda: next(clock))
+    judge.judge([_track(i) for i in range(6)], frames)
+    assert len(calls) == 3  # started at 0, 50 and 100 s; the 4th would start past the 150 s budget
+    assert "hết giờ" in judge.message
 
 
 def test_judge_maps_numbers_back_to_tracks(tmp_path):
