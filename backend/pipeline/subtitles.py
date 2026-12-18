@@ -241,41 +241,93 @@ def _break_points(text: str) -> str:
     return "<br/>".join(line for line in lines if line) or " "
 
 
-def render_subtitle_pngs_batch(
-    items: list[tuple[str, Path]],
-    frame_width: int,
-    font_path: Path,
-    font_size: int = 48,
-    embed_font: bool = False,
-    color: str | None = None,
-) -> list[Path]:
-    """Render all Thai subtitle PNGs in one Chromium page for native HarfBuzz Thai shaping.
+def _playwright_starter():
+    from playwright.sync_api import sync_playwright
 
-    color: draw outlined text in that colour with no box, at most two balanced lines (the subtitle);
-    without it, white text on a dark pill (a note). embed_font draws with font_path itself instead of the
-    system's Thai fonts.
+    return sync_playwright()
 
-    Falls back to Pillow `render_subtitle_png` automatically if Playwright/Chromium is unavailable.
+
+class SubtitlePainter:
+    """Draws Thai subtitle PNGs in one Chromium page, for native HarfBuzz Thai shaping.
+
+    Chromium starts on the first paint and serves every later one until close(): starting it takes
+    seconds on Windows, and an export with many on-screen texts paints dozens of groups. If it cannot
+    start or fails, Pillow (`render_subtitle_png`) draws instead. on_item is called after each PNG.
     """
-    if not items:
-        return []
-    for _, out_path in items:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    try:
-        from playwright.sync_api import sync_playwright
-        from backend.providers.douyin.cookie_provider import _find_playwright_chromium
+    def __init__(self, on_item=None) -> None:
+        self._on_item = on_item or (lambda: None)
+        self._pw = None
+        self._browser = None
+        self._failed = False
+        self._fonts: dict[Path, str] = {}
 
-        exe = _find_playwright_chromium()
-        launch_kwargs: dict[str, object] = {"headless": True}
-        if exe:
-            launch_kwargs["executable_path"] = exe
+    def _start(self):
+        if self._browser is None and not self._failed:
+            try:
+                from backend.providers.douyin.cookie_provider import _find_playwright_chromium
 
+                exe = _find_playwright_chromium()
+                kwargs: dict[str, object] = {"headless": True, "timeout": 60_000}
+                if exe:
+                    kwargs["executable_path"] = exe
+                self._pw = _playwright_starter().start()
+                self._browser = self._pw.chromium.launch(**kwargs)
+            except Exception:
+                self._failed = True
+                self.close()
+        return self._browser
+
+    def close(self) -> None:
+        for thing, stop in ((self._browser, "close"), (self._pw, "stop")):
+            if thing is not None:
+                try:
+                    getattr(thing, stop)()
+                except Exception:
+                    pass
+        self._browser = self._pw = None
+
+    def paint(
+        self,
+        items: list[tuple[str, Path]],
+        frame_width: int,
+        font_path: Path,
+        font_size: int = 48,
+        embed_font: bool = False,
+        color: str | None = None,
+    ) -> list[Path]:
+        """color: outlined text in that colour with no box, at most two balanced lines (the subtitle);
+        without it, white text on a dark pill (a note). embed_font draws with font_path itself instead of
+        the system's Thai fonts."""
+        if not items:
+            return []
+        for _, out_path in items:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+        done = 0
+        browser = self._start()
+        if browser is not None:
+            try:
+                self._paint_chromium(browser, items, frame_width, font_path, font_size, embed_font, color)
+                return [out_path for _, out_path in items]
+            except Exception:
+                self._failed = True  # a broken browser would fail the next group too
+                self.close()
+                done = sum(1 for _, out in items if out.is_file())
+        for text, out_path in items[done:]:
+            render_subtitle_png(text, out_path, frame_width=frame_width, font_path=font_path,
+                                font_size=font_size, color=color)
+            self._on_item()
+        return [out_path for _, out_path in items]
+
+    def _paint_chromium(self, browser, items, frame_width, font_path, font_size, embed_font, color) -> None:
+        for _, out_path in items:
+            out_path.unlink(missing_ok=True)  # what is on disk after a failure is what was drawn now
         face, family, weight = "", "'Sukhumvit Set','Thonburi','Noto Sans Thai','Leelawadee UI',sans-serif", 700
         if embed_font:
-            data = base64.b64encode(font_path.read_bytes()).decode()
+            if font_path not in self._fonts:
+                self._fonts[font_path] = base64.b64encode(font_path.read_bytes()).decode()
             face = (f"@font-face{{font-family:Embedded;font-weight:{700 if color else 400};"
-                    f"src:url(data:font/ttf;base64,{data})}}")
+                    f"src:url(data:font/ttf;base64,{self._fonts[font_path]})}}")
             family, weight = "Embedded", 400
         if color:
             outline = outline_for(color)
@@ -290,39 +342,46 @@ def render_subtitle_pngs_batch(
                 pad_x=max(24, int(font_size * 0.55)), pad_y=max(18, int(font_size * 0.42)),
                 radius=max(12, int(font_size * 0.35)), stroke_px=max(1.5, round(font_size * 0.045, 1)),
             )
-
-        with sync_playwright() as p:
-            browser = p.chromium.launch(**launch_kwargs)
-            try:
-                page = browser.new_page(
-                    viewport={"width": max(frame_width, 640), "height": max(600, font_size * 12)},
-                    device_scale_factor=1,
-                )
-                page.set_content(
-                    f"""<!doctype html><html lang="th"><style>{face}{css}
-                    body{{margin:0;padding:8px;background:transparent;display:flex;justify-content:center}}
-                    </style><body><div id="pill"></div></body></html>"""
-                )
-                if embed_font:
-                    page.evaluate("document.fonts.load('700 16px Embedded', 'ก')")
-                    page.evaluate("document.fonts.load('16px Embedded', 'ก')")
-                pill = page.locator("#pill")
-                for text, out_path in items:
-                    if color and embed_font:
-                        # Lines are chosen with the same font's metrics, so both renderers break alike.
-                        lines, size = subtitle_layout(text, font_path, font_size, frame_width * 0.88)
-                        html = "<br/>".join(_break_points(line) for line in lines)
-                    else:
-                        html, size = _break_points(text), font_size
-                    page.evaluate(_SET_JS, [html, size])
-                    pill.screenshot(path=str(out_path), omit_background=True)
-            finally:
-                browser.close()
-        return [out_path for _, out_path in items]
-    except Exception:
-        return [
-            render_subtitle_png(
-                text, out_path, frame_width=frame_width, font_path=font_path, font_size=font_size, color=color
+        page = browser.new_page(
+            viewport={"width": max(frame_width, 640), "height": max(600, font_size * 12)},
+            device_scale_factor=1,
+        )
+        try:
+            page.set_default_timeout(30_000)
+            page.set_content(
+                f"""<!doctype html><html lang="th"><style>{face}{css}
+                body{{margin:0;padding:8px;background:transparent;display:flex;justify-content:center}}
+                </style><body><div id="pill"></div></body></html>"""
             )
-            for text, out_path in items
-        ]
+            if embed_font:
+                page.evaluate("document.fonts.load('700 16px Embedded', 'ก')")
+                page.evaluate("document.fonts.load('16px Embedded', 'ก')")
+            pill = page.locator("#pill")
+            for text, out_path in items:
+                if color and embed_font:
+                    # Lines are chosen with the same font's metrics, so both renderers break alike.
+                    lines, size = subtitle_layout(text, font_path, font_size, frame_width * 0.88)
+                    html = "<br/>".join(_break_points(line) for line in lines)
+                else:
+                    html, size = _break_points(text), font_size
+                page.evaluate(_SET_JS, [html, size])
+                pill.screenshot(path=str(out_path), omit_background=True)
+                self._on_item()
+        finally:
+            page.close()
+
+
+def render_subtitle_pngs_batch(
+    items: list[tuple[str, Path]],
+    frame_width: int,
+    font_path: Path,
+    font_size: int = 48,
+    embed_font: bool = False,
+    color: str | None = None,
+) -> list[Path]:
+    """One batch of subtitle PNGs in its own Chromium (see SubtitlePainter)."""
+    painter = SubtitlePainter()
+    try:
+        return painter.paint(items, frame_width, font_path, font_size, embed_font, color)
+    finally:
+        painter.close()
