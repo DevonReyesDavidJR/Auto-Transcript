@@ -25,6 +25,9 @@ from .dtk import Dtk
 BROWSER_LOCK = threading.Lock()
 
 FOOD = re.compile(r"美食|家常|厨|烹|做饭|食谱|菜|小吃|面食|面条|火锅|烧烤|炒|炖|蒸|焖|煎|凉拌|下饭|烘焙|甜品|早餐|晚餐|肉|豆腐|饺子|馄饨|米饭|卤味|探店")
+# Phim bộ: AI short dramas and films (the English line).
+FILM = re.compile(r"AI|短剧|短片|漫剧|动画|动漫|电影|剧场|科幻|仙侠|穿越|甜宠|霸总|霸道|逆袭|重生", re.IGNORECASE)
+NOT_A_SERIES = "Video này không thuộc bộ phim nào. Hãy thêm nó ở Phim lẻ."
 
 
 def paginate(fetch):
@@ -405,19 +408,29 @@ class Discovery:
                 raise DouyinFetchError("Chưa mở được trang tìm kiếm Douyin. Hãy thử lại.") from exc
         return found, [], " ".join(problems)
 
-    def discover(self, seed_id: str) -> list[dict]:
+    def discover(self, seed_id: str, film: bool = False) -> list[dict]:
+        """Collections near a seed video: food series for Series, or (film) the seed's own
+        collection first, then AI films nearby, for Phim bộ."""
         if not seed_id.isdecimal():
             raise ValueError("Mã video Douyin không hợp lệ")
         self.warning = ""
+        topic = FILM if film else FOOD
         found = {}
+        authors = {}
         with self._source() as source:
-            related = source.get("video/related", aweme_id=seed_id, include_raw=True)["items"]
-            authors = {}
+            if film:
+                self._own_collection(source, seed_id, found, authors)
+                try:
+                    related = source.get("video/related", aweme_id=seed_id, include_raw=True)["items"]
+                except (DouyinFetchError, BrowserError, BrowserTimeout, UpstreamChanged, httpx.HTTPError) as exc:
+                    related, self.warning = [], str(exc)  # the pasted episode's own collection still counts
+            else:
+                related = source.get("video/related", aweme_id=seed_id, include_raw=True)["items"]
             for post in related:
                 author = post["author"]
                 user = author.get("sec_uid") or author["uid"]
                 mix = (post.get("raw") or {}).get("mix_info") or {}
-                if user and FOOD.search(" ".join([post["title"], post.get("description") or "",
+                if user and topic.search(" ".join([post["title"], post.get("description") or "",
                                                     mix.get("mix_name") or "", author["nickname"]])):
                     authors[user] = author["nickname"]
                     if str(mix.get("mix_id")).isdecimal() and mix.get("mix_name"):
@@ -427,7 +440,7 @@ class Discovery:
             failures = []
             for user, name in authors.items():
                 try:
-                    self._add_mixes(source, user, name, found)
+                    self._add_mixes(source, user, name, found, topic)
                 except (DouyinFetchError, BrowserError, UpstreamChanged, httpx.HTTPError) as exc:
                     failures.append(exc)
                     if any(code in str(exc) for code in ("RATE_LIMITED", "UPSTREAM_RISK_CONTROL")):
@@ -436,13 +449,32 @@ class Discovery:
                     failures.append(exc)
                     break
             if failures:
-                self.warning = str(failures[-1])
+                self.warning = " ".join(filter(None, [self.warning, str(failures[-1])]))
                 if not found:
                     raise failures[-1]
-        return sorted(found.values(), key=lambda row: (-row["total"], row["mix_id"]))
+        first = next(iter(found), None) if film else None  # the pasted episode's own collection leads
+        return sorted(found.values(), key=lambda row: (row["mix_id"] != first, -row["total"], row["mix_id"]))
 
     @staticmethod
-    def _add_mixes(source, user, name, found):
+    def _own_collection(source, seed_id, found, authors):
+        """The pasted episode's own collection and author; a video in no collection is refused."""
+        video = source.get("video", aweme_id=seed_id, include_raw=True)
+        raw = video.get("raw")
+        if raw is None:  # Douyin's share-page fallback says nothing about collections
+            raise DouyinFetchError("Chưa đọc được video này trên Douyin. Hãy thử lại hoặc bật xác minh.")
+        mix = raw.get("mix_info") or {}
+        if not (str(mix.get("mix_id")).isdecimal() and mix.get("mix_name")):
+            raise ValueError(NOT_A_SERIES)
+        author = video.get("author") or {}
+        user = author.get("sec_uid") or author.get("uid") or ""
+        mid = str(mix["mix_id"])
+        found[mid] = dict(mix_id=mid, author_id=user, author=author.get("nickname") or "", title=mix["mix_name"],
+                          total=int((mix.get("statis") or {}).get("updated_to_episode") or 0))
+        if user:
+            authors[user] = author.get("nickname") or ""
+
+    @staticmethod
+    def _add_mixes(source, user, name, found, topic=FOOD):
         if isinstance(source, Browser):
             mixes = source.mixes(user)
         else:
@@ -458,7 +490,7 @@ class Discovery:
             mid = str(mix.get("mix_id") or "")
             if not mid.isdecimal() or not mix.get("name") or mix.get("owner_id") not in (None, user):
                 continue
-            if mid in found or FOOD.search(mix["name"] + (mix.get("description") or "")):
+            if mid in found or topic.search(mix["name"] + (mix.get("description") or "")):
                 register(mix)
             else:
                 pending[mid] = mix
@@ -468,7 +500,7 @@ class Discovery:
             for sample in samples:
                 info = (sample.get("raw") or {}).get("mix_info") or {}
                 mid = str(info.get("mix_id"))
-                if mid in pending and FOOD.search(sample["title"] + (sample.get("description") or "")):
+                if mid in pending and topic.search(sample["title"] + (sample.get("description") or "")):
                     register(pending[mid])
 
     def episodes(self, mix_id: str) -> list[dict]:

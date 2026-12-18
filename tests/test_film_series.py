@@ -35,7 +35,7 @@ class Source:
     def __init__(self, mixes=(), episodes=()):
         self.mixes, self.rows = list(mixes), list(episodes)
 
-    def discover(self, seed):
+    def discover(self, seed, **kw):
         return self.mixes
 
     def episodes(self, mix):

@@ -49,8 +49,8 @@ def test_discover_from_a_pasted_episode_link(tmp_path):
     seen = []
 
     class Seeds(Source):
-        def discover(self, seed):
-            seen.append(seed)
+        def discover(self, seed, **kw):
+            seen.append((seed, kw))  # the English line searches films, not food
             return self.mixes
 
     use(en, Seeds([mix(2)]))
@@ -58,6 +58,6 @@ def test_discover_from_a_pasted_episode_link(tmp_path):
     text = "7.1 复制打开抖音 https://www.douyin.com/video/7412345 霸道总裁"
     assert c.post("/api/films/series/discover", json={"link": text}).status_code == 200
     assert c.post("/api/films/series/discover", json={"link": "https://v.douyin.com/abc/"}).status_code == 200
-    assert seen == ["7412345", "777"]
+    assert seen == [("7412345", {"film": True}), ("777", {"film": True})]
     assert c.post("/api/films/series/discover", json={"link": "không có link"}).status_code == 200
     assert "Không thấy link Douyin" in c.get("/api/films/series").json()["scan_message"]

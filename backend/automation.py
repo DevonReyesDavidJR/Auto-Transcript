@@ -129,7 +129,7 @@ class Studio:
                         index = int(self.get("seed_index", "0"))
                         seed = candidates[index % len(candidates)]
                         self.put(seed_index=str(index + 1))
-                    results = source.discover(seed)
+                    results = source.discover(seed, film=True) if self.lang == "en" else source.discover(seed)
                     for item in results:
                         self._register(item, refused)
                     approved = self.store.catalogue(self.channel, self.lang)
