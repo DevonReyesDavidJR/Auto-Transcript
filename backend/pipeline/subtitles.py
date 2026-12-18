@@ -1,4 +1,5 @@
 import base64
+from functools import lru_cache
 import html as html_lib
 from pathlib import Path
 
@@ -241,6 +242,29 @@ def _break_points(text: str) -> str:
     return "<br/>".join(line for line in lines if line) or " "
 
 
+@lru_cache(maxsize=1)
+def _pillow_shapes_thai() -> bool:
+    """Whether Pillow places Thai marks with HarfBuzz (raqm), as Chromium does, in a fraction of the time.
+    Checked by drawing: a build whose raqm cannot shape draws them exactly as the basic layout does."""
+    try:
+        from PIL import ImageChops, features
+
+        from backend.config import SUBTITLE_FONT
+
+        if not features.check_feature("raqm"):
+            return False
+
+        def draw(engine):
+            font = ImageFont.truetype(str(SUBTITLE_FONT), 48, layout_engine=engine)
+            img = Image.new("L", (300, 90))
+            ImageDraw.Draw(img).text((5, 5), "ป่ ปั้น ฟ้า ญู ที่", font=font, fill=255)
+            return img
+
+        return ImageChops.difference(draw(ImageFont.Layout.BASIC), draw(ImageFont.Layout.RAQM)).getbbox() is not None
+    except Exception:
+        return False
+
+
 def _playwright_starter():
     from playwright.sync_api import sync_playwright
 
@@ -248,7 +272,7 @@ def _playwright_starter():
 
 
 class SubtitlePainter:
-    """Draws Thai subtitle PNGs in one Chromium page, for native HarfBuzz Thai shaping.
+    """Draws Thai subtitle PNGs with HarfBuzz Thai shaping: Pillow when it has raqm, else one Chromium page.
 
     Chromium starts on the first paint and serves every later one until close(): starting it takes
     seconds on Windows, and an export with many on-screen texts paints dozens of groups. If it cannot
@@ -263,6 +287,8 @@ class SubtitlePainter:
         self._fonts: dict[Path, str] = {}
 
     def _start(self):
+        if self._browser is None and not self._failed and _pillow_shapes_thai():
+            self._failed = True  # Pillow draws the same shapes: no browser to start or to hang
         if self._browser is None and not self._failed:
             try:
                 from backend.providers.douyin.cookie_provider import _find_playwright_chromium

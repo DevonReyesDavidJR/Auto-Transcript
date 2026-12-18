@@ -371,9 +371,8 @@ class PipelineOrchestrator:
 
         def _painted() -> None:
             painted[0] += 1
-            if painted[0] == painted[1] or painted[0] % 5 == 0:
-                self.db.update_job(job_id, "running", progress,
-                                   f"Đang tạo ảnh phụ đề tiếng Thái: {painted[0]}/{painted[1]}")
+            self.db.update_job(job_id, "running", progress,
+                               f"Đang tạo ảnh phụ đề tiếng Thái: {painted[0]}/{painted[1]}")
 
         painter = SubtitlePainter(on_item=_painted)
         try:
