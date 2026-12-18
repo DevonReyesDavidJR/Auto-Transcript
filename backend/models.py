@@ -64,6 +64,10 @@ class DouyinVideoMeta(BaseModel):
     video_url: str = ""
     width: int = 0  # 0 = unknown
     height: int = 0
+    create_time: int = 0  # unix seconds it was posted, 0 = unknown
+    author: str = ""
+    music_title: str = ""  # the song attached on Douyin ("原声" for the video's own sound)
+    music_author: str = ""
 
 
 class ScreenNote(BaseModel):

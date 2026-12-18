@@ -490,3 +490,37 @@ def render_shorts_video(
                 raise
 
     return output_mp4
+
+
+def pad_to_landscape(src: Path, dest: Path) -> Path:
+    """A portrait or square video in a 16:9 frame at its own height (720 at least): centred, on a blurred
+    copy of itself filling the frame. Audio is copied."""
+    _, src_h = _probe_video_dimensions(src)
+    out_h = max(720, src_h // 2 * 2)
+    out_w = round(out_h * 16 / 9 / 2) * 2
+    small_w, small_h = out_w // 4 // 2 * 2, out_h // 4 // 2 * 2  # blurring a quarter-size copy is 16x cheaper
+    graph = (
+        "[0:v]split[bgsrc][fgsrc];"
+        f"[bgsrc]scale={small_w}:{small_h}:force_original_aspect_ratio=increase,"
+        f"crop={small_w}:{small_h},boxblur=20:2,scale={out_w}:{out_h}[bg];"
+        f"[fgsrc]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:force_divisible_by=2[fg];"
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]"
+    )
+
+    def _cmd(use_hw: bool) -> list[str]:
+        return ["ffmpeg", "-y", "-i", str(src), "-filter_complex", graph, "-map", "[v]", "-map", "0:a?",
+                *_video_codec_args(out_w, out_h, use_hw=use_hw), "-c:a", "copy", "-movflags", "+faststart",
+                str(dest)]
+
+    prefer_hw = platform.system() in ("Darwin", "Windows")
+    try:
+        subprocess.run(_cmd(prefer_hw), check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        try:
+            if is_disk_full(exc) or not prefer_hw:
+                raise
+            subprocess.run(_cmd(False), check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError:
+            dest.unlink(missing_ok=True)
+            raise
+    return dest

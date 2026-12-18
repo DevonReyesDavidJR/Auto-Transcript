@@ -370,7 +370,22 @@ def parse_aweme_item(item: dict[str, Any]) -> DouyinVideoMeta | None:
         video_url=video_url,
         width=int(video.get("width") or play_addr.get("width") or 0),
         height=int(video.get("height") or play_addr.get("height") or 0),
+        create_time=_int(item.get("create_time")),
+        author=str(_field(item.get("author"), "nickname")),
+        music_title=str(_field(item.get("music"), "title")),
+        music_author=str(_field(item.get("music"), "author")),
     )
+
+
+def _field(obj: Any, key: str) -> Any:
+    return (obj.get(key) or "") if isinstance(obj, dict) else ""
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def parse_aweme_feed(

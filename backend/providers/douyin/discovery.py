@@ -1,6 +1,7 @@
 """Series discovery from DTK v5 or a local browser running Douyin's own pages."""
 import re
 import time
+import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,13 +13,16 @@ from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTi
 from backend.models import AppSettings, DouyinVideoMeta
 from ._dtk5 import parser
 from ._dtk5.errors import UpstreamChanged, UpstreamRiskControl
-from .base import DouyinFetchError, DouyinVerificationRequired
+from .base import DouyinFetchError, DouyinNoResults, DouyinVerificationRequired
 from .cookie_provider import (
     MOBILE_USER_AGENT, _IESDOUYIN_SHARE_VIDEO_URL, parse_iesdouyin_router_data,
     DOUYIN_USER_AGENT, _find_playwright_chromium, _parse_cookie_header,
     download_direct_stream, extract_aweme_id, normalize_cookie_input, parse_aweme_item,
 )
 from .dtk import Dtk
+
+# One Douyin search browser at a time: the Find page and Nhạc Trung share the cookie and the risk budget.
+BROWSER_LOCK = threading.Lock()
 
 FOOD = re.compile(r"美食|家常|厨|烹|做饭|食谱|菜|小吃|面食|面条|火锅|烧烤|炒|炖|蒸|焖|煎|凉拌|下饭|烘焙|甜品|早餐|晚餐|肉|豆腐|饺子|馄饨|米饭|卤味|探店")
 
@@ -257,11 +261,13 @@ class Browser:
             if more.is_visible():
                 more.click(timeout=4000)
 
-    def search(self, keyword, limit=30):
-        """Videos Douyin's own search page returns for a Chinese keyword."""
+    def search(self, keyword, limit=30, days=0):
+        """Videos Douyin's own search page returns for a Chinese keyword. days (7 or 30) asks for videos
+        posted within that many days, most liked first; Douyin may ignore it, so callers filter again."""
         self.expected = ("keyword", keyword)
         self.batches = {"/aweme/v1/web/search/item/": [], "/aweme/v1/web/general/search/single/": []}
-        self.page.goto(f"https://www.douyin.com/search/{quote(keyword, safe='')}?type=video",
+        recent = f"&publish_time={days}&sort_type=1" if days in (7, 30) else ""
+        self.page.goto(f"https://www.douyin.com/search/{quote(keyword, safe='')}?type=video{recent}",
                        wait_until="domcontentloaded", timeout=35000)
         found, idle = {}, 0
         # Give a person time to sign in. _verify() separately waits for the CAPTCHA.
@@ -293,7 +299,7 @@ class Browser:
                 if meta:
                     found[meta.douyin_id] = meta
         if not found:
-            raise DouyinVerificationRequired(
+            raise DouyinNoResults(
                 f"Douyin không trả kết quả cho “{keyword}”. Có thể Douyin đòi đăng nhập hoặc xác minh.")
         return list(found.values())[:limit]
 
@@ -356,10 +362,48 @@ class Discovery:
 
     def search(self, keyword: str) -> list[DouyinVideoMeta]:
         try:
-            with self._browser() as browser:
+            with BROWSER_LOCK, self._browser() as browser:
                 return browser.search(keyword)
         except BrowserError as exc:
             raise DouyinFetchError("Chưa mở được trang tìm kiếm Douyin. Hãy thử lại.") from exc
+
+    def search_many(
+        self, keywords: list[str], days: int, limit: int = 30, budget_sec: float = 600, clock=time.monotonic,
+    ) -> tuple[dict[str, list[DouyinVideoMeta]], list[str], str]:
+        """Each keyword in turn in one browser: (results per keyword, keywords not searched, problem).
+        Stops at a verification wall, a browser failure, two empty keywords in a row, or once
+        budget_sec has passed, keeping what was found."""
+        found: dict[str, list[DouyinVideoMeta]] = {}
+        problems: list[str] = []
+        empty: list[str] = []
+        started = clock()
+        with BROWSER_LOCK:
+            try:
+                with self._browser() as browser:
+                    for i, keyword in enumerate(keywords):
+                        if clock() - started >= budget_sec:
+                            problems.append("Hết giờ tìm.")
+                            return found, keywords[i:], " ".join(problems)
+                        try:
+                            found[keyword] = browser.search(keyword, limit, days)
+                            empty.clear()
+                        except DouyinNoResults as exc:
+                            if empty:
+                                problems.append(str(exc))
+                                return found, keywords[i:], " ".join(problems)
+                            empty.append(keyword)
+                            problems.append(f"Không có kết quả cho “{keyword}”.")
+                        except BrowserError:
+                            problems.append(f"Trang Douyin bị lỗi khi tìm “{keyword}”. Hãy thử lại sau.")
+                            return found, keywords[i:], " ".join(problems)
+                        except DouyinVerificationRequired as exc:
+                            problems.append(str(exc))
+                            return found, keywords[i:], " ".join(problems)
+                        except DouyinFetchError as exc:
+                            problems.append(f"“{keyword}”: {exc}")
+            except BrowserError as exc:
+                raise DouyinFetchError("Chưa mở được trang tìm kiếm Douyin. Hãy thử lại.") from exc
+        return found, [], " ".join(problems)
 
     def discover(self, seed_id: str) -> list[dict]:
         if not seed_id.isdecimal():

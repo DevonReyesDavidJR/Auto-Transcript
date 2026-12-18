@@ -267,6 +267,42 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>
 }
 
+export interface MusicFilter {
+  keywords: string[]
+  days: 7 | 30
+  min_likes: number
+  min_duration_sec: number
+  max_duration_sec: number
+}
+
+export interface MusicItem {
+  douyin_id: string
+  name: string
+  title: string
+  author: string
+  cover_url: string
+  likes: number
+  duration_sec: number
+  width: number
+  height: number
+  create_time: number
+  landscape: boolean
+  status: 'new' | 'queued' | 'downloading' | 'converting' | 'done' | 'error'
+  path: string
+  error: string
+}
+
+export interface MusicStatus {
+  filter: MusicFilter
+  scanning: boolean
+  downloading: boolean
+  message: string
+  needs_verification: boolean
+  items: MusicItem[]
+  folder: string
+}
+
+
 export const api = {
   // Channels
   listChannels: () => request<Channel[]>('/api/channels'),
@@ -375,6 +411,19 @@ export const api = {
     request<{ started: boolean }>('/api/find/run', { method: 'POST', body: JSON.stringify({ interactive }) }),
   translateTopic: (text: string) =>
     request<{ keywords: string }>('/api/find/translate', { method: 'POST', body: JSON.stringify({ text }) }),
+
+  // Nhạc Trung
+  getMusic: (showDownloaded: boolean) =>
+    request<MusicStatus>(`/api/music?show_downloaded=${showDownloaded}`),
+  saveMusic: (filter: MusicFilter) =>
+    request<MusicStatus>('/api/music', { method: 'PUT', body: JSON.stringify(filter) }),
+  runMusic: (interactive: boolean) =>
+    request<{ started: boolean }>('/api/music/run', { method: 'POST', body: JSON.stringify({ interactive }) }),
+  downloadMusic: (ids: string[], names: Record<string, string>) =>
+    request<{ started: boolean }>('/api/music/download', { method: 'POST', body: JSON.stringify({ ids, names }) }),
+  renameMusic: (id: string, name: string) =>
+    request<MusicItem>(`/api/music/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+  openMusicFolder: () => request<{ path: string }>('/api/music/open-folder', { method: 'POST' }),
 
   // Jobs
   getJob: (jobId: string) => request<JobState>(`/api/jobs/${jobId}`),

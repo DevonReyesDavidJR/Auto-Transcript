@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Captions, Film, ListVideo, Search, Settings, SlidersHorizontal, Tv } from 'lucide-react'
+import { Captions, Film, ListVideo, Music2, Search, Settings, SlidersHorizontal, Tv } from 'lucide-react'
 import { SeriesPage } from './pages/SeriesPage'
 import { ChannelsPage } from './pages/ChannelsPage'
 import { EditorPage } from './pages/EditorPage'
 import { FeedPage } from './pages/FeedPage'
 import { FindPage } from './pages/FindPage'
+import { MusicPage } from './pages/MusicPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { UpdateBanner } from './components/UpdateBanner'
 import { LegacyNotice } from './components/LegacyNotice'
 import { api } from './api'
 
-type TabKey = 'find' | 'series' | 'channels' | 'feed' | 'editor' | 'settings'
+type TabKey = 'find' | 'series' | 'music' | 'channels' | 'feed' | 'editor' | 'settings'
 
 interface NavItem {
   key: TabKey
@@ -27,6 +28,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
       { key: 'find', label: 'Tìm video', hint: 'Theo chủ đề', icon: Search },
       { key: 'channels', label: 'Kênh Douyin', hint: 'Kênh theo dõi, link lẻ', icon: Tv },
       { key: 'series', label: 'Series', hint: 'Tự xuất theo tập', icon: ListVideo },
+      { key: 'music', label: 'Nhạc Trung', hint: 'Live & AI, 16:9', icon: Music2 },
     ],
   },
   {
@@ -181,6 +183,7 @@ export function App() {
         <main className="mx-auto w-full max-w-[1360px] px-4 py-6 sm:px-6 lg:px-8">
           {activeTab === 'find' && <FindPage onOpenEditor={handleOpenEditor} />}
           {activeTab === 'series' && <SeriesPage />}
+          {activeTab === 'music' && <MusicPage />}
           {activeTab === 'channels' && (
             <ChannelsPage
               onOpenSettings={() => setActiveTab('settings')}

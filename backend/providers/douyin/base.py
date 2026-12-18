@@ -15,6 +15,10 @@ class DouyinVerificationRequired(DouyinAuthError):
     """Douyin displayed its verification page during a channel scan."""
 
 
+class DouyinNoResults(DouyinVerificationRequired):
+    """A search came back empty: often a verification wall, sometimes just a quiet keyword."""
+
+
 class DouyinFetchError(Exception):
     """Raised when fetching or downloading Douyin video data fails."""
 
