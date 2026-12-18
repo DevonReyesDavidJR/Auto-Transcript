@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
-import { AlertTriangle, Download, FolderOpen, Heart, Loader2, Music2, Play, ShieldAlert, X } from 'lucide-react'
+import { AlertTriangle, Download, FolderOpen, Heart, Loader2, Music2 } from 'lucide-react'
 import { api, formatDuration, formatLikes } from '../api'
 import type { MusicFilter, MusicItem, MusicStatus } from '../api'
-
-const FIELD =
-  'w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none'
-const LABEL = 'mb-1.5 block text-xs font-medium text-zinc-300'
-const CHIP = 'rounded-full border px-3 py-1 text-xs font-medium transition-colors'
+import { LinkBox } from '../components/LinkBox'
+import { SearchPanel } from '../components/SearchPanel'
 
 /** The usual name for a video's resolution, from its shorter side. */
 export function resolutionLabel(width: number, height: number): string {
@@ -19,10 +15,22 @@ export function resolutionLabel(width: number, height: number): string {
   return `${short}p`
 }
 
-function postedOn(unix: number): string {
+export function postedOn(unix: number): string {
   if (!unix) return ''
   const d = new Date(unix * 1000)
   return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+const MB = 1024 * 1024
+
+/** "42% · 3.1 MB/s · 120 / 286 MB" for a card that is downloading. */
+export function progressText(item: Pick<MusicItem, 'downloaded_bytes' | 'total_bytes' | 'speed_bps'>): string {
+  const done = item.downloaded_bytes / MB
+  const parts = []
+  if (item.total_bytes > 0) parts.push(`${Math.floor((item.downloaded_bytes / item.total_bytes) * 100)}%`)
+  if (item.speed_bps > 0) parts.push(`${(item.speed_bps / MB).toFixed(1)} MB/s`)
+  parts.push(item.total_bytes > 0 ? `${done.toFixed(0)} / ${(item.total_bytes / MB).toFixed(0)} MB` : `${done.toFixed(0)} MB`)
+  return parts.join(' · ')
 }
 
 const STATE: Record<MusicItem['status'], { label: string; tone: string } | null> = {
@@ -40,7 +48,6 @@ export function MusicPage() {
   const [showDownloaded, setShowDownloaded] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [names, setNames] = useState<Record<string, string>>({})
-  const [newKeyword, setNewKeyword] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -70,7 +77,7 @@ export function MusicPage() {
           setPending(false)
           fail(err, 'Mất kết nối.')
         })
-    }, 2000)
+    }, 1000)
     return () => window.clearInterval(timer)
   }, [active, load])
 
@@ -84,12 +91,11 @@ export function MusicPage() {
     }
   }
 
-  function addKeyword(e: FormEvent) {
-    e.preventDefault()
-    const word = newKeyword.trim()
-    if (!filter || !word || filter.keywords.includes(word)) return
-    setNewKeyword('')
-    void save({ ...filter, keywords: [...filter.keywords, word] })
+  async function addLink(url: string) {
+    setError(null)
+    const item = await api.addMusicLink(url)
+    setStatus((s) => s && { ...s, items: [item, ...s.items.filter((i) => i.douyin_id !== item.douyin_id)] })
+    if (item.status === 'new') setSelected((prev) => new Set(prev).add(item.douyin_id))
   }
 
   async function run(interactive: boolean) {
@@ -159,111 +165,22 @@ export function MusicPage() {
         </p>
       </header>
 
-      <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-4">
-        <div>
-          <span className={LABEL}>Từ khoá tìm trên Douyin</span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {filter.keywords.map((word) => (
-              <span key={word} className="inline-flex items-center gap-1 rounded-full bg-white/[0.07] py-1 pl-3 pr-1 text-xs text-zinc-100">
-                {word}
-                <button
-                  type="button"
-                  aria-label={`Bỏ từ khoá ${word}`}
-                  onClick={() => void save({ ...filter, keywords: filter.keywords.filter((w) => w !== word) })}
-                  className="rounded-full p-0.5 text-zinc-400 hover:bg-white/[0.1] hover:text-zinc-50"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </span>
-            ))}
-            <form onSubmit={addKeyword}>
-              <input
-                value={newKeyword}
-                onChange={(e) => setNewKeyword(e.target.value)}
-                placeholder="Thêm từ khoá, Enter"
-                aria-label="Thêm từ khoá"
-                className="w-44 rounded-full border border-white/[0.1] bg-canvas px-3 py-1 text-xs text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
-              />
-            </form>
-          </div>
-        </div>
+      <SearchPanel
+        filter={filter}
+        onEdit={setFilter}
+        onSave={(next) => void save(next)}
+        busy={status.scanning || pending}
+        scanning={status.scanning}
+        onRun={(interactive) => void run(interactive)}
+        message={status.message}
+        needsVerification={status.needs_verification}
+      />
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <span className={LABEL}>Đăng trong</span>
-            <div className="flex gap-1.5">
-              {([7, 30] as const).map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => void save({ ...filter, days: d })}
-                  className={`${CHIP} ${filter.days === d ? 'border-amber-400/70 bg-amber-400/15 text-amber-200' : 'border-white/[0.1] text-zinc-300 hover:bg-white/[0.05]'}`}
-                >
-                  {d} ngày
-                </button>
-              ))}
-            </div>
-          </div>
-          <label>
-            <span className={LABEL}>Lượt thích tối thiểu</span>
-            <input
-              type="number"
-              min={0}
-              step={1000}
-              className={FIELD}
-              value={filter.min_likes}
-              onChange={(e) => setFilter({ ...filter, min_likes: Math.max(0, Number(e.target.value) || 0) })}
-              onBlur={() => void save(filter)}
-            />
-          </label>
-          <label>
-            <span className={LABEL}>Dài từ (phút)</span>
-            <input
-              type="number"
-              min={0}
-              className={FIELD}
-              value={Math.round(filter.min_duration_sec / 60)}
-              onChange={(e) => setFilter({ ...filter, min_duration_sec: Math.max(0, Number(e.target.value) || 0) * 60 })}
-              onBlur={() => void save(filter)}
-            />
-          </label>
-          <label>
-            <span className={LABEL}>Đến (phút, 0 = không giới hạn)</span>
-            <input
-              type="number"
-              min={0}
-              className={FIELD}
-              value={Math.round(filter.max_duration_sec / 60)}
-              onChange={(e) => setFilter({ ...filter, max_duration_sec: Math.max(0, Number(e.target.value) || 0) * 60 })}
-              onBlur={() => void save(filter)}
-            />
-          </label>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void run(false)}
-            disabled={status.scanning || pending}
-            className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-amber-300 disabled:opacity-50"
-          >
-            {status.scanning ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Play className="h-4 w-4" />}
-            {status.scanning ? 'Đang tìm…' : 'Tìm ngay'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void run(true)}
-            disabled={status.scanning || pending}
-            className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] px-4 py-2 text-sm font-medium text-zinc-100 hover:bg-white/[0.06] disabled:opacity-50"
-          >
-            <ShieldAlert className="h-4 w-4" />
-            Tìm thủ công (xác minh Douyin)
-          </button>
-          {status.message && (
-            <p className={`text-sm ${status.needs_verification ? 'text-amber-300' : 'text-zinc-400'}`}>{status.message}</p>
-          )}
-        </div>
-      </section>
+      <LinkBox
+        label="Dán link một video Douyin"
+        hint="Video dán vào luôn được giữ trên trang, kể cả khi không khớp bộ lọc."
+        onAdd={addLink}
+      />
 
       {error && (
         <p role="alert" className="flex items-start gap-2 whitespace-pre-line rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">
@@ -347,6 +264,26 @@ export function MusicPage() {
                     className="w-full rounded-md border border-transparent bg-transparent px-1 py-0.5 text-sm font-semibold text-zinc-50 hover:border-white/[0.1] focus-visible:border-amber-400 focus-visible:outline-none"
                   />
                   <p className="line-clamp-2 px-1 text-[12px] text-zinc-500">{item.title}</p>
+                  {item.status === 'downloading' && (
+                    <div className="px-1" aria-live="polite">
+                      <div
+                        role="progressbar"
+                        aria-label={`Tiến độ tải ${item.name}`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={item.total_bytes ? Math.floor((item.downloaded_bytes / item.total_bytes) * 100) : undefined}
+                        className="h-1.5 overflow-hidden rounded-full bg-white/[0.08]"
+                      >
+                        <div
+                          className={`h-full rounded-full bg-amber-400 transition-[width] duration-700 motion-reduce:transition-none ${item.total_bytes ? '' : 'w-1/4 animate-pulse'}`}
+                          style={item.total_bytes ? { width: `${(item.downloaded_bytes / item.total_bytes) * 100}%` } : undefined}
+                        />
+                      </div>
+                      <p className="mt-1 text-[11.5px] tabular-nums text-zinc-400">
+                        {item.downloaded_bytes ? progressText(item) : 'Đang kết nối…'}
+                      </p>
+                    </div>
+                  )}
                   {item.status === 'error' && item.error && <p className="px-1 text-[12px] text-rose-300">{item.error}</p>}
                 </div>
               </article>

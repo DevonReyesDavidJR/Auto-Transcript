@@ -13,7 +13,7 @@ import {
   ScanText,
   Trash2,
 } from 'lucide-react'
-import { STATUS_META, api, formatDuration, formatTimestamp } from '../api'
+import { STATUS_META, api, langLabel, formatDuration, formatTimestamp } from '../api'
 import { StageRail } from '../components/StageRail'
 import type { BlurBox, JobState, ScreenNote, Segment, Video, VideoDetail } from '../api'
 import { BlurBoxPreview } from '../components/BlurBoxPreview'
@@ -28,7 +28,7 @@ type JobStage = 'prepare' | 'render' | 'screen'
 
 const JOB_START: Record<JobStage, string> = {
   prepare: 'Đang tải video & nhận dạng phụ đề...',
-  render: 'Đang ghép phụ đề tiếng Thái & xuất video...',
+  render: 'Đang ghép phụ đề & xuất video...',
   screen: 'Đang dò vùng chữ & dịch chữ trên hình...',
 }
 
@@ -39,6 +39,7 @@ export function EditorPage({
 }: EditorPageProps) {
   const [allVideos, setAllVideos] = useState<Video[]>([])
   const [video, setVideo] = useState<VideoDetail | null>(null)
+  const lang = langLabel(video)
   const [segments, setSegments] = useState<Segment[]>([])
   const [segmentsDirty, setSegmentsDirty] = useState(false)
   const [notes, setNotes] = useState<ScreenNote[]>([])
@@ -231,7 +232,7 @@ export function EditorPage({
       const res = await api.updateSegments(video.id, segments)
       setSegments(res.segments)
       setSegmentsDirty(false)
-      setNotice('Đã lưu phụ đề tiếng Thái.')
+      setNotice(`Đã lưu phụ đề tiếng ${lang}.`)
       return true
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu phụ đề.')
@@ -249,9 +250,9 @@ export function EditorPage({
       const rename = <T extends Video>(v: T): T => (v.id === video.id ? { ...v, th_title } : v)
       setVideo((prev) => (prev ? rename(prev) : prev))
       setAllVideos((prev) => prev.map(rename))
-      setNotice('Đã lưu tên tiếng Thái.')
+      setNotice(`Đã lưu tên tiếng ${lang}.`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể lưu tên tiếng Thái.')
+      setError(err instanceof Error ? err.message : `Không thể lưu tên tiếng ${lang}.`)
     }
   }
 
@@ -335,7 +336,7 @@ export function EditorPage({
           const refreshed = await loadVideoDetail(targetVideoId)
           if (job.status === 'completed') {
             if (stage === 'render') {
-              setNotice('Xuất video sub Thái thành công! Bạn có thể xem trước hoặc mở thư mục chứa file.')
+              setNotice(`Xuất video sub ${lang} thành công! Bạn có thể xem trước hoặc mở thư mục chứa file.`)
               if (refreshed.output_media_url) setPreviewMode('exported')
             } else if (stage === 'screen') {
               setNotice(`Đã dò xong chữ trên hình: ${refreshed.notes.length} chú thích.`)
@@ -374,7 +375,7 @@ export function EditorPage({
     if (!video) return
     if (
       !window.confirm(
-        `Tạo lại sẽ thay toàn bộ ${segments.length} câu phụ đề Thái, kể cả các câu bạn đã sửa. Tiếp tục?`,
+        `Tạo lại sẽ thay toàn bộ ${segments.length} câu phụ đề ${lang}, kể cả các câu bạn đã sửa. Tiếp tục?`,
       )
     ) return
     setError(null)
@@ -510,7 +511,7 @@ export function EditorPage({
       </div>
 
       <label className="block rounded-xl border border-white/[0.08] bg-panel px-4 py-3 text-xs text-zinc-400">
-        Tên tiếng Thái (tự đặt khi dịch, dùng làm tên file xuất, tối đa 100 ký tự)
+        Tên tiếng {lang} (tự đặt khi dịch, dùng làm tên file xuất, tối đa 100 ký tự)
         <input
           key={`${video.id}-${video.th_title}`}
           type="text"
@@ -630,6 +631,7 @@ export function EditorPage({
               onChange={(next) => void handleBlurToggle(next)}
               speechSubtitles={video.speech_subtitles}
               onSpeechSubtitlesChange={(enabled) => void handleSpeechToggle(enabled)}
+              lang={lang}
             />
           )}
         </div>
@@ -677,7 +679,7 @@ export function EditorPage({
               {segments.length > 0 && (
                 <div className="md:col-span-2">
                   <label htmlFor="editor-translator" className="mb-1.5 block text-xs font-medium text-zinc-300">
-                    Bộ dịch phụ đề Trung – Thái
+                    Bộ dịch phụ đề Trung – {lang}
                   </label>
                   <div className="flex gap-2">
                     <select
@@ -712,7 +714,7 @@ export function EditorPage({
                   htmlFor="editor-resolution"
                   className="mb-1.5 block text-xs font-medium text-zinc-300"
                 >
-                  Độ phân giải xuất video (Giữ nguyên âm thanh gốc · Chỉ gắn sub Thái)
+                  Độ phân giải xuất video (Giữ nguyên âm thanh gốc · Chỉ gắn sub {lang})
                 </label>
                 <select
                   id="editor-resolution"
@@ -794,7 +796,7 @@ export function EditorPage({
                 ) : (
                   <Film className="h-4 w-4" />
                 )}
-                <span>Xuất video (Sub Thái)</span>
+                <span>Xuất video (Sub {lang})</span>
               </button>
             </div>
           </div>
@@ -805,7 +807,7 @@ export function EditorPage({
               <div>
                 <h2 className="text-sm font-semibold text-zinc-100">Chú thích chữ trên hình ({notes.length})</h2>
                 <p className="text-xs text-zinc-500">
-                  Chỉ lấy chữ to, giữ lâu hoặc được nhắc trong lời thoại. Để trống câu Thái thì không hiện.
+                  Chỉ lấy chữ to, giữ lâu hoặc được nhắc trong lời thoại. Để trống câu {lang} thì không hiện.
                 </p>
               </div>
               <div className="flex gap-2">
@@ -842,7 +844,7 @@ export function EditorPage({
                       lang="th"
                       value={note.th_text}
                       onChange={(e) => changeNotes(notes.map((n, j) => (j === i ? { ...n, th_text: e.target.value } : n)))}
-                      aria-label={`Chú thích tiếng Thái cho ${note.zh_text}`}
+                      aria-label={`Chú thích tiếng ${lang} cho ${note.zh_text}`}
                       className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-50 focus-visible:border-amber-400 focus-visible:outline-none"
                     />
                     <button
@@ -863,16 +865,16 @@ export function EditorPage({
           <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-panel">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
               <h2 className="text-sm font-semibold text-zinc-100">
-                Bảng thoại &amp; Phụ đề tiếng Thái ({segments.length})
+                Bảng thoại &amp; Phụ đề tiếng {lang} ({segments.length})
               </h2>
               <span className="text-xs text-zinc-500">
-                Sửa phụ đề tiếng Thái trực tiếp · Bấm Play để nghe lại đoạn gốc
+                Sửa phụ đề tiếng {lang} trực tiếp · Bấm Play để nghe lại đoạn gốc
               </span>
             </div>
 
             {segments.length === 0 ? (
               <div className="px-5 py-12 text-center text-sm text-zinc-500">
-                Chưa có phụ đề. Hãy nhấn &ldquo;Tải &amp; Dịch video này&rdquo; để nhận diện lời thoại tiếng Trung và dịch sang tiếng Thái.
+                Chưa có phụ đề. Hãy nhấn &ldquo;Tải &amp; Dịch video này&rdquo; để nhận diện lời thoại tiếng Trung và dịch sang tiếng {lang}.
               </div>
             ) : (
               <div className="max-h-[620px] divide-y divide-white/[0.06] overflow-y-auto">
@@ -937,7 +939,7 @@ export function EditorPage({
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-1.5 md:hidden">
                           <span className="text-xs font-medium text-zinc-500">
-                            Tiếng Thái
+                            Tiếng {lang}
                           </span>
                         </div>
 
@@ -946,7 +948,7 @@ export function EditorPage({
                           value={seg.th_text}
                           onChange={(e) => handleSegmentTextChange(seg.index, e.target.value)}
                           onFocus={() => setActiveSegmentIdx(seg.index)}
-                          aria-label={`Phụ đề tiếng Thái câu ${seg.index + 1}`}
+                          aria-label={`Phụ đề tiếng ${lang} câu ${seg.index + 1}`}
                           className="w-full resize-y rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm leading-relaxed text-zinc-50 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400/40"
                         />
                       </div>

@@ -235,6 +235,11 @@ export class ApiError extends Error {
   }
 }
 
+/** The subtitle language as the pages name it: Thai by default, English for Phim. */
+export function langLabel(video: { subtitle_lang?: 'th' | 'en' } | null | undefined): 'Thái' | 'Anh' {
+  return video?.subtitle_lang === 'en' ? 'Anh' : 'Thái'
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -291,6 +296,39 @@ export interface MusicItem {
   status: 'new' | 'queued' | 'downloading' | 'converting' | 'done' | 'error'
   path: string
   error: string
+  /** While downloading: bytes so far, of total_bytes, at speed_bps. */
+  downloaded_bytes: number
+  total_bytes: number
+  speed_bps: number
+}
+
+export type FilmFilter = MusicFilter
+
+export interface FilmItem {
+  douyin_id: string
+  title: string
+  author: string
+  cover_url: string
+  likes: number
+  duration_sec: number
+  width: number
+  height: number
+  create_time: number
+  landscape: boolean
+  added: boolean
+}
+
+export interface FilmStatus {
+  filter: FilmFilter
+  scanning: boolean
+  message: string
+  needs_verification: boolean
+  items: FilmItem[]
+}
+
+export interface FilmAddResult {
+  added: string[]
+  refused: Record<string, string>
 }
 
 export interface MusicStatus {
@@ -425,6 +463,17 @@ export const api = {
   renameMusic: (id: string, name: string) =>
     request<MusicItem>(`/api/music/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
   openMusicFolder: () => request<{ path: string }>('/api/music/open-folder', { method: 'POST' }),
+  addMusicLink: (url: string) =>
+    request<MusicItem>('/api/music/link', { method: 'POST', body: JSON.stringify({ url }) }),
+  getFilms: (showAdded: boolean) => request<FilmStatus>(`/api/films?show_added=${showAdded}`),
+  saveFilms: (filter: FilmFilter) =>
+    request<FilmStatus>('/api/films', { method: 'PUT', body: JSON.stringify(filter) }),
+  runFilms: (interactive: boolean) =>
+    request<{ started: boolean }>('/api/films/run', { method: 'POST', body: JSON.stringify({ interactive }) }),
+  addFilms: (ids: string[]) =>
+    request<FilmAddResult>('/api/films/add', { method: 'POST', body: JSON.stringify({ ids }) }),
+  addFilmLink: (url: string) =>
+    request<FilmAddResult>('/api/films/link', { method: 'POST', body: JSON.stringify({ url }) }),
 
   // Jobs
   getJob: (jobId: string) => request<JobState>(`/api/jobs/${jobId}`),
