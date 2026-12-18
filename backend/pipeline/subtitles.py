@@ -117,13 +117,14 @@ def subtitle_layout(text: str, font_path: Path, font_size: int, max_width: float
     """Lines and font size for a subtitle: balanced lines, shrunk to three quarters at most to stay in two."""
     draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     size = font_size
+    smallest = max(1, round(font_size * 0.75))  # compared as rounded: 33 * 0.75 = 24.75 would never be reached
     while True:
         font = _load_font(font_path, size)
         stroke = max(2, round(size / 10))
         lines = balanced_thai_lines(text, lambda t: draw.textlength(t, font=font) + 2 * stroke, max_width)
-        if len(lines) <= 2 or size <= font_size * 0.75:
+        if len(lines) <= 2 or size <= smallest:
             return lines, size
-        size = max(round(font_size * 0.75), round(size * 0.94))
+        size = max(smallest, min(size - 1, round(size * 0.94)))
 
 
 def render_subtitle_png(

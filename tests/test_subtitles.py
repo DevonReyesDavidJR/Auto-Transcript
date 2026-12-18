@@ -79,3 +79,22 @@ def test_pillow_with_harfbuzz_draws_without_starting_chromium(tmp_path, monkeypa
     painter.paint([("ก", tmp_path / "a.png")], frame_width=600, font_path=tmp_path / "f.ttf", font_size=40)
     painter.close()
     assert drawn == ["ก"] and seen == [1]
+
+
+def test_long_text_shrinks_and_stops_at_every_font_size():
+    import threading
+    from backend.config import SUBTITLE_FONT
+    from backend.pipeline.subtitles import subtitle_layout
+
+    text = "วันนี้เราจะมาสอนทำหมูสามชั้นตุ๋นซีอิ๊วแบบง่ายๆ ที่บ้านกันนะครับ ใส่น้ำตาลกรวดสองช้อน"
+    sizes = {}
+
+    def run():
+        for size in range(16, 80):
+            sizes[size] = subtitle_layout(text, SUBTITLE_FONT, size, 200)[1]
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(30)
+    assert not worker.is_alive(), f"stuck after size {max(sizes, default=None)}"
+    assert all(round(size * 0.75) <= got <= size for size, got in sizes.items())
