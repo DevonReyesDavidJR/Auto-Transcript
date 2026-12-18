@@ -26,6 +26,23 @@ _LLM_SYSTEM_PROMPT = (
 )
 
 
+_LLM_ENGLISH_PROMPT = (
+    "You are an expert Chinese-to-English subtitle translator for short films. "
+    "Translate each numbered Chinese segment of film dialogue into natural, idiomatic spoken English subtitles "
+    "that keep the full meaning, tone, emotion, names and numbers. "
+    "Write the way people talk in a film, not a literal word-for-word translation, without a trailing period, "
+    "and keep each line short and easy to read on screen. "
+    "Every th_text must be English: never copy, rephrase or explain the Chinese. "
+    "Return ONLY a JSON array with strictly the same number of items in the same order, "
+    'each shaped as {"index": <int>, "th_text": "<english subtitle>"}.'
+)
+
+
+def llm_prompt(lang: str = "th") -> str:
+    """The system prompt for the subtitle language; the JSON key stays th_text for both."""
+    return _LLM_ENGLISH_PROMPT if lang == "en" else _LLM_SYSTEM_PROMPT
+
+
 _THAI = re.compile(r"[\u0E00-\u0E7F]")
 _HAN = re.compile(r"[\u4E00-\u9FFF]")
 _LATIN_WORD = re.compile(r"[A-Za-z]{2,}")
@@ -45,6 +62,17 @@ def _is_thai_translation(seg: Segment) -> bool:
         return False
     source = seg.zh_text.lower()
     return all(w.lower() in _UNITS or w.lower() in source for w in _LATIN_WORD.findall(seg.th_text))
+
+
+def _is_english_translation(seg: Segment) -> bool:
+    if not _HAN.search(seg.zh_text):
+        return True
+    return bool(re.search(r"[A-Za-z]", seg.th_text)) and not _HAN.search(seg.th_text) and not _THAI.search(seg.th_text)
+
+
+def is_translation(seg: Segment, lang: str = "th") -> bool:
+    """Whether seg.th_text is a translation into lang of seg.zh_text."""
+    return _is_english_translation(seg) if lang == "en" else _is_thai_translation(seg)
 
 
 def _build_llm_payload(segments: list[Segment]) -> str:
@@ -112,11 +140,11 @@ def _translate_via_gtx(text: str, timeout: float = 20.0, source: str = "zh-CN", 
     return "".join(str(part[0]) for part in payload[0] if isinstance(part, list) and part and part[0]).strip()
 
 
-def _translate_chunk_text(text: str, sleep_fn=time.sleep) -> str:
+def _translate_chunk_text(text: str, sleep_fn=time.sleep, lang: str = "th") -> str:
     last_exc: Exception | None = None
     for attempt in range(_GOOGLE_MAX_RETRIES):
         try:
-            return _translate_via_gtx(text)
+            return _translate_via_gtx(text) if lang == "th" else _translate_via_gtx(text, target=lang)
         except Exception as exc:
             last_exc = exc
             if attempt < _GOOGLE_MAX_RETRIES - 1:
@@ -126,13 +154,16 @@ def _translate_chunk_text(text: str, sleep_fn=time.sleep) -> str:
     try:
         from deep_translator import GoogleTranslator
 
-        return (GoogleTranslator(source="zh-CN", target="th").translate(text) or "").strip()
+        return (GoogleTranslator(source="zh-CN", target=lang).translate(text) or "").strip()
     except Exception:
         assert last_exc is not None
         raise last_exc
 
 
 class FreeGoogleTranslator(TranslationProvider):
+    def __init__(self, lang: str = "th") -> None:
+        self.lang = lang
+
     def translate_segments(self, segments: list[Segment]) -> list[Segment]:
         if not segments:
             return []
@@ -163,11 +194,11 @@ class FreeGoogleTranslator(TranslationProvider):
                 time.sleep(_GOOGLE_THROTTLE_SEC)
             if len(indices) == 1:
                 i = indices[0]
-                results[i] = _translate_chunk_text(cleaned[i])
+                results[i] = _translate_chunk_text(cleaned[i], lang=self.lang)
                 continue
 
             joined = "\n".join(cleaned[i] for i in indices)
-            batch_out = _translate_chunk_text(joined)
+            batch_out = _translate_chunk_text(joined, lang=self.lang)
             lines = [line.strip() for line in batch_out.splitlines()]
             if len(lines) == len(indices):
                 for i, th in zip(indices, lines, strict=True):
@@ -177,7 +208,7 @@ class FreeGoogleTranslator(TranslationProvider):
                 for pos, i in enumerate(indices):
                     if pos > 0:
                         time.sleep(_GOOGLE_THROTTLE_SEC)
-                    results[i] = _translate_chunk_text(cleaned[i])
+                    results[i] = _translate_chunk_text(cleaned[i], lang=self.lang)
 
         return [
             seg.model_copy(update={"th_text": th})
@@ -189,6 +220,7 @@ def _translate_in_llm_batches(
     segments: list[Segment],
     call_batch,
     batch_size: int = _LLM_BATCH_SIZE,
+    lang: str = "th",
 ) -> list[Segment]:
     """Translate long segment lists in fixed-size batches so 30-60 min videos never hit output token limits."""
     results: list[Segment] = []
@@ -205,36 +237,40 @@ def _translate_in_llm_batches(
                 last_exc = exc
         if last_exc is not None:
             raise last_exc
-    return _retranslate_untranslated(results, call_batch)
+    return _retranslate_untranslated(results, call_batch, lang)
 
 
-def _retranslate_untranslated(results: list[Segment], call_batch) -> list[Segment]:
+def _retranslate_untranslated(results: list[Segment], call_batch, lang: str = "th") -> list[Segment]:
     """Small local models answer some lines in Chinese or English, or slip an English word into Thai
     ("ผัดให้เข้าflavor"). Ask once more for those alone, then Google Translate. A line that is still not
-    Thai is left empty, so no Chinese reaches the video; Thai with a stray English word is kept."""
-    bad = [seg for seg in results if not _is_thai_translation(seg)]
+    in the target language is left empty, so no Chinese reaches the video; Thai with a stray English
+    word is kept."""
+    ok = lambda seg: is_translation(seg, lang)  # noqa: E731
+    bad = [seg for seg in results if not ok(seg)]
     if not bad:
         return results
     fixed: dict[int, Segment] = {}
     try:
-        fixed = {s.index: s for s in _parse_llm_translations(call_batch(bad), bad) if _is_thai_translation(s)}
+        fixed = {s.index: s for s in _parse_llm_translations(call_batch(bad), bad) if ok(s)}
     except Exception:
         pass
     still = [seg for seg in bad if seg.index not in fixed]
     if still:
         try:
-            fixed.update((s.index, s) for s in FreeGoogleTranslator().translate_segments(still) if _is_thai_translation(s))
+            fixed.update((s.index, s) for s in FreeGoogleTranslator(lang).translate_segments(still) if ok(s))
         except Exception:
             pass
+    keep = (lambda seg: False) if lang == "en" else _readable_thai
     return [
-        seg if _is_thai_translation(seg) else fixed.get(
-            seg.index, seg if _readable_thai(seg) else seg.model_copy(update={"th_text": ""}))
+        seg if ok(seg) else fixed.get(
+            seg.index, seg if keep(seg) else seg.model_copy(update={"th_text": ""}))
         for seg in results
     ]
 
 
 class GeminiTranslator(TranslationProvider):
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash") -> None:
+    def __init__(self, api_key: str, model: str = "gemini-2.5-flash", lang: str = "th") -> None:
+        self.lang = lang
         self.api_key = api_key
         self.model = model
 
@@ -246,15 +282,16 @@ class GeminiTranslator(TranslationProvider):
         client = genai.Client(api_key=self.api_key)
 
         def _call(batch: list[Segment]) -> str:
-            prompt = f"{_LLM_SYSTEM_PROMPT}\n\nSegments:\n{_build_llm_payload(batch)}"
+            prompt = f"{llm_prompt(self.lang)}\n\nSegments:\n{_build_llm_payload(batch)}"
             response = client.models.generate_content(model=self.model, contents=prompt)
             return response.text or ""
 
-        return _translate_in_llm_batches(segments, _call)
+        return _translate_in_llm_batches(segments, _call, lang=self.lang)
 
 
 class OpenAITranslator(TranslationProvider):
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini") -> None:
+    def __init__(self, api_key: str, model: str = "gpt-4o-mini", lang: str = "th") -> None:
+        self.lang = lang
         self.api_key = api_key
         self.model = model
 
@@ -269,13 +306,13 @@ class OpenAITranslator(TranslationProvider):
             response = client.chat.completions.create(
                 model=self.model,
                 messages=[
-                    {"role": "system", "content": _LLM_SYSTEM_PROMPT},
+                    {"role": "system", "content": llm_prompt(self.lang)},
                     {"role": "user", "content": _build_llm_payload(batch)},
                 ],
             )
             return response.choices[0].message.content or ""
 
-        return _translate_in_llm_batches(segments, _call)
+        return _translate_in_llm_batches(segments, _call, lang=self.lang)
 
 
 class OllamaTranslator(TranslationProvider):
@@ -286,7 +323,9 @@ class OllamaTranslator(TranslationProvider):
         base_url: str = "http://127.0.0.1:11434",
         model: str = "qwen2.5:7b",
         timeout: float = 120.0,
+        lang: str = "th",
     ) -> None:
+        self.lang = lang
         self.base_url = (base_url or "http://127.0.0.1:11434").rstrip("/")
         self.model = (model or "qwen2.5:7b").strip()
         self.timeout = timeout
@@ -304,7 +343,7 @@ class OllamaTranslator(TranslationProvider):
                         "stream": False,
                         "options": {"temperature": 0.1},
                         "messages": [
-                            {"role": "system", "content": _LLM_SYSTEM_PROMPT},
+                            {"role": "system", "content": llm_prompt(self.lang)},
                             {"role": "user", "content": _build_llm_payload(batch)},
                         ],
                     },
@@ -320,4 +359,4 @@ class OllamaTranslator(TranslationProvider):
             message = data.get("message") if isinstance(data, dict) else None
             return str((message or {}).get("content") or "")
 
-        return _translate_in_llm_batches(segments, _call, batch_size=20)
+        return _translate_in_llm_batches(segments, _call, batch_size=20, lang=self.lang)

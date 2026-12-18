@@ -45,6 +45,14 @@ from backend.providers.ai import (
 from backend.providers.douyin import get_douyin_provider
 
 
+LANG_SUFFIX = {"th": "thai", "en": "en"}  # export file names: <douyin id>_thai.mp4, <douyin id>_en.mp4
+_LANG_NAME = {"th": "Thái", "en": "Anh"}
+
+
+def _lang_name(video: Video | None) -> str:
+    return _LANG_NAME[video.subtitle_lang if video is not None else "th"]
+
+
 def _clean_thai_subtitle(text: str) -> str:
     cleaned = " ".join(text.split())
     if cleaned.endswith(".") and not cleaned.endswith("...") and not re.search(r"\d\.$", cleaned):
@@ -129,7 +137,7 @@ class PipelineOrchestrator:
             return
         try:
             line = Segment(index=0, start_sec=0, end_sec=0, zh_text=source)
-            title = get_translation_provider(settings).translate_segments([line])[0].th_text
+            title = self._translator(settings, video.subtitle_lang).translate_segments([line])[0].th_text
         except Exception:
             # A missing title must not lose a finished translation or export.
             logging.getLogger(__name__).warning("No Thai title for video %s", video.id, exc_info=True)
@@ -139,21 +147,36 @@ class PipelineOrchestrator:
             title = title[:101].rsplit(" ", 1)[0][:100]
         self.db.set_thai_title(video.id, title)
 
+    def _export_folder(self, video, settings: AppSettings) -> Path:
+        """Thai exports at the top of the export folder; English films (Phim lẻ) in its Phim folder."""
+        folder = export_dir(self.paths, settings)
+        return folder / "Phim" if video.subtitle_lang == "en" else folder
+
     def _output_stem(self, video_id: int) -> str:
         """Name exports after the Thai title, which YouTube prefills from the file name."""
         video = self.db.get_video(video_id)
         stem = re.sub(r'[/\\:*?"<>|\s\x00-\x1f]+', " ", video.th_title).strip(" .")
         if not stem:
-            return f"{video.douyin_id}_thai"
-        target = export_dir(self.paths, self.db.get_settings()) / f"{stem}.mp4"
+            return f"{video.douyin_id}_{LANG_SUFFIX[video.subtitle_lang]}"
+        target = self._export_folder(video, self.db.get_settings()) / f"{stem}.mp4"
         if target.exists() and str(target) != video.output_path:
             return f"{stem} {video.douyin_id}"
         return stem
 
+    def _translator(self, settings: AppSettings, lang: str = "th"):
+        """Thai keeps the one-argument call it always made; English asks for an English target."""
+        return get_translation_provider(settings) if lang == "th" else get_translation_provider(settings, lang)
+
+    def ensure_title(self, video_id: int) -> str:
+        """The video's title in its subtitle language, made now if it has none yet ("" if it cannot be)."""
+        video = self.db.get_video(video_id)
+        self._ensure_thai_title(video, self.db.get_settings())
+        return self.db.get_video(video_id).th_title
+
     def _translate(
         self, video: Video, segments: list[Segment], settings: AppSettings
     ) -> None:
-        translator = get_translation_provider(settings)
+        translator = self._translator(settings, video.subtitle_lang)
         translated = translator.translate_segments(segments)
         cleaned = [
             seg.model_copy(
@@ -167,12 +190,12 @@ class PipelineOrchestrator:
         ]
         self.db.replace_segments(video.id, cleaned)
 
-    def _judge(self, settings: AppSettings) -> VisionJudge | None:
+    def _judge(self, settings: AppSettings, lang: str = "th") -> VisionJudge | None:
         """The local vision model, when it is on and installed. Either way self.judge_message says what happened."""
         if not settings.vision_judge:
             self.judge_message = ""
             return None
-        judge = VisionJudge(settings.ollama_base_url, settings.vision_model)
+        judge = VisionJudge(settings.ollama_base_url, settings.vision_model, lang=lang)
         available = judge.available()
         self.judge_message = judge.message
         if not available:
@@ -191,11 +214,12 @@ class PipelineOrchestrator:
     ) -> list[CaptionBox]:
         """Locate every Chinese text to blur, and store the Thai that goes in place of each one nobody says aloud."""
         video = self.db.get_video(video_id)
-        captions, notes = scanned or scan_screen(raw_path, self.db.get_segments(video_id), judge=self._judge(settings))
+        captions, notes = scanned or scan_screen(
+            raw_path, self.db.get_segments(video_id), judge=self._judge(settings, video.subtitle_lang))
         self.db.update_video_status(video_id, video.status, captions=captions)
         if not with_notes:
             return captions
-        translator = get_translation_provider(settings)
+        translator = self._translator(settings, video.subtitle_lang)
         lines = [
             Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text)
             for i, n in enumerate(notes)
@@ -238,8 +262,8 @@ class PipelineOrchestrator:
 
     def retranslate_video(self, video_id: int, job_id: str) -> None:
         """Rebuild the Thai subtitles from the saved Chinese transcript."""
-        step = "Đang dịch lại phụ đề tiếng Thái"
         video = self.db.get_video(video_id)
+        step = f"Đang dịch lại phụ đề tiếng {_lang_name(video)}"
         try:
             if video is None:
                 raise ValueError(f"Video {video_id} not found")
@@ -247,7 +271,7 @@ class PipelineOrchestrator:
             self.db.update_job(job_id, "running", 20, step)
             self._translate(video, self.db.get_segments(video_id), self.db.get_settings())
             self.db.update_video_status(video_id, "review_ready", overflow_segment_ids=[])
-            self.db.update_job(job_id, "completed", 100, "Phụ đề tiếng Thái đã sẵn sàng")
+            self.db.update_job(job_id, "completed", 100, f"Phụ đề tiếng {_lang_name(video)} đã sẵn sàng")
         except Exception as exc:
             self.db.update_job(job_id, "failed", 20, step, error=_job_error(exc))
             if video is not None:
@@ -334,7 +358,7 @@ class PipelineOrchestrator:
                 progress = 60
                 step = "Không có lời nói, đang đọc phụ đề trên hình"
                 self.db.update_job(job_id, "running", progress, step)
-                captions, unspoken = scan_screen(raw_path, [], judge=self._judge(settings))
+                captions, unspoken = scan_screen(raw_path, [], judge=self._judge(settings, video.subtitle_lang))
                 if not unspoken:
                     raise ValueError("Video không có lời nói và không thấy phụ đề chữ Trung trên hình.")
                 segments = [Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text)
@@ -343,14 +367,14 @@ class PipelineOrchestrator:
                 watch.lap("đọc chữ trên hình")
 
             progress = 80
-            step = "Đang dịch phụ đề sang tiếng Thái"
+            step = f"Đang dịch phụ đề sang tiếng {_lang_name(video)}"
             self.db.update_job(job_id, "running", progress, step)
 
             self._translate(video, segments, settings)
             self._ensure_thai_title(video, settings)
             watch.lap("dịch")
 
-            done = "Phụ đề tiếng Thái đã sẵn sàng"
+            done = f"Phụ đề tiếng {_lang_name(video)} đã sẵn sàng"
             progress = 88
             step = "Đang dò vùng chữ & dịch chữ trên hình"
             self.db.update_job(job_id, "running", progress, step)
@@ -388,7 +412,7 @@ class PipelineOrchestrator:
         def _painted() -> None:
             painted[0] += 1
             self.db.update_job(job_id, "running", progress,
-                               f"Đang tạo ảnh phụ đề tiếng Thái: {painted[0]}/{painted[1]}")
+                               f"Đang tạo ảnh phụ đề tiếng {_lang_name(video)}: {painted[0]}/{painted[1]}")
 
         painter = SubtitlePainter(on_item=_painted)
         stack = ExitStack()
@@ -418,7 +442,7 @@ class PipelineOrchestrator:
                 self._check_disk(raw_path, duration_sec, 1_600_000 if resolution == "2160p" else 1_300_000)
 
             progress = 15
-            step = "Đang tạo ảnh phụ đề tiếng Thái (HarfBuzz)"
+            step = f"Đang tạo ảnh phụ đề tiếng {_lang_name(video)} (HarfBuzz)"
             self.db.update_video_status(video_id, "rendering")
             self._wait_turn(stack, job_id, progress)
             watch.lap("chờ", skip_under=1)
@@ -535,12 +559,14 @@ class PipelineOrchestrator:
             self.db.update_job(job_id, "running", progress, step)
 
             if automatic:
-                stem = f"{video.douyin_id}_thai"  # The series worker finds its files by Douyin id.
+                # The series worker finds its files by Douyin id.
+                stem = f"{video.douyin_id}_{LANG_SUFFIX[video.subtitle_lang]}"
             else:
                 self._ensure_thai_title(video, settings)
                 stem = self._output_stem(video_id)
             # Series files stay in the app's folder, where the series worker looks for them.
-            output_mp4 = (self.paths.outputs_dir if automatic else export_dir(self.paths, settings)) / f"{stem}.mp4"
+            output_mp4 = (self.paths.outputs_dir if automatic else self._export_folder(video, settings)) / f"{stem}.mp4"
+            output_mp4.parent.mkdir(parents=True, exist_ok=True)
             render_shorts_video(
                 raw_video=raw_path,
                 segments=segments,

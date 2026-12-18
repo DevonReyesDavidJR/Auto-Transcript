@@ -153,6 +153,7 @@ class Database:
                 ("notes_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("captions_json", "TEXT"),
                 ("speech_subtitles", "INTEGER NOT NULL DEFAULT 1"),
+                ("subtitle_lang", "TEXT NOT NULL DEFAULT 'th'"),  # "th" or "en"; never changes after insert
             ):
                 if column not in existing:
                     conn.execute(f"ALTER TABLE videos ADD COLUMN {column} {spec}")
@@ -213,7 +214,7 @@ class Database:
         with self._connect() as conn:
             conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
 
-    def upsert_video(self, video: DouyinVideoMeta, channel_id: int | None = None) -> int:
+    def upsert_video(self, video: DouyinVideoMeta, channel_id: int | None = None, lang: str = "th") -> int:
         now = _utc_now()
         with self._connect() as conn:
             settings_row = conn.execute("SELECT payload_json FROM settings WHERE id = 1").fetchone()
@@ -228,9 +229,9 @@ class Database:
                 INSERT INTO videos (
                     channel_id, douyin_id, title, like_count, duration_sec,
                     cover_url, video_url, width, height, status, blur_box_json,
-                    overflow_segment_ids_json, created_at, updated_at
+                    overflow_segment_ids_json, created_at, updated_at, subtitle_lang
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, '[]', ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, '[]', ?, ?, ?)
                 ON CONFLICT(douyin_id) DO UPDATE SET
                     channel_id = COALESCE(videos.channel_id, excluded.channel_id),
                     title = excluded.title,
@@ -255,6 +256,7 @@ class Database:
                     default_blur_json,
                     now,
                     now,
+                    lang,
                 ),
             )
             row = conn.execute(
@@ -285,10 +287,22 @@ class Database:
             output_path=row["output_path"],
             blur_box=BlurBox.model_validate_json(row["blur_box_json"]),
             speech_subtitles=bool(row["speech_subtitles"]),
+            subtitle_lang=row["subtitle_lang"],
             overflow_segment_ids=json.loads(row["overflow_segment_ids_json"]),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
+
+    def video_lang(self, douyin_id: str) -> str | None:
+        """The subtitle language of a video already in the library, deleted or not; None if never added."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT subtitle_lang FROM videos WHERE douyin_id = ?", (douyin_id,)).fetchone()
+        return row["subtitle_lang"] if row else None
+
+    def in_library(self) -> set[str]:
+        """Douyin ids of the videos in Kho video now (deleted ones left out), in any language."""
+        with self._connect() as conn:
+            return {r[0] for r in conn.execute(f"SELECT douyin_id FROM videos WHERE {_NOT_DELETED}")}
 
     def list_videos(
         self,

@@ -10,9 +10,11 @@ _MAX_FAILURES = 3  # in a row: likely a dead cookie or a full disk, so stop befo
 
 
 def next_new(db, studio) -> Video | None:
-    """Most liked new video that is not a series episode (the series worker handles those)."""
+    """Most liked new Thai video that is not a series episode (the series worker handles those).
+    English films (Phim lẻ) are reviewed and exported by hand."""
     state = studio.store.state()
-    return next((v for v in db.list_videos(status="new") if not state.get("source_" + v.douyin_id)), None)
+    return next((v for v in db.list_videos(status="new")
+                 if v.subtitle_lang == "th" and not state.get("source_" + v.douyin_id)), None)
 
 
 async def auto_edit_worker(db, orchestrator, studio, idle_sec: float = 30) -> None:

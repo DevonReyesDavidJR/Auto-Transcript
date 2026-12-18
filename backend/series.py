@@ -12,6 +12,8 @@ else:
     import fcntl
 
 LOCAL = "local"  # Exports stay on this computer; the channel column predates that.
+LOCAL_EN = "local-en"  # Phim bộ: the English line keeps its own approvals and exports.
+_TAKEN = {"th": "Đã có trong Series (tiếng Thái).", "en": "Đã có trong Phim (tiếng Anh)."}
 
 
 def _try_lock(handle) -> bool:
@@ -52,6 +54,11 @@ class SeriesStore:
                     key TEXT PRIMARY KEY, value TEXT NOT NULL
                 );
             """)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(mixes)")}
+            for column, spec in (("lang", "TEXT NOT NULL DEFAULT 'th'"),  # "th" Series, "en" Phim bộ
+                                 ("display_title", "TEXT NOT NULL DEFAULT ''")):  # Phim's English title
+                if column not in columns:
+                    conn.execute(f"ALTER TABLE mixes ADD COLUMN {column} {spec}")
 
     @contextmanager
     def lock(self, name: str):
@@ -82,17 +89,25 @@ class SeriesStore:
         with self.db._connect() as conn:
             return dict(conn.execute("SELECT key,value FROM studio_state"))
 
-    def register(self, item: dict):
+    def register(self, item: dict, lang: str = "th"):
+        """A collection belongs to one language: the other line cannot take it."""
         with self.db._connect() as conn:
+            row = conn.execute("SELECT lang FROM mixes WHERE mix_id=?", (item["mix_id"],)).fetchone()
+            if row and row[0] != lang:
+                raise ValueError(_TAKEN[row[0]])
             cursor = conn.execute("""
-                INSERT INTO mixes(mix_id,author_id,author,title,total)
-                VALUES (:mix_id,:author_id,:author,:title,:total)
+                INSERT INTO mixes(mix_id,author_id,author,title,total,lang)
+                VALUES (:mix_id,:author_id,:author,:title,:total,:lang)
                 ON CONFLICT(mix_id) DO UPDATE SET title=excluded.title,
                 author=excluded.author,total=max(mixes.total,excluded.total)
                 WHERE mixes.author_id=excluded.author_id
-            """, item)
+            """, {**item, "lang": lang})
             if not cursor.rowcount:
                 raise ValueError("Tác giả khác với dữ liệu đã lưu. Cần kiểm tra series.")
+
+    def rename(self, mix: str, title: str):
+        with self.db._connect() as conn:
+            conn.execute("UPDATE mixes SET display_title=? WHERE mix_id=?", (title, mix))
 
     def sync(self, mix: str, items: list[dict]):
         try:
@@ -122,15 +137,17 @@ class SeriesStore:
                 "SELECT 1 FROM approvals WHERE channel=? AND mix_id=? AND approved=1",
                 (channel, mix)).fetchone())
 
-    def catalogue(self, channel):
+    def catalogue(self, channel, lang=None):
+        """Collections with progress; only one language's when lang is given."""
         with self.db._connect() as conn:
             return [dict(row) for row in conn.execute("""
                 SELECT m.*, coalesce(a.approved,0) AS approved,
                   (SELECT count(*) FROM episodes e WHERE e.mix_id=m.mix_id) AS known,
                   (SELECT count(*) FROM published p WHERE p.channel=? AND p.mix_id=m.mix_id) AS done
                 FROM mixes m LEFT JOIN approvals a ON a.mix_id=m.mix_id AND a.channel=?
+                WHERE ? IS NULL OR m.lang=?
                 ORDER BY approved DESC, known DESC, m.mix_id
-            """, (channel, channel))]
+            """, (channel, channel, lang, lang))]
 
     def episodes(self, mix):
         with self.db._connect() as conn:
@@ -142,8 +159,8 @@ class SeriesStore:
             return conn.execute("SELECT count(*) FROM published WHERE channel=? AND day=?",
                                 (channel, day)).fetchone()[0]
 
-    def next_episode(self, channel: str, day: str):
-        if self.count(channel, day) >= 10:
+    def next_episode(self, channel: str, day: str, per_day: int = 10, lang=None):
+        if self.count(channel, day) >= per_day:
             return None
         with self.db._connect() as conn:
             # A partial final day belongs to that series even if another is ready.
@@ -151,7 +168,7 @@ class SeriesStore:
                                  (channel, day)).fetchone()
             active = conn.execute("""SELECT mix_id FROM published WHERE channel=?
                                      ORDER BY rowid DESC LIMIT 1""", (channel,)).fetchone()
-            choices = [m for m in self.catalogue(channel) if m["approved"] and m["done"] < m["total"]]
+            choices = [m for m in self.catalogue(channel, lang) if m["approved"] and m["done"] < m["total"]]
             if today:
                 choices = [m for m in choices if m["mix_id"] == today[0]]
             if active:

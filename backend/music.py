@@ -50,3 +50,14 @@ def unique_path(folder: Path, name: str) -> Path:
         path = folder / f"{name} ({n}).mp4"
         n += 1
     return path
+
+
+_LINK = re.compile(r"https?://[^\s，。！]+")
+
+
+def first_link(text: str) -> str:
+    """The link in what was pasted: Douyin's share text wraps it in Chinese words."""
+    match = _LINK.search(text or "")
+    if not match:
+        raise ValueError("Không thấy link Douyin trong đoạn đã dán.")
+    return match.group(0).rstrip(".,;)")

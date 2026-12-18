@@ -441,6 +441,11 @@ _PARALLEL_PIECE_BYTES = 1024 * 1024  # small pieces, so the faster CDN host ends
 _SLOW_AFTER_SEC = 4.0
 _SLOW_BYTES_PER_SEC = 150_000
 _PARALLEL_WORKERS = 8
+# 4K files run to hundreds of MB, and Douyin's CDN caps each connection: more connections and
+# fewer round trips per megabyte.
+_BIG_FILE_BYTES = 100_000_000
+_BIG_FILE_WORKERS = 16
+_BIG_FILE_PIECE_BYTES = 4 * 1024 * 1024
 
 
 def _download_parallel_ranges(
@@ -592,8 +597,11 @@ def download_direct_stream(
         if re.search(r"[?&]line=[01]\b", url):
             other = re.sub(r"([?&]line=)([01])\b", lambda m: m[1] + str(1 - int(m[2])), url)
             mirror_url, mirror_total = _probe_ranges(client, other, headers)
+        big = total >= _BIG_FILE_BYTES
         if _download_parallel_ranges(
             final_url, total, headers, dest_path, on_progress=on_progress,
+            workers=_BIG_FILE_WORKERS if big else _PARALLEL_WORKERS,
+            piece_bytes=_BIG_FILE_PIECE_BYTES if big else _PARALLEL_PIECE_BYTES,
             mirror_url=mirror_url if mirror_total == total else "",
         ):
             return True

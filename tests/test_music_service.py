@@ -212,3 +212,53 @@ def test_download_uses_the_cookie_downloader_with_the_found_link(tmp_path, monke
     svc.download(["1"], {})
     assert got == ["https://v.douyin/clean.mp4"]
     assert svc.status(show_downloaded=True).items[0].status == "done"
+
+
+class LinkProvider:
+    def __init__(self, found):
+        self.found, self.asked = found, []
+
+    def fetch_single_video(self, url):
+        self.asked.append(url)
+        return self.found
+
+
+def test_a_pasted_link_becomes_a_card_whatever_the_filter(tmp_path):
+    old = meta(9, likes=3, age_days=200, music="晴天", singer="周杰伦")
+    svc = service(tmp_path, Source({}))
+    links = LinkProvider(old)
+    svc.provider = lambda: links
+    item = svc.add_link("7.4 复制打开抖音 https://v.douyin.com/abc/ 看看")
+    assert links.asked == ["https://v.douyin.com/abc/"]
+    assert item.douyin_id == "9" and item.name == "周杰伦 - 晴天（现场）" and item.status == "new"
+    assert [i.douyin_id for i in svc.status().items] == ["9"]
+
+
+def test_a_pasted_link_without_a_link_is_refused(tmp_path):
+    svc = service(tmp_path, Source({}))
+    import pytest
+    with pytest.raises(ValueError, match="link"):
+        svc.add_link("không có gì")
+
+
+def test_download_progress_is_shown_on_the_card(tmp_path, monkeypatch):
+    import backend.music_service as ms
+
+    monkeypatch.setattr(ms, "_probe_video_dimensions", lambda p: (1920, 1080))
+    svc = service(tmp_path, Source({"现场": [meta(1)]}))
+    svc.run()
+    seen = []
+
+    class Provider:
+        def download_video(self, m, dest, on_progress=None):
+            on_progress(50_000_000, 200_000_000, 12_500_000.0)
+            item = svc.status().items[0]
+            seen.append((item.status, item.downloaded_bytes, item.total_bytes, item.speed_bps))
+            dest.write_bytes(b"v")
+            return dest
+
+    svc.provider = lambda: Provider()
+    svc.download(["1"], {})
+    assert seen == [("downloading", 50_000_000, 200_000_000, 12_500_000.0)]
+    done = svc.status(show_downloaded=True).items[0]
+    assert done.status == "done" and done.total_bytes == 0

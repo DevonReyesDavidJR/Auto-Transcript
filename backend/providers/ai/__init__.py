@@ -67,20 +67,22 @@ def get_asr_provider(settings: AppSettings) -> ASRProvider:
     return OpenAIWhisperASR(api_key=settings.openai_api_key.strip())
 
 
-def get_translation_provider(settings: AppSettings) -> TranslationProvider:
+def get_translation_provider(settings: AppSettings, lang: str = "th") -> TranslationProvider:
+    """The translator the settings pick, aimed at lang: "th" for Thai, "en" for Phim's English."""
     _validate_translation(settings)
     if settings.translation_provider == "local":
-        return LocalTranslator()
+        return LocalTranslator(lang=lang)
     if settings.translation_provider == "google_free":
-        return FreeGoogleTranslator()
+        return FreeGoogleTranslator(lang=lang)
     if settings.translation_provider == "ollama":
         return OllamaTranslator(
             base_url=settings.ollama_base_url,
             model=settings.ollama_model,
+            lang=lang,
         )
     if settings.translation_provider == "gemini":
-        return GeminiTranslator(api_key=settings.gemini_api_key.strip())
-    return OpenAITranslator(api_key=settings.openai_api_key.strip())
+        return GeminiTranslator(api_key=settings.gemini_api_key.strip(), lang=lang)
+    return OpenAITranslator(api_key=settings.openai_api_key.strip(), lang=lang)
 
 
 __all__ = [

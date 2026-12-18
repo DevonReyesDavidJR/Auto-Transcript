@@ -77,3 +77,9 @@ def test_worker_switches_off_after_three_failures_in_a_row(tmp_path):
     asyncio.run(run())
     assert db.get_settings().auto_edit is False
     assert [v.status for v in db.list_videos()].count("new") == 1  # the fourth was left alone
+
+
+def test_next_new_leaves_english_films_for_review(tmp_path):
+    db = _db(tmp_path)
+    db.upsert_video(DouyinVideoMeta(douyin_id="9", title="AI短剧", like_count=999, duration_sec=5), lang="en")
+    assert next_new(db, _studio({})).douyin_id == "4"  # Phim lẻ films are edited by hand, never auto-exported

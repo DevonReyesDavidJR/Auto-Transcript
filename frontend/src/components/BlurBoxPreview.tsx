@@ -35,6 +35,8 @@ interface BlurBoxPreviewProps {
   /** Whether the spoken lines go in the video; off for a soundtrack that is only music. */
   speechSubtitles?: boolean
   onSpeechSubtitlesChange?: (enabled: boolean) => void
+  /** The subtitle language's name, 'Thái' or 'Anh'. */
+  lang?: string
 }
 
 interface ControlsProps {
@@ -126,6 +128,7 @@ export function BlurBoxPreview({
   onChange,
   speechSubtitles = true,
   onSpeechSubtitlesChange,
+  lang = 'Thái',
 }: BlurBoxPreviewProps) {
   const modalVideoRef = useRef<HTMLVideoElement | null>(null)
   const modalStartRef = useRef(0)
@@ -507,18 +510,18 @@ export function BlurBoxPreview({
           <button
             type="button"
             onClick={() => setShowSubPreview((v) => !v)}
-            title="Hiện/ẩn xem trước phụ đề Thái"
+            title={`Hiện/ẩn xem trước phụ đề ${lang}`}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1 text-xs text-slate-300 transition hover:border-slate-600 hover:text-white"
           >
             {showSubPreview ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            <span>Sub Thái</span>
+            <span>Sub {lang}</span>
           </button>
         </div>
       </div>
 
       {!speechSubtitles && (
         <p className="text-xs text-zinc-400">
-          Lời nói không được chèn vào video, chỉ còn chữ Thái thay cho phụ đề trên hình. Dùng cho video chỉ có nhạc nền.
+          Lời nói không được chèn vào video, chỉ còn chữ {lang} thay cho phụ đề trên hình. Dùng cho video chỉ có nhạc nền.
         </p>
       )}
 
