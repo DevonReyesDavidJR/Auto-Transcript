@@ -14,6 +14,7 @@ from backend.config import export_dir
 from backend.models import DouyinVideoMeta
 from backend.music import music_name, safe_filename, unique_path
 from backend.pipeline.video import _probe_video_dimensions, pad_to_landscape
+from backend.providers.douyin import get_douyin_provider
 from backend.providers.douyin.base import DouyinVerificationRequired
 
 DEFAULT_KEYWORDS = ["现场", "演唱会", "live现场", "翻唱现场", "乐队现场", "音乐节", "热歌", "新歌", "AI翻唱", "AI歌曲", "AI音乐"]
@@ -57,8 +58,11 @@ class MusicStatus(BaseModel):
 
 
 class MusicService:
-    def __init__(self, db, paths, studio, queue, now=time.time):
+    def __init__(self, db, paths, studio, queue, now=time.time, provider=None):
         self.db, self.paths, self.studio, self.queue, self.now = db, paths, studio, queue, now
+        # Kho video's downloader: the link the search found, then a fresh one, then yt-dlp, with the cookie.
+        # The public share page offers many videos only with a watermark.
+        self.provider = provider or (lambda: get_douyin_provider(self.db.get_settings()))
         self._run_lock, self._download_lock = Lock(), Lock()
         with self.db._connect() as conn:
             conn.execute("""
@@ -217,7 +221,7 @@ class MusicService:
             work.mkdir(parents=True, exist_ok=True)
             self._set(douyin_id, status="downloading")
             raw = work / f"{douyin_id}.mp4"
-            self.studio.source(False).download(douyin_id, raw)
+            self.provider().download_video(meta, raw)
             width, height = _probe_video_dimensions(raw)
             if not width > height:
                 self._set(douyin_id, status="converting")
