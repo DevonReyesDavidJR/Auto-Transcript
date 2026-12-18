@@ -172,6 +172,7 @@ export interface Video {
   blur_box: BlurBox
   /** Off when the soundtrack is only music: the spoken lines are then left out of the export. */
   speech_subtitles: boolean
+  subtitle_lang: 'th' | 'en'
   overflow_segment_ids: number[]
   created_at: string
   updated_at: string

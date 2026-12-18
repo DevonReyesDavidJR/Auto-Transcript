@@ -224,3 +224,21 @@ def test_film_episode_is_not_taken_by_auto_edit(tmp_path): ...
 - Consumes: Task 5 and Task 6 routes.
 - Produces: sidebar item `{ key: 'films', label: 'Phim', hint: 'Phim AI, sub Anh', icon: Clapperboard }` after Nhạc Trung; `SeriesPage({ base = '/api/series', english = false })` (English: per-day input, editable display title, copy says tiếng Anh); `FilmsPage` with two tabs `Phim bộ` (SeriesPage english) and `Phim lẻ` (Nhạc Trung-like grid, bottom bar `Đưa vào Kho video (N)`, refusals shown per card); `langLabel(video) -> 'Thái' | 'Anh'` used for every subtitle-language word in FeedPage/EditorPage, and an `EN` badge on English cards.
 - [ ] **Step 1**: types and api calls; **Step 2**: pages; **Step 3**: `npx tsc --noEmit` and `npm run build` pass; **Step 4**: screenshot shows both tabs, an EN card in Kho video and "Tiếng Anh" in the editor; **Step 5: Commit** `Phim: page and English labels` with `frontend/dist`.
+
+### Task 8: Paste one video link in Nhạc Trung and Phim
+
+Added mid-run at the user's request: "với mục nhạc và phim cũng thêm mục dán video lẻ".
+
+**Files:**
+- Modify: `backend/music_service.py`, `backend/api/music.py`, `backend/film_service.py`, `backend/api/films.py`, `frontend/src/api.ts`, `frontend/src/pages/MusicPage.tsx`, `frontend/src/pages/FilmsPage.tsx`, `frontend/dist`
+- Test: `tests/test_music_service.py`, `tests/test_film_service.py`
+
+**Interfaces:**
+- Consumes: the cookie provider's `fetch_single_video(url) -> DouyinVideoMeta` (resolves short `v.douyin.com` links and full links); Task 6 `FilmService.add`.
+- Produces: `MusicService.add_link(url: str) -> MusicItem` (fetches the video, stores it as a card with its Chinese name whatever the filter says, status `new`; a done video stays done); `POST /api/music/link {"url"}` (400 with the error text on a bad link); `FilmService.add_link(url: str) -> {"added": [id]} | {"refused": {id: msg}}` (fetch, then the same path as `add`); `POST /api/films/link {"url"}`. A paste box with an "Thêm" button on the Nhạc Trung page and on the Phim lẻ tab.
+
+- [ ] **Step 1: Write the failing tests**: a pasted link becomes a card even when it fails the filter (too old, few likes); a pasted Thai library video is refused in Phim; a pasted new video lands in Kho video as `en`.
+- [ ] **Step 2: Run** — Expected: FAIL.
+- [ ] **Step 3: Implement**; pasted cards are kept by `status()` even when today's filter rejects them (a `pasted INTEGER DEFAULT 0` column).
+- [ ] **Step 4: Run** the music and film tests, `npx tsc --noEmit`, `npm run build` — Expected: PASS.
+- [ ] **Step 5: Commit** `Nhạc Trung, Phim: paste one video link`.

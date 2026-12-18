@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -113,6 +115,7 @@ class Video(BaseModel):
     blur_box: BlurBox = Field(default_factory=BlurBox)
     # Off when the soundtrack is only music: the song's lyrics are not the video's words.
     speech_subtitles: bool = True
+    subtitle_lang: Literal["th", "en"] = "th"  # Phim films are English; everything else Thai
     overflow_segment_ids: list[int] = Field(default_factory=list)
     created_at: str
     updated_at: str
