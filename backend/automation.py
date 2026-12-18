@@ -5,7 +5,15 @@ import re
 import shutil
 import time
 
-from backend.series import LOCAL, SeriesStore
+from backend.files import place
+from backend.models import Segment
+from backend.music import safe_filename, unique_path
+from backend.series import LOCAL, LOCAL_EN, SeriesStore
+
+# The English line's own switch, messages and schedule. Per-video checkpoints (source_<id>,
+# rendered_<id>) stay shared: a Douyin id is in one line only, and Kho video's auto-edit reads them.
+_OWN = {"enabled", "message", "scan_message", "retry_at", "last_scan", "seed_index", "per_day"}
+_TAKEN_THAI = "Đã có trong Kho video (tiếng Thái)."
 
 
 def today():
@@ -13,12 +21,38 @@ def today():
 
 
 class Studio:
-    def __init__(self, db, paths, pipeline):
+    """The series line of one subtitle language: Series (Thai) or Phim bộ (English)."""
+
+    def __init__(self, db, paths, pipeline, lang="th", translate_title=None):
         self.store = SeriesStore(db)
         self.paths = paths
         self.db = db
         self.pipeline = pipeline
+        self.lang = lang
+        self.channel = LOCAL if lang == "th" else LOCAL_EN
+        self.translate_title = translate_title or self._english_title
         self.store.adopt_local()
+
+    def _key(self, name):
+        return ("en_" + name) if self.lang == "en" and name in _OWN else name
+
+    def get(self, name, default=""):
+        return self.store.state().get(self._key(name), default)
+
+    def put(self, **values):
+        self.store.set(**{self._key(k): v for k, v in values.items()})
+
+    def per_day(self):
+        try:
+            return max(1, int(self.get("per_day", "10")))
+        except ValueError:
+            return 10
+
+    def _english_title(self, title):
+        """The collection's English name, once; the Chinese one if it cannot be translated."""
+        translator = self.pipeline._translator(self.db.get_settings(), "en")
+        line = translator.translate_segments([Segment(index=0, start_sec=0, end_sec=0, zh_text=title)])[0]
+        return " ".join(line.th_text.split())
 
     def source(self, interactive=False):
         from backend.providers.douyin.discovery import Discovery
@@ -26,23 +60,42 @@ class Studio:
         return Discovery(self.db.get_settings(), self.paths.data_dir / "dtk", interactive=interactive)
 
     def status(self):
-        state = self.store.state()
-        channel = LOCAL
         day = today()
-        with self.store.lock("discovery") as idle:
+        with self.store.lock(self._lock("discovery")) as idle:
             scanning = not idle
         return {
-            "enabled": state.get("enabled") == "1", "outputs_dir": str(self.paths.outputs_dir),
-            "scanning": scanning, "scan_message": state.get("scan_message", ""),
-            "message": state.get("message", ""), "exported": self.store.count(channel, day),
-            "next": self.store.next_episode(channel, day), "mixes": self.store.catalogue(channel),
+            "enabled": self.get("enabled") == "1", "outputs_dir": str(self.paths.outputs_dir),
+            "scanning": scanning, "scan_message": self.get("scan_message"),
+            "message": self.get("message"), "exported": self.store.count(self.channel, day),
+            "next": self.store.next_episode(self.channel, day, self.per_day(), self.lang),
+            "mixes": self.store.catalogue(self.channel, self.lang), "per_day": self.per_day(),
         }
 
+    def _lock(self, name):
+        return name if self.lang == "th" else name + "-en"
+
+    def _register(self, item, refused):
+        try:
+            self.store.register(item, self.lang)
+        except ValueError as exc:
+            refused.append(f"{item.get('title') or item['mix_id']}: {exc}")
+            return
+        if self.lang == "en":
+            current = next((m for m in self.store.catalogue(self.channel, self.lang)
+                            if m["mix_id"] == item["mix_id"]), None)
+            if current is not None and not current["display_title"]:
+                try:
+                    title = self.translate_title(item["title"])
+                except Exception:
+                    title = ""
+                self.store.rename(item["mix_id"], title or item["title"])
+
     def discover(self, interactive=False, seed="", mix=""):
-        with self.store.lock("discovery") as acquired:
+        with self.store.lock(self._lock("discovery")) as acquired:
             if not acquired:
                 return
-            self.store.set(scan_message="Đang quét Douyin…")
+            self.put(scan_message="Đang quét Douyin…")
+            refused = []
             try:
                 source = self.source(interactive)
                 if mix:
@@ -52,48 +105,54 @@ class Studio:
                     self.store.sync(mix, items)
                     message = f"Đã đối chiếu {len(items)} tập."
                 else:
-                    state = self.store.state()
+                    if not seed and self.lang == "en":
+                        raise ValueError("Dán link một tập phim để tìm bộ.")
                     if not seed:
                         candidates = [v.douyin_id for v in self.db.list_videos() if v.channel_id]
                         candidates += [e["douyin_id"] for s in self.store.catalogue("")[:10]
                                        for e in self.store.episodes(s["mix_id"])[:1]]
                         if not candidates:
                             raise ValueError("Chọn video nguồn hoặc quét một kênh trước.")
-                        index = int(state.get("seed_index", "0"))
+                        index = int(self.get("seed_index", "0"))
                         seed = candidates[index % len(candidates)]
-                        self.store.set(seed_index=str(index + 1))
+                        self.put(seed_index=str(index + 1))
                     results = source.discover(seed)
                     for item in results:
-                        self.store.register(item)
-                    approved = self.store.catalogue(LOCAL)
+                        self._register(item, refused)
+                    approved = self.store.catalogue(self.channel, self.lang)
                     for current in approved:
                         if current["approved"] and (current["known"] == 0 or current["done"] >= current["known"]):
                             rows = source.episodes(current["mix_id"])
                             if rows:
                                 self.store.sync(current["mix_id"], rows)
                             break
-                    message = f"Đã tìm thấy hoặc cập nhật {len(results)} bộ từ video {seed}."
-                self.store.set(scan_message=(message + " " + getattr(source, "warning", "")).strip())
+                    message = f"Đã tìm thấy hoặc cập nhật {len(results) - len(refused)} bộ từ video {seed}."
+                    if refused:
+                        message += " Bỏ qua: " + "; ".join(refused)
+                self.put(scan_message=(message + " " + getattr(source, "warning", "")).strip()[:360])
             except Exception as exc:
-                self.store.set(scan_message=str(exc)[:360])
+                self.put(scan_message=str(exc)[:360])
             finally:
-                self.store.set(last_scan=str(time.time()))
+                self.put(last_scan=str(time.time()))
 
     def allowed(self, mix):
-        return self.store.state().get("enabled") == "1" and self.store.approved(LOCAL, mix)
+        return self.get("enabled") == "1" and self.store.approved(self.channel, mix)
 
     def process(self, entry):
         video_key = entry["douyin_id"]
         if not re.fullmatch(r"[0-9]+", video_key):
             raise ValueError("Mã video Douyin không hợp lệ.")
-        output = self.paths.outputs_dir / f"{video_key}_thai.mp4"
+        taken = self.db.video_lang(video_key)
+        if taken is not None and taken != self.lang:
+            raise ValueError(_TAKEN_THAI if taken == "th" else "Đã có trong Phim (tiếng Anh).")
+        output = self.paths.outputs_dir / f"{video_key}_{'thai' if self.lang == 'th' else 'en'}.mp4"
         checkpoint = "rendered_" + video_key
         if self.store.state().get(checkpoint) and output.is_file() and output.stat().st_size:
             return output
         if shutil.disk_usage(self.paths.data_dir).free < 4 * 1024**3:
             raise ValueError("Cần ít nhất 4 GiB trống để tiếp tục xử lý.")
         raw = self.paths.raw_dir / f"{video_key}.mp4"
-        self.store.set(message=f"Đang lấy nguồn tập {entry['number']}…")
+        self.put(message=f"Đang lấy nguồn tập {entry['number']}…")
         video = next((v for v in self.db.list_videos() if v.douyin_id == video_key), None)
         if not video or not raw.is_file() or not self.store.state().get("source_" + video_key):
             temp = raw.with_suffix(".partial.mp4")
@@ -101,13 +160,13 @@ class Studio:
             if meta.douyin_id != video_key or not temp.stat().st_size:
                 raise ValueError("Nguồn tải về chưa khớp tập.")
             temp.replace(raw)
-            vid = self.db.upsert_video(meta)
+            vid = self.db.upsert_video(meta, lang=self.lang)
             self.db.restore_video(video_key)  # An approved series still needs an episode deleted from the library.
             self.db.update_video_status(vid, "new", raw_path=str(raw))
             self.store.set(**{"source_" + video_key: "1"})
             video = self.db.get_video(vid)
         if not self.db.get_segments(video.id):
-            self.store.set(message=f"Đang nhận dạng và dịch tập {entry['number']}…")
+            self.put(message=f"Đang nhận dạng và dịch tập {entry['number']}…")
             job = self.db.create_job(video.id, "prepare")
             self.pipeline.prepare_video(video.id, job, automatic=True)
             result = self.db.get_job(job)
@@ -115,7 +174,7 @@ class Studio:
                 raise ValueError(result.error or result.step)
         if not self.db.get_segments(video.id):
             raise ValueError("Tập chưa có lời thoại để dịch.")
-        self.store.set(message=f"Đang ghép phụ đề và xuất tập {entry['number']}…")
+        self.put(message=f"Đang ghép phụ đề và xuất tập {entry['number']}…")
         job = self.db.create_job(video.id, "render")
         self.pipeline.render_video(video.id, job, automatic=True)
         result = self.db.get_job(job)
@@ -124,14 +183,35 @@ class Studio:
         self.store.set(**{checkpoint: str(video.id)})
         return output
 
+    def _to_phim(self, entry, output):
+        """Phim bộ: Phim/<series title>/Ep NN - <episode title>.mp4 in the export folder."""
+        from backend.config import export_dir
+
+        placed = self.store.state().get("placed_" + entry["douyin_id"], "")
+        if placed and Path(placed).is_file():
+            return Path(placed)
+        video = next(v for v in self.db.list_videos() if v.douyin_id == entry["douyin_id"])
+        try:
+            episode = self.pipeline.ensure_title(video.id)
+        except Exception:
+            episode = ""
+        series = safe_filename(entry.get("display_title") or entry["title"], limit=60)
+        name = f"Ep {entry['number']:02d}" + (f" - {episode}" if episode.strip() else "")
+        dest = unique_path(export_dir(self.paths, self.db.get_settings()) / "Phim" / series, safe_filename(name))
+        place(output, dest)
+        self.store.set(**{"placed_" + entry["douyin_id"]: str(dest)})
+        output.unlink(missing_ok=True)
+        return dest
+
     def tick(self):
+        # One worker lock for both lines: one episode at a time, Thai or English.
         with self.store.lock("worker") as owner:
-            if not owner or self.store.state().get("enabled") != "1":
+            if not owner or self.get("enabled") != "1":
                 return
             day = today()
-            entry = self.store.next_episode(LOCAL, day)
+            entry = self.store.next_episode(self.channel, day, self.per_day(), self.lang)
             if not entry:
-                self.store.set(message="Đã hết lượt hôm nay hoặc đang chờ bộ đã duyệt.")
+                self.put(message="Đã hết lượt hôm nay hoặc đang chờ bộ đã duyệt.")
                 return
             try:
                 mix = entry["mix_id"]
@@ -139,13 +219,19 @@ class Studio:
                     raise ValueError(entry["issue"])
                 if not entry["douyin_id"]:
                     self.discover(mix=mix)
-                    entry = self.store.next_episode(LOCAL, day)
+                    entry = self.store.next_episode(self.channel, day, self.per_day(), self.lang)
                     if not entry or not entry["douyin_id"]:
                         raise ValueError("Thiếu tập tiếp theo. Hãy đồng bộ lại danh sách tập.")
                 if not self.allowed(mix) or entry["mix_id"] != mix:
                     return
-                output = self.process(entry)
-                self.store.complete(LOCAL, entry, day, output.name)
-                self.store.set(message=f"Đã xuất tập {entry['number']}: {output.name}", retry_at="0")
+                placed = self.store.state().get("placed_" + entry["douyin_id"], "")
+                if self.lang == "en" and placed and Path(placed).is_file():
+                    output = Path(placed)
+                else:
+                    output = self.process(entry)
+                    if self.lang == "en":
+                        output = self._to_phim(entry, output)
+                self.store.complete(self.channel, entry, day, output.name)
+                self.put(message=f"Đã xuất tập {entry['number']}: {output.name}", retry_at="0")
             except Exception as exc:
-                self.store.set(message=str(exc)[:360], retry_at=str(time.time() + 900))
+                self.put(message=str(exc)[:360], retry_at=str(time.time() + 900))
