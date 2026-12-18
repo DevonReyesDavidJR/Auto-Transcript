@@ -5,15 +5,19 @@ from dataclasses import dataclass
 from io import BytesIO
 import json
 from pathlib import Path
+import time
 
 import httpx
 from PIL import Image, ImageDraw, ImageFont
 
 ROLES = ("caption", "title", "label", "watermark", "not_text")
 PLACEMENTS = ("in_place", "above", "below")
-_LONG_SIDE = 1280
-_TIMEOUT_SEC = 60
+_LONG_SIDE = 896  # ~half the image tokens of 1280 px: about twice as fast, the marks stay readable
+_TIMEOUT_SEC = 40
 _MAX_SLOW = 2  # timeouts in a row before the judge gives up
+_MAX_FRAMES = 12
+_BUDGET_SEC = 150  # per video: what is not judged by then keeps the rules
+_KEEP_ALIVE = "30m"  # a batch of videos loads the model once
 
 SCHEMA = {
     "type": "array",
@@ -57,7 +61,7 @@ def _sample_at(track: dict, frame: int) -> dict | None:
     return next((block for i, block in track["samples"] if i == frame), None)
 
 
-def pick_frames(tracks: list[dict], limit: int = 30) -> list[tuple[int, list[int]]]:
+def pick_frames(tracks: list[dict], limit: int = _MAX_FRAMES) -> list[tuple[int, list[int]]]:
     """Frames to show the model, and the tracks visible on each: each frame added covers the most
     still-unjudged track time, so every track is seen once while frames last."""
     weight = [t["last"] - t["first"] + 1 for t in tracks]
@@ -77,7 +81,7 @@ def pick_frames(tracks: list[dict], limit: int = 30) -> list[tuple[int, list[int
 
 
 def mark_frame(path: Path, boxes: list[tuple[int, tuple[float, float, float, float]]]) -> bytes:
-    """The frame, long side at most 1280 px, with each box outlined and numbered (set-of-marks)."""
+    """The frame, long side at most 896 px, with each box outlined and numbered (set-of-marks)."""
     with Image.open(path) as src:
         img = src.convert("RGB")
     scale = min(1.0, _LONG_SIDE / max(img.size))
@@ -122,10 +126,10 @@ def _parse(content: str, numbers: dict[int, int]) -> dict[int, Verdict]:
 
 
 class VisionJudge:
-    def __init__(self, base_url: str, model: str, post=httpx.post, get=httpx.get):
+    def __init__(self, base_url: str, model: str, post=httpx.post, get=httpx.get, clock=time.monotonic):
         self.base_url = (base_url or "http://127.0.0.1:11434").rstrip("/")
         self.model = model
-        self._post, self._get = post, get
+        self._post, self._get, self._clock = post, get, clock
         self.message = ""
 
     def available(self) -> bool:
@@ -147,9 +151,13 @@ class VisionJudge:
         """Verdicts keyed by track index. Never raises: what could not be judged keeps the rules."""
         verdicts: dict[int, Verdict] = {}
         slow = 0
+        started = self._clock()
         for frame, indexes in pick_frames(tracks):
             if frame >= len(frames):
                 continue
+            if self._clock() - started >= _BUDGET_SEC:
+                self.message = f"AI hết giờ sau {len(verdicts)} vùng chữ: phần còn lại theo quy tắc"
+                return verdicts
             numbers = {n: t for n, t in enumerate(indexes, start=1)}
             boxes = [(n, (b["x0"], b["y0"], b["x1"], b["y1"]))
                      for n, t in numbers.items() if (b := _sample_at(tracks[t], frame))]
@@ -160,6 +168,7 @@ class VisionJudge:
             try:
                 response = self._post(f"{self.base_url}/api/chat", json={
                     "model": self.model, "stream": False, "format": SCHEMA, "options": {"temperature": 0},
+                    "keep_alive": _KEEP_ALIVE,
                     "messages": [{"role": "user", "content": PROMPT, "images": [image]}],
                 }, timeout=_TIMEOUT_SEC)
                 response.raise_for_status()

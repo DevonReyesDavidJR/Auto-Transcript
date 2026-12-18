@@ -141,6 +141,7 @@ def test_prepare_video_happy_path(tmp_path: Path, monkeypatch):
     assert job.status == "completed"
     assert job.progress == 100
     assert job.error is None
+    assert "Mất " in job.step and "nhận dạng" in job.step and "dịch" in job.step
 
 
 def test_render_video_happy_path(tmp_path: Path, monkeypatch):
@@ -202,6 +203,7 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
     assert job is not None
     assert job.status == "completed"
     assert job.progress == 100
+    assert "Mất " in job.step and "dựng video" in job.step
 
 
 def test_prepare_video_error_captures_failed_job_state(tmp_path: Path, monkeypatch):
@@ -479,3 +481,14 @@ def test_judge_unavailable_is_reported_not_fatal(tmp_path: Path, monkeypatch):
     db, vid_id, job_id = _prepare_with_scan(tmp_path, monkeypatch, [])
     job = db.get_job(job_id)
     assert job.status == "completed" and "Bỏ qua AI" in job.step
+
+
+def test_stopwatch_names_each_stage_and_the_total():
+    from backend.pipeline.orchestrator import Stopwatch
+    ticks = iter([0, 20, 80, 85, 200])
+    watch = Stopwatch(clock=lambda: next(ticks))
+    watch.lap("tải")
+    watch.lap("nhận dạng")
+    watch.lap("dịch")
+    watch.lap("quét chữ")
+    assert watch.summary() == "Mất 3:20 (tải 0:20, nhận dạng 1:00, dịch 0:05, quét chữ 1:55)"

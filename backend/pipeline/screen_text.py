@@ -239,6 +239,12 @@ def _median(values):
     return values[len(values) // 2]
 
 
+def _is_spoken(track: dict, every: float, segments: list[Segment]) -> bool:
+    """Whether the text is what is being said then: the speech subtitle already carries it."""
+    start, end = track["first"] * every, (track["last"] + 1) * every
+    return _overlap(track["best"]["han"], _spoken(segments, (start + end) / 2, (end - start) / 2 + 1)) >= 0.7
+
+
 def track_notes(tracks: list[dict], every: float, segments: list[Segment]) -> list[ScreenNote]:
     """The Thai to put in place of each text nobody says aloud (said aloud, the subtitle already carries it).
     Flickers under a second are misreads."""
@@ -248,7 +254,7 @@ def track_notes(tracks: list[dict], every: float, segments: list[Segment]) -> li
         best, verdict = track["best"], track.get("verdict")
         if end - start < 1.0 or len(best["han"]) < 2 or _dropped(track) or (verdict and not verdict.translate):
             continue
-        if _overlap(best["han"], _spoken(segments, (start + end) / 2, (end - start) / 2 + 1)) >= 0.7:
+        if _is_spoken(track, every, segments):
             continue
         blocks = [b for _, b in track["samples"]]
         notes.append(ScreenNote(
@@ -273,9 +279,11 @@ def scan_screen(
         paths = sample_frames(video, Path(tmp), every)
         frames = [read_frame(f) for f in paths]
         tracks = text_tracks(frames, every)
-        if judge is not None and tracks:  # no text, no model to load
-            for index, verdict in judge.judge(tracks, paths).items():
-                tracks[index]["verdict"] = verdict
+        # A subtitle of what is said is already decided (blurred, no Thai note): only other text needs the model.
+        unsure = [i for i, t in enumerate(tracks) if not _is_spoken(t, every, segments)]
+        if judge is not None and unsure:  # no text, no model to load
+            for index, verdict in judge.judge([tracks[i] for i in unsure], paths).items():
+                tracks[unsure[index]]["verdict"] = verdict
     return track_boxes(tracks, every), track_notes(tracks, every, segments)
 
 
