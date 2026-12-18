@@ -36,12 +36,14 @@ class Source:
     def search_many(self, keywords, days, **kw):
         return self.found, self.missed, self.problem
 
-    def download(self, douyin_id, dest):
+    def download_video(self, meta, dest, on_progress=None):
+        douyin_id = meta.douyin_id
         self.downloads.append(douyin_id)
         if douyin_id in self.fail:
             dest.with_suffix(".part").write_bytes(b"half")
             raise RuntimeError("mạng lỗi")
         dest.write_bytes(b"video-" + douyin_id.encode())
+        return dest
 
 
 class Studio:
@@ -65,7 +67,7 @@ def service(tmp_path, source, monkeypatch=None):
     db = Database(paths.db_path)
     db.init_db()
     db.save_settings(db.get_settings().model_copy(update={"output_dir": str(tmp_path / "out")}))
-    return MusicService(db, paths, Studio(source), Queue(), now=lambda: NOW)
+    return MusicService(db, paths, Studio(source), Queue(), now=lambda: NOW, provider=lambda: source)
 
 
 def test_run_filters_and_reports_counts(tmp_path):
@@ -182,3 +184,31 @@ def test_a_failed_copy_leaves_no_file_under_the_final_name(tmp_path, monkeypatch
     svc.download(["1"], {})
     assert svc.status(show_downloaded=True).items[0].status == "error"
     assert list(svc.folder().iterdir()) == []
+
+
+def test_download_uses_the_cookie_downloader_with_the_found_link(tmp_path, monkeypatch):
+    """Kho video's downloader (saved link, then a fresh one, then yt-dlp), not the public share page."""
+    import backend.music_service as ms
+
+    monkeypatch.setattr(ms, "_probe_video_dimensions", lambda p: (1920, 1080))
+    found = meta(1).model_copy(update={"video_url": "https://v.douyin/clean.mp4"})
+    src = Source({"现场": [found]})
+    got = []
+
+    class Provider:
+        def download_video(self, m, dest, on_progress=None):
+            got.append(m.video_url)
+            dest.write_bytes(b"v")
+            return dest
+
+    paths = AppPaths(tmp_path)
+    paths.ensure_dirs()
+    db = Database(paths.db_path)
+    db.init_db()
+    db.save_settings(db.get_settings().model_copy(update={"output_dir": str(tmp_path / "out")}))
+    monkeypatch.setattr(ms, "get_douyin_provider", lambda settings: Provider())
+    svc = MusicService(db, paths, Studio(src), Queue(), now=lambda: NOW)
+    svc.run()
+    svc.download(["1"], {})
+    assert got == ["https://v.douyin/clean.mp4"]
+    assert svc.status(show_downloaded=True).items[0].status == "done"
