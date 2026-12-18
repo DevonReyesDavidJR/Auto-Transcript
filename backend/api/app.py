@@ -29,6 +29,7 @@ from backend.config import (
     PROJECT_ROOT,
     export_dir,
 )
+from backend.components import ComponentManager
 from backend.db import Database
 from backend.finder import Finder
 from backend.legacy import legacy_locations, remove_location
@@ -201,6 +202,8 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
             return True
         with studio.store.lock("worker") as idle:
             return not idle
+
+    component_manager = ComponentManager()
 
     updater = Updater(
         paths.root,
@@ -735,6 +738,19 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
             )
         updater.start()
         return updater.status()
+
+    @app.get("/api/components")
+    def list_components() -> list[dict[str, Any]]:
+        """Models and tools on this machine: which the current settings need, which are missing."""
+        return component_manager.status(db.get_settings())
+
+    class ComponentDownload(BaseModel):
+        keys: list[str] | None = None  # None: every required component that is missing
+
+    @app.post("/api/components/download")
+    def download_components(payload: ComponentDownload = Body(default_factory=ComponentDownload)) -> dict[str, Any]:
+        queued = component_manager.download(db.get_settings(), payload.keys)
+        return {"queued": queued, "components": component_manager.status(db.get_settings())}
 
     def _legacy_args() -> tuple[dict[str, str], Path, Path]:
         root = os.environ.get("DOUYIN_THAI_ROOT")

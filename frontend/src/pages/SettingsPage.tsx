@@ -14,6 +14,7 @@ import {
 import { api } from '../api'
 import type { AppSettings, LegacyLocation, OutputFolder, UpdateStatus, VisionJudgeCheck } from '../api'
 import { PRESET_COLORS, subtitleTextStyle } from '../components/SubtitleStyle'
+import { ComponentsSection } from '../components/ComponentsSection'
 
 /** What the preview shows when the colour follows the original captions: a typical yellow Douyin caption. */
 const AUTO_EXAMPLE = '#F7E912'
@@ -141,6 +142,8 @@ export function SettingsPage() {
           <span>{notice}</span>
         </div>
       )}
+
+      <ComponentsSection />
 
       {/* 1. Douyin Source */}
       <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">

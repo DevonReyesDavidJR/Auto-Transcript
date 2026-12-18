@@ -110,6 +110,18 @@ export interface OutputFolder {
   custom: boolean
 }
 
+export interface MachineComponent {
+  key: string
+  label: string
+  detail: string
+  size: string
+  required: boolean
+  installed: boolean
+  can_download: boolean
+  state: 'idle' | 'downloading' | 'error'
+  message: string
+}
+
 export interface LegacyLocation {
   key: string
   label: string
@@ -376,6 +388,13 @@ export const api = {
   getUpdate: (refresh = false) => request<UpdateStatus>(`/api/update?refresh=${refresh ? 1 : 0}`),
   startUpdate: () => request<UpdateStatus>('/api/update', { method: 'POST' }),
   getOutputFolder: () => request<OutputFolder>('/api/output-folder'),
+  listComponents: () => request<MachineComponent[]>('/api/components'),
+  downloadComponents: (keys?: string[]) =>
+    request<{ queued: string[]; components: MachineComponent[] }>('/api/components/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys: keys ?? null }),
+    }),
   listLegacy: () => request<LegacyLocation[]>('/api/legacy-locations'),
   removeLegacy: (key: string) =>
     request<void>(`/api/legacy-locations/${encodeURIComponent(key)}`, { method: 'DELETE' }),
