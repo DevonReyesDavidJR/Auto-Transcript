@@ -48,6 +48,25 @@ Each numbered rectangle marks text that OCR found. For every number, answer:
 Answer with a JSON array, one object per number."""
 
 
+PROMPT_EN = """This is one frame of a Chinese AI short film that is being subtitled in English.
+Each numbered rectangle marks text that OCR found. For every number, answer:
+- role: "caption" (subtitle or dialogue text added by the editor), "title" (big headline, film or episode
+  name), "label" (sign, letter, phone screen, written note in the story), "watermark" (app or account logo,
+  user id), or "not_text" (OCR mistake: hair, a pattern, a texture).
+- blur: should the Chinese be hidden? Hide every real Chinese text an English-speaking viewer would see as
+  foreign.
+- translate: does an English-speaking viewer need its meaning? No for watermarks, brand names and decoration.
+- placement: "in_place" normally; "above" or "below" only if English written over this text would cover
+  a face or the action.
+- confidence: 0 to 1.
+Answer with a JSON array, one object per number."""
+
+
+def prompt_for(lang: str = "th") -> str:
+    """The judge's instructions for the subtitle language: Thai cooking clips, or English films."""
+    return PROMPT_EN if lang == "en" else PROMPT
+
+
 @dataclass
 class Verdict:
     role: str
@@ -126,7 +145,9 @@ def _parse(content: str, numbers: dict[int, int]) -> dict[int, Verdict]:
 
 
 class VisionJudge:
-    def __init__(self, base_url: str, model: str, post=httpx.post, get=httpx.get, clock=time.monotonic):
+    def __init__(self, base_url: str, model: str, post=httpx.post, get=httpx.get, clock=time.monotonic,
+                 lang: str = "th"):
+        self.prompt = prompt_for(lang)
         self.base_url = (base_url or "http://127.0.0.1:11434").rstrip("/")
         self.model = model
         self._post, self._get, self._clock = post, get, clock
@@ -169,7 +190,7 @@ class VisionJudge:
                 response = self._post(f"{self.base_url}/api/chat", json={
                     "model": self.model, "stream": False, "format": SCHEMA, "options": {"temperature": 0},
                     "keep_alive": _KEEP_ALIVE,
-                    "messages": [{"role": "user", "content": PROMPT, "images": [image]}],
+                    "messages": [{"role": "user", "content": self.prompt, "images": [image]}],
                 }, timeout=_TIMEOUT_SEC)
                 response.raise_for_status()
                 content = response.json()["message"]["content"]
