@@ -15,6 +15,10 @@ class MusicDownload(BaseModel):
     names: dict[str, str] = Field(default_factory=dict)
 
 
+class MusicLink(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+
+
 class MusicRename(BaseModel):
     name: str = Field(min_length=1, max_length=200)
 
@@ -45,6 +49,13 @@ def music_routes(service, open_folder):
     def download(payload: MusicDownload, background: BackgroundTasks):
         background.add_task(service.download, payload.ids, payload.names)
         return {"started": True}
+
+    @router.post("/link", response_model=MusicItem)
+    def link(payload: MusicLink):
+        try:
+            return service.add_link(payload.url)
+        except Exception as exc:
+            raise HTTPException(400, str(exc) or "Không lấy được video từ link này.") from exc
 
     @router.patch("/{douyin_id}", response_model=MusicItem)
     def rename(douyin_id: str, payload: MusicRename):

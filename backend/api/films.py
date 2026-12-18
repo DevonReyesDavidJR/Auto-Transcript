@@ -8,6 +8,10 @@ class FilmRun(BaseModel):
     interactive: bool = False
 
 
+class FilmLink(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+
+
 class FilmAdd(BaseModel):
     ids: list[str] = Field(min_length=1)
 
@@ -37,5 +41,12 @@ def film_routes(service):
     @router.post("/add")
     def add(payload: FilmAdd):
         return service.add(payload.ids)
+
+    @router.post("/link")
+    def link(payload: FilmLink):
+        try:
+            return service.add_link(payload.url)
+        except Exception as exc:
+            raise HTTPException(400, str(exc) or "Không lấy được video từ link này.") from exc
 
     return router

@@ -7,6 +7,8 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from backend.models import DouyinVideoMeta
+from backend.music import first_link
+from backend.providers.douyin import get_douyin_provider
 from backend.providers.douyin.base import DouyinVerificationRequired
 
 DEFAULT_KEYWORDS = ["AI短剧", "AI短片", "AI电影", "AI漫剧", "AI动画短片"]
@@ -45,8 +47,9 @@ class FilmStatus(BaseModel):
 
 
 class FilmService:
-    def __init__(self, db, studio, now=time.time):
+    def __init__(self, db, studio, now=time.time, provider=None):
         self.db, self.studio, self.now = db, studio, now
+        self.provider = provider or (lambda: get_douyin_provider(self.db.get_settings()))
         self._run_lock = Lock()
         with self.db._connect() as conn:
             conn.execute("""
@@ -161,3 +164,14 @@ class FilmService:
                 conn.execute("UPDATE film_videos SET added=1 WHERE douyin_id=?", (douyin_id,))
             added.append(douyin_id)
         return {"added": added, "refused": refused}
+
+    def add_link(self, text: str) -> dict:
+        """One film from a pasted link, straight to Kho video in English (refused if it is there in Thai)."""
+        link = first_link(text)  # a paste without a link is refused before Douyin is asked
+        meta = self.provider().fetch_single_video(link)
+        with self.db._connect() as conn:
+            conn.execute("""
+                INSERT INTO film_videos(douyin_id, meta, keyword, found_at) VALUES (?,?,?,?)
+                ON CONFLICT(douyin_id) DO UPDATE SET meta=excluded.meta""",
+                (meta.douyin_id, meta.model_dump_json(), "", self.now()))
+        return self.add([meta.douyin_id])
