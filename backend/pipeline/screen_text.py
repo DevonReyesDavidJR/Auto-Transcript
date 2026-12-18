@@ -134,6 +134,36 @@ def read_frame(path: Path) -> list[dict]:
     return lines
 
 
+_CELL = 20  # px of a 720p frame averaged into one cell when comparing frames
+_SAME = 8  # largest cell change (0-255) still the same picture: compression noise stays under it, text does not
+
+
+def _thumb(path: Path):
+    """The frame in grey cells, to tell whether anything changed."""
+    try:
+        with Image.open(path) as img:
+            grey = img.convert("L")
+            return np.asarray(grey.resize((max(1, grey.width // _CELL), max(1, grey.height // _CELL)),
+                                          Image.Resampling.BOX), dtype=np.int16)
+    except Exception:
+        return None
+
+
+def read_frames(paths: list[Path]) -> list[list[dict]]:
+    """read_frame for every frame, but a frame no different from the last one read reuses its lines:
+    a still shot sampled every half second is otherwise read again and again (about 0.4 s each)."""
+    frames: list[list[dict]] = []
+    seen, lines = None, []
+    for path in paths:
+        thumb = _thumb(path)
+        same = (thumb is not None and seen is not None and thumb.shape == seen.shape
+                and int(np.abs(thumb - seen).max()) <= _SAME)
+        if not same:
+            lines, seen = read_frame(path), thumb
+        frames.append([dict(line) for line in lines])
+    return frames
+
+
 def _stacked(block: dict, line: dict) -> bool:
     """A line continues a block when it sits just under it, in the same column, at the same size
     (a two-line caption, or a list such as 蒜片 / 姜片 / 生抽2)."""
@@ -277,7 +307,7 @@ def scan_screen(
     every = max(_EVERY_SEC, probe_media_duration(video) / _MAX_FRAMES)
     with tempfile.TemporaryDirectory(prefix="screen_") as tmp:
         paths = sample_frames(video, Path(tmp), every)
-        frames = [read_frame(f) for f in paths]
+        frames = read_frames(paths)
         tracks = text_tracks(frames, every)
         # A subtitle of what is said is already decided (blurred, no Thai note): only other text needs the model.
         unsure = [i for i, t in enumerate(tracks) if not _is_spoken(t, every, segments)]
