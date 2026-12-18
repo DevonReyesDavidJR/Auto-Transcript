@@ -176,6 +176,23 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
     }
   }
 
+  /** Export straight from the card: pressing it is the approval, no trip to the editor. */
+  async function handleExport(video: Video) {
+    setError(null)
+    try {
+      const { job_id } = await api.renderVideo(video.id, {})
+      markStarted(video.id, job_id, 'render')
+      const job = await waitJob(video.id, job_id)
+      if (job.status === 'failed' && job.error) {
+        setError(`Video "${video.title || video.douyin_id}": ${job.error}`)
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Không thể bắt đầu xuất video.')
+      }
+    }
+  }
+
   function toggleSelected(videoId: number) {
     setSelected((prev) => {
       const next = new Set(prev)
@@ -419,12 +436,8 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
             const channelName = video.channel_id != null ? channelNameById.get(video.channel_id) : 'Video lẻ'
             const isSelected = selected.has(video.id)
             const needsPrepare = video.status === 'new' || video.status === 'error'
-            const primary =
-              video.status === 'review_ready'
-                ? 'Duyệt phụ đề'
-                : video.status === 'exported'
-                  ? 'Xem & xuất lại'
-                  : 'Mở biên tập'
+            const canExport = video.status === 'review_ready'
+            const primary = video.status === 'exported' ? 'Xem & xuất lại' : 'Mở biên tập'
 
             return (
               <article
@@ -510,21 +523,28 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
                         {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
                         <span>{isBusy ? 'Đang xử lý…' : video.status === 'error' ? 'Thử lại' : 'Tải & dịch'}</span>
                       </button>
+                    ) : canExport ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleExport(video)}
+                        disabled={isBusy}
+                        title="Xuất video với phụ đề hiện tại"
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-amber-400 px-3 py-2 text-[13px] font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-50"
+                      >
+                        {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Film className="h-3.5 w-3.5" aria-hidden="true" />}
+                        <span>{isBusy ? 'Đang xuất…' : 'Xuất video'}</span>
+                      </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => onOpenEditor(video.id)}
-                        className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-2 text-[13px] font-semibold transition-colors ${
-                          video.status === 'review_ready'
-                            ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300'
-                            : 'border border-white/[0.12] text-zinc-100 hover:bg-white/[0.06]'
-                        }`}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-white/[0.12] px-3 py-2 text-[13px] font-semibold text-zinc-100 transition-colors hover:bg-white/[0.06]"
                       >
                         <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{primary}</span>
                       </button>
                     )}
-                    {needsPrepare && (
+                    {(needsPrepare || canExport) && (
                       <button
                         type="button"
                         onClick={() => onOpenEditor(video.id)}
