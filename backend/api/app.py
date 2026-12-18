@@ -206,6 +206,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
     orchestrator = PipelineOrchestrator(db=db, paths=paths)
 
     studio = Studio(db, paths, orchestrator)
+    films = Studio(db, paths, orchestrator, lang="en")  # Phim bộ: the English series line
     finder = Finder(studio)
     from backend.music_service import MusicService
 
@@ -221,7 +222,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         music_now = music.status()
         if music_now.scanning or music_now.downloading:
             return True
-        with studio.store.lock("worker") as idle:
+        with studio.store.lock("worker") as idle:  # shared by Series and Phim bộ
             return not idle
 
     component_manager = ComponentManager()
@@ -277,6 +278,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
 
         task = asyncio.create_task(_auto_scan_loop())
         jobs = [asyncio.create_task(worker(studio, scan)) for scan in (True, False)]
+        jobs.append(asyncio.create_task(worker(films, False)))  # no 6-hourly scan: Phim bộ starts from a link
         jobs.append(asyncio.create_task(find_worker(finder)))
         jobs.append(asyncio.create_task(auto_edit_worker(db, orchestrator, studio)))
         jobs.append(asyncio.create_task(_update_check_loop()))
@@ -295,6 +297,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
 
     app = FastAPI(title="Douyin-to-Thai Shorts Studio", lifespan=lifespan)
     app.include_router(routes(studio))
+    app.include_router(routes(films, prefix="/api/films/series"))
     app.include_router(find_routes(finder))
     app.include_router(music_routes(music, open_folder=_show_folder))
     app.state.studio = studio

@@ -109,7 +109,7 @@ class Studio:
                         raise ValueError("Dán link một tập phim để tìm bộ.")
                     if not seed:
                         candidates = [v.douyin_id for v in self.db.list_videos() if v.channel_id]
-                        candidates += [e["douyin_id"] for s in self.store.catalogue("")[:10]
+                        candidates += [e["douyin_id"] for s in self.store.catalogue("", self.lang)[:10]
                                        for e in self.store.episodes(s["mix_id"])[:1]]
                         if not candidates:
                             raise ValueError("Chọn video nguồn hoặc quét một kênh trước.")
