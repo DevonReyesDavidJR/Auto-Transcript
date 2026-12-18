@@ -5,7 +5,7 @@ import re
 import unicodedata
 
 from backend.models import Segment
-from backend.providers.ai.asr import MLX_THREAD, to_simplified_chinese
+from backend.providers.ai.asr import MLX_THREAD, hf_snapshot, to_simplified_chinese
 from backend.providers.ai.base import TranslationProvider
 
 _MODEL = "translate-studio/Hunyuan-MT3-1.8B-8bit-MLX"
@@ -15,7 +15,6 @@ _REVISION = "30ae53d9c1c7cc157c81ce999f1e38f83dd4c285"
 @lru_cache(maxsize=1)
 def _load():
     try:
-        from huggingface_hub import snapshot_download
         from mlx_lm import load
     except ImportError as exc:
         raise RuntimeError(
@@ -23,7 +22,7 @@ def _load():
             "Trên Windows, hãy chọn Google Translate, Google Gemini hoặc OpenAI trong Cài đặt."
         ) from exc
 
-    folder = snapshot_download(_MODEL, revision=_REVISION, local_files_only=True)
+    folder = hf_snapshot(_MODEL, revision=_REVISION)
     return load(folder)
 
 

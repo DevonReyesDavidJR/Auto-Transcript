@@ -59,11 +59,22 @@ def _extract_segment_fields(raw: Any) -> tuple[float, float, str]:
     )
 
 
+
+def hf_snapshot(repo: str, **kwargs: Any) -> str:
+    """The model's folder: from the cache when it is there (no network), else downloaded now."""
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    try:
+        return snapshot_download(repo, local_files_only=True, **kwargs)
+    except LocalEntryNotFoundError:
+        # A model picked later in Settings was never fetched by setup: get it now.
+        return snapshot_download(repo, **kwargs)
+
 def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | None:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         return None
     try:
-        from huggingface_hub import snapshot_download
         import mlx_whisper
     except ImportError:
         return None
@@ -72,7 +83,7 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
     result = MLX_THREAD.submit(
         mlx_whisper.transcribe,
         str(audio_path),
-        path_or_hf_repo=snapshot_download(repo, local_files_only=True),
+        path_or_hf_repo=hf_snapshot(repo),
         language="zh",
         initial_prompt="以下是普通话字幕。",
         condition_on_previous_text=False,
@@ -473,12 +484,23 @@ class FasterWhisperASR(ASRProvider):
             if isinstance(WhisperModel, type) and cache_key in _WHISPER_MODEL_CACHE:
                 self._model = _WHISPER_MODEL_CACHE[cache_key]
             else:
-                self._model = WhisperModel(
-                    self.model_size,
-                    device=self.device,
-                    compute_type=self.compute_type,
-                    local_files_only=True,
-                )
+                from huggingface_hub.errors import LocalEntryNotFoundError
+
+                try:
+                    self._model = WhisperModel(
+                        self.model_size,
+                        device=self.device,
+                        compute_type=self.compute_type,
+                        local_files_only=True,
+                    )
+                except LocalEntryNotFoundError:
+                    # Not downloaded yet (setup only fetches the default model): download it now.
+                    self._model = WhisperModel(
+                        self.model_size,
+                        device=self.device,
+                        compute_type=self.compute_type,
+                        local_files_only=False,
+                    )
                 if isinstance(WhisperModel, type):
                     _WHISPER_MODEL_CACHE[cache_key] = self._model
         return self._model
