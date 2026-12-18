@@ -70,7 +70,7 @@ function Controls({ playing, time, duration, muted, onToggle, onSeek, onMute, cl
         type="button"
         onClick={onToggle}
         aria-label={playing ? 'Tạm dừng video' : 'Phát video'}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-zinc-950 transition-colors hover:bg-amber-400"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400 text-zinc-950 transition-colors hover:bg-amber-300"
       >
         {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
       </button>
@@ -362,7 +362,7 @@ export function BlurBoxPreview({
 
   function renderPlaceholder() {
     return (
-      <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-[#121216] p-6 text-center text-sm text-zinc-300">
+      <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden bg-panel p-6 text-center text-sm text-zinc-300">
         {coverUrl && (
           <img
             src={coverUrl}
@@ -386,7 +386,7 @@ export function BlurBoxPreview({
                 <button
                   type="button"
                   onClick={onDownloadPreview}
-                  className="inline-flex items-center gap-2 rounded-lg bg-zinc-50 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white"
+                  className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-300"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>Tải video xem trước</span>
@@ -449,7 +449,7 @@ export function BlurBoxPreview({
   return (
     <div className="flex flex-col gap-3">
       {/* Top toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#121216] px-3 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-panel px-3 py-2.5">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           <label className="flex items-center gap-2.5 text-sm font-medium text-slate-200">
             <input
@@ -547,7 +547,7 @@ export function BlurBoxPreview({
       {/* External Video Playback Bar (avoids pointer conflict with blur box) */}
       {rawMediaUrl && !modalOpen && (
         <Controls
-          className={`mx-auto flex w-full ${stageMaxW} items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#121216] px-3 py-2`}
+          className={`mx-auto flex w-full ${stageMaxW} items-center gap-2.5 rounded-xl border border-white/[0.08] bg-panel px-3 py-2`}
           playing={isPlaying}
           time={currentTime}
           duration={duration}
@@ -621,7 +621,7 @@ export function BlurBoxPreview({
 
             {rawMediaUrl && (
               <Controls
-                className="mx-auto flex w-full max-w-2xl items-center gap-2.5 rounded-xl border border-white/[0.12] bg-[#121216] px-3 py-2"
+                className="mx-auto flex w-full max-w-2xl items-center gap-2.5 rounded-xl border border-white/[0.12] bg-panel px-3 py-2"
                 playing={modalPlaying}
                 time={modalTime}
                 duration={modalDuration}

@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { STATUS_META, api, formatDuration, formatTimestamp } from '../api'
+import { StageRail } from '../components/StageRail'
 import type { BlurBox, JobState, ScreenNote, Segment, Video, VideoDetail } from '../api'
 import { BlurBoxPreview } from '../components/BlurBoxPreview'
 
@@ -446,7 +447,7 @@ export function EditorPage({
         <button
           type="button"
           onClick={onBackToFeed}
-          className="mt-4 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500"
+          className="mt-4 inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-amber-300"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>Về Kho Video</span>
@@ -458,7 +459,7 @@ export function EditorPage({
   return (
     <div className="space-y-5">
       {/* Studio Top Bar */}
-      <div className="flex flex-col gap-3 rounded-xl border border-white/[0.08] bg-[#121216] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 rounded-xl border border-white/[0.08] bg-panel px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
@@ -486,6 +487,9 @@ export function EditorPage({
               ID {video.douyin_id} · {formatDuration(video.duration_sec)} · {segments.length} câu thoại
             </p>
           </div>
+          <div className="hidden w-56 shrink-0 md:block">
+            <StageRail video={video} />
+          </div>
         </div>
 
         {/* Quick Video Switcher */}
@@ -494,7 +498,7 @@ export function EditorPage({
             aria-label="Chuyển video đang biên tập"
             value={String(video.id)}
             onChange={(e) => onSelectVideo(Number(e.target.value))}
-            className="max-w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-1.5 text-xs text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none sm:max-w-[240px]"
+            className="max-w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-1.5 text-xs text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none sm:max-w-[240px]"
           >
             {allVideos.map((v) => (
               <option key={v.id} value={String(v.id)}>
@@ -505,7 +509,7 @@ export function EditorPage({
         )}
       </div>
 
-      <label className="block rounded-xl border border-white/[0.08] bg-[#121216] px-4 py-3 text-xs text-zinc-400">
+      <label className="block rounded-xl border border-white/[0.08] bg-panel px-4 py-3 text-xs text-zinc-400">
         Tên tiếng Thái (tự đặt khi dịch, dùng làm tên file xuất, tối đa 100 ký tự)
         <input
           key={`${video.id}-${video.th_title}`}
@@ -515,7 +519,7 @@ export function EditorPage({
           defaultValue={video.th_title}
           placeholder="Để trống, app sẽ tự đặt khi dịch hoặc xuất"
           onBlur={(e) => void handleTitleSave(e.target.value)}
-          className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
+          className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
         />
       </label>
 
@@ -559,7 +563,7 @@ export function EditorPage({
       )}
 
       {/* Main 2-Column Workspace */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(360px,460px)_1fr] xl:grid-cols-[minmax(380px,500px)_1fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(320px,400px)_1fr] xl:grid-cols-[minmax(360px,440px)_1fr]">
         {/* Left: Adaptive Blur Box & Output Video Player */}
         <div className="space-y-4">
           {video.output_media_url && (
@@ -603,7 +607,7 @@ export function EditorPage({
               <button
                 type="button"
                 onClick={handleOpenOutputFolder}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-500"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-semibold text-zinc-950 transition hover:bg-amber-300"
               >
                 <FolderOpen className="h-4 w-4" />
                 <span>Mở thư mục xuất</span>
@@ -633,7 +637,7 @@ export function EditorPage({
         {/* Right: Render Controls + Editable Segment Table */}
         <div className="min-w-0 space-y-4">
           {/* Render Controls Card */}
-          <div className="rounded-xl border border-white/[0.08] bg-[#121216] p-4">
+          <div className="rounded-xl border border-white/[0.08] bg-panel p-4">
             <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
               <div className="md:col-span-2">
                 <label htmlFor="editor-whisper" className="mb-1.5 block text-xs font-medium text-zinc-300">
@@ -644,7 +648,7 @@ export function EditorPage({
                     id="editor-whisper"
                     value={whisperModel}
                     onChange={(e) => setWhisperModel(e.target.value)}
-                    className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+                    className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                   >
                     <option value="paraformer-zh">FunASR Paraformer-zh — Chuẩn tiếng Trung nhất (Alibaba, khuyên dùng)</option>
                     <option value="sensevoice-onnx">SenseVoice ONNX (sherpa-onnx) — Siêu nhẹ &amp; nhanh cho Windows</option>
@@ -680,7 +684,7 @@ export function EditorPage({
                       id="editor-translator"
                       value={translator}
                       onChange={(e) => setTranslator(e.target.value)}
-                      className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+                      className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                     >
                       <option value="local">Hy-MT3 1.8B · MLX (chạy trên Mac, miễn phí)</option>
                       <option value="ollama">Ollama GGUF · Qwen2.5 / Hunyuan-MT (Offline Windows &amp; Mac)</option>
@@ -714,7 +718,7 @@ export function EditorPage({
                   id="editor-resolution"
                   value={outputResolution}
                   onChange={(e) => setOutputResolution(e.target.value)}
-                  className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+                  className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                 >
                   <option value="1080p">FHD 1080p — Nét, nhanh (Khuyên dùng)</option>
                   <option value="2160p">4K 2160p — Siêu nét, ưu tiên codec YouTube</option>
@@ -730,7 +734,7 @@ export function EditorPage({
                     type="button"
                     onClick={handlePrepare}
                     disabled={isJobRunning}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400 disabled:opacity-45"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-45"
                   >
                     <Download className="h-3.5 w-3.5" />
                     <span>Tải &amp; Dịch video này</span>
@@ -783,7 +787,7 @@ export function EditorPage({
                 type="button"
                 onClick={() => void handleRender()}
                 disabled={isJobRunning || !video.raw_media_url || segments.length === 0}
-                className="inline-flex items-center gap-2 rounded-lg bg-zinc-50 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
+                className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
               >
                 {isJobRunning ? (
                   <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
@@ -796,7 +800,7 @@ export function EditorPage({
           </div>
 
           {/* Thai notes for signs and b-roll text */}
-          <section className="rounded-xl border border-white/[0.08] bg-[#121216]">
+          <section className="rounded-xl border border-white/[0.08] bg-panel">
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
               <div>
                 <h2 className="text-sm font-semibold text-zinc-100">Chú thích chữ trên hình ({notes.length})</h2>
@@ -839,7 +843,7 @@ export function EditorPage({
                       value={note.th_text}
                       onChange={(e) => changeNotes(notes.map((n, j) => (j === i ? { ...n, th_text: e.target.value } : n)))}
                       aria-label={`Chú thích tiếng Thái cho ${note.zh_text}`}
-                      className="w-full rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm text-zinc-50 focus-visible:border-amber-400 focus-visible:outline-none"
+                      className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-50 focus-visible:border-amber-400 focus-visible:outline-none"
                     />
                     <button
                       type="button"
@@ -856,7 +860,7 @@ export function EditorPage({
           </section>
 
           {/* Subtitle Timecode Cue Sheet */}
-          <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#121216]">
+          <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-panel">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
               <h2 className="text-sm font-semibold text-zinc-100">
                 Bảng thoại &amp; Phụ đề tiếng Thái ({segments.length})
@@ -879,7 +883,7 @@ export function EditorPage({
                   return (
                     <div
                       key={seg.index}
-                      className={`grid grid-cols-1 gap-3 border-l-2 p-3.5 transition-colors md:grid-cols-[124px_1fr_1.35fr] ${
+                      className={`grid grid-cols-1 gap-3 border-l-2 p-3.5 transition-colors md:grid-cols-[104px_1fr_1.6fr] ${
                         isSelected
                           ? 'border-l-amber-400 bg-white/[0.04]'
                           : 'border-l-transparent hover:bg-white/[0.02]'
@@ -943,7 +947,7 @@ export function EditorPage({
                           onChange={(e) => handleSegmentTextChange(seg.index, e.target.value)}
                           onFocus={() => setActiveSegmentIdx(seg.index)}
                           aria-label={`Phụ đề tiếng Thái câu ${seg.index + 1}`}
-                          className="w-full resize-y rounded-lg border border-white/[0.1] bg-[#0A0A0C] px-3 py-2 text-sm leading-relaxed text-zinc-50 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400/40"
+                          className="w-full resize-y rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm leading-relaxed text-zinc-50 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400/40"
                         />
                       </div>
                     </div>

@@ -267,7 +267,7 @@ export function ChannelsPage({
                 ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/20'
                 : cookieHealth === 'fail'
                   ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/20'
-                  : 'border-white/[0.1] bg-[#121216] text-zinc-300 hover:border-white/20'
+                  : 'border-white/[0.1] bg-panel text-zinc-300 hover:border-white/20'
             }`}
           >
             {cookieHealth === 'checking' ? (
@@ -293,7 +293,7 @@ export function ChannelsPage({
             type="button"
             onClick={handleScanAll}
             disabled={scanningAll || channels.length === 0}
-            className="inline-flex items-center gap-2 rounded-lg bg-zinc-50 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
+            className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <RefreshCw className={`h-4 w-4 ${scanningAll ? 'animate-spin' : ''}`} />
             <span>{scanningAll ? 'Đang quét tất cả...' : 'Quét tất cả'}</span>
@@ -311,7 +311,7 @@ export function ChannelsPage({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-400"
+            className="shrink-0 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-300"
           >
             Mở Cài đặt Cookie
           </button>
@@ -346,7 +346,7 @@ export function ChannelsPage({
         <form
           ref={formRef}
           onSubmit={handleAddChannel}
-          className="rounded-xl border border-white/[0.08] bg-[#121216] p-5 lg:col-span-2"
+          className="rounded-xl border border-white/[0.08] bg-panel p-5 lg:col-span-2"
         >
           <div className="mb-4 flex items-center gap-2">
             <Tv className="h-4 w-4 text-indigo-400" />
@@ -425,7 +425,7 @@ export function ChannelsPage({
             <button
               type="submit"
               disabled={addingChannel}
-              className="inline-flex items-center gap-2 rounded-lg bg-zinc-50 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-white disabled:opacity-45"
+              className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-45"
             >
               {addingChannel ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
               <span>{editingChannel ? 'Lưu bộ lọc' : 'Lưu kênh'}</span>
@@ -436,7 +436,7 @@ export function ChannelsPage({
         {/* Single Video Fallback */}
         <form
           onSubmit={handleAddSingleVideo}
-          className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-[#121216] p-5"
+          className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-panel p-5"
         >
           <div>
             <div className="mb-2 flex items-center gap-2">
@@ -463,7 +463,7 @@ export function ChannelsPage({
           <button
             type="submit"
             disabled={addingSingle}
-            className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
+            className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-2 text-sm font-medium text-zinc-950 transition hover:bg-amber-300 disabled:opacity-50"
           >
             {addingSingle ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
             <span>{addingSingle ? 'Đang lấy video...' : 'Thêm & Mở biên tập'}</span>
@@ -472,7 +472,7 @@ export function ChannelsPage({
       </div>
 
       {/* Channels List */}
-      <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#121216]">
+      <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-panel">
         <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3.5">
           <h2 className="text-sm font-semibold text-white">
             Danh sách kênh ({channels.length})
@@ -548,7 +548,7 @@ export function ChannelsPage({
                       type="button"
                       onClick={() => handleScan(ch, false)}
                       disabled={isScanning}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-50 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-white disabled:opacity-45"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] px-3 py-1.5 text-xs font-semibold text-zinc-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 disabled:opacity-45"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`} />
                       <span>Quét ngay</span>
