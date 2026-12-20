@@ -218,6 +218,54 @@ def test_a_line_the_model_drops_is_asked_for_again_alone():
     assert asked[-1] == [4]
 
 
+_FILM = ["你给我站住", "我说了不是我干的", "那你为什么", "会出现在这里", "我只是路过", "你当我傻吗"]
+_ENGLISH = ["Stop right there", "I said it wasn't me", "Then why", "are you here", "I was just passing by",
+            "Do you think I'm stupid"]
+
+
+def test_a_model_that_moves_lines_up_is_caught_by_the_copied_chinese_and_asked_again():
+    from backend.providers.ai.translate import _translate_in_llm_batches
+
+    segs = [Segment(index=i, start_sec=i, end_sec=i + 1, zh_text=zh) for i, zh in enumerate(_FILM)]
+    asked = []
+
+    def call(batch):
+        asked.append([s.index for s in batch])
+        if len(batch) == len(segs):
+            # "Then why are you here" lands on line 2, and every later line slides up one,
+            # numbered as before: line k carries line k+1's Chinese and English
+            shifted = [{"index": 0, "zh_text": _FILM[0], "th_text": _ENGLISH[0]},
+                       {"index": 1, "zh_text": _FILM[1], "th_text": _ENGLISH[1]},
+                       {"index": 2, "zh_text": "那你为什么会出现在这里", "th_text": "Then why are you here"}]
+            shifted += [{"index": i, "zh_text": _FILM[i + 1], "th_text": _ENGLISH[i + 1]} for i in (3, 4)]
+            shifted.append({"index": 5, "zh_text": "", "th_text": ""})
+            return json.dumps(shifted, ensure_ascii=False)
+        return json.dumps([{"index": s.index, "zh_text": s.zh_text, "th_text": _ENGLISH[s.index]} for s in batch],
+                          ensure_ascii=False)
+
+    result = _translate_in_llm_batches(segs, call, lang="en")
+    assert [s.th_text for s in result] == _ENGLISH
+    assert asked == [[0, 1, 2, 3, 4, 5], [2, 3, 4, 5]]
+
+
+def test_the_copied_chinese_may_lose_punctuation_or_change_script():
+    from backend.providers.ai.translate import _parse_llm_translations
+
+    segs = [Segment(index=0, start_sec=0, end_sec=1, zh_text="你进来干什么！"),
+            Segment(index=1, start_sec=1, end_sec=2, zh_text="是梦")]
+    answer = [{"index": 0, "zh_text": "你進來幹什麼", "th_text": "Why did you come in"},
+              {"index": 1, "th_text": "It was a dream"}]  # an answer without the copy still counts
+    assert [s.th_text for s in _parse_llm_translations(json.dumps(answer, ensure_ascii=False), segs)] == [
+        "Why did you come in", "It was a dream"]
+
+
+def test_the_prompts_ask_for_the_chinese_back_and_no_moved_words():
+    from backend.providers.ai.translate import llm_prompt
+
+    for lang in ("th", "en"):
+        assert '"zh_text"' in llm_prompt(lang) and "never move words between segments" in llm_prompt(lang)
+
+
 def test_an_answer_with_no_usable_lines_is_still_an_error():
     from backend.providers.ai.translate import _parse_llm_translations
 
@@ -243,7 +291,7 @@ def test_gemini_translator_parses_numbered_json():
     assert result[0].th_text == "เริ่มกันเลย"
 
 
-def test_gemini_translator_splits_long_videos_into_60_segment_batches():
+def test_gemini_translator_splits_long_videos_into_30_segment_batches():
     import json
 
     segs = [Segment(index=i, start_sec=float(i), end_sec=float(i + 1), zh_text=f"句{i}") for i in range(125)]
@@ -261,7 +309,7 @@ def test_gemini_translator_splits_long_videos_into_60_segment_batches():
     with patch("google.genai.Client", return_value=fake_client):
         res = GeminiTranslator(api_key="gm-test").translate_segments(segs)
 
-    assert calls == [60, 60, 5]
+    assert calls == [30, 30, 30, 30, 5]
     assert len(res) == 125
     assert res[0].th_text == "ไทย0" and res[124].th_text == "ไทย124"
 
