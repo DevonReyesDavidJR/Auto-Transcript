@@ -97,7 +97,7 @@ def test_cookie_provider_reads_a_collections_episodes():
     assert [i["content_id"] for i in items] == ["71", "72", "73"] and items[0]["title"].startswith("第1集")
 
 
-def _browser_that_is_redirected(monkeypatch, found):
+def _browser_that_is_redirected(monkeypatch, found, in_page=None):
     from types import SimpleNamespace
 
     from backend.providers.douyin import discovery as module
@@ -105,6 +105,11 @@ def _browser_that_is_redirected(monkeypatch, found):
     class Page(module.Browser):
         def episodes(self, mix_id):
             raise DouyinFetchError("Douyin đã chuyển hướng sang nguồn khác. Hãy quét lại.")
+
+        def api_episodes(self, mix_id):
+            if in_page is None:
+                raise DouyinFetchError("Douyin không trả danh sách tập qua trình duyệt.")
+            return in_page
 
     monkeypatch.setattr(found, "_source", lambda: nullcontext(Page(SimpleNamespace(on=lambda *a: None), False)))
     return module
@@ -123,3 +128,57 @@ def test_without_a_cookie_the_page_error_stays(tmp_path, monkeypatch):
     _browser_that_is_redirected(monkeypatch, found)
     with pytest.raises(DouyinFetchError, match="chuyển hướng"):
         found.episodes("500")
+
+
+def test_episodes_are_asked_for_inside_the_douyin_page_first(tmp_path, monkeypatch):
+    found = Discovery(AppSettings(douyin_cookie="sessionid=abc"), tmp_path)
+    items = [dict(content_id="71", title="第1集", raw=_episode(1, "71"))]
+    module = _browser_that_is_redirected(monkeypatch, found, in_page=items)
+    monkeypatch.setattr(module.CookieDouyinProvider, "mix_episodes",
+                        lambda self, mix_id: (_ for _ in ()).throw(AssertionError("cookie API not needed")))
+    assert [r["douyin_id"] for r in found.episodes("500")] == ["71"]
+
+
+def test_when_every_way_fails_the_card_names_each_reason(tmp_path, monkeypatch):
+    from backend.providers.douyin.base import DouyinAuthError
+
+    found = Discovery(AppSettings(douyin_cookie="sessionid=abc"), tmp_path)
+    module = _browser_that_is_redirected(monkeypatch, found)
+
+    def refused(self, mix_id):
+        raise DouyinAuthError("Douyin returned HTML or an empty body")
+
+    monkeypatch.setattr(module.CookieDouyinProvider, "mix_episodes", refused)
+    with pytest.raises(DouyinFetchError) as caught:
+        found.episodes("500")
+    text = str(caught.value)
+    assert "chuyển hướng" in text and "qua trình duyệt" in text and "empty body" in text
+
+
+def test_the_page_asks_douyins_api_with_its_own_signed_request():
+    import json
+    from types import SimpleNamespace
+
+    from backend.providers.douyin.discovery import Browser
+
+    pages = {0: dict(status_code=0, aweme_list=[_episode(1, "71")], cursor=1, has_more=1),
+             1: dict(status_code=0, aweme_list=[_episode(2, "72")], cursor=2, has_more=0)}
+    asked = []
+
+    def evaluate(script, args):
+        asked.append(args)
+        return json.dumps(pages[args[1]])
+
+    page = SimpleNamespace(on=lambda *a: None, url="https://www.douyin.com/jingxuan?modal_id=71", evaluate=evaluate)
+    items = Browser(page, False).api_episodes("500")
+    assert [i["content_id"] for i in items] == ["71", "72"] and asked == [["500", 0], ["500", 1]]
+
+
+def test_an_empty_answer_in_the_page_is_an_error():
+    from types import SimpleNamespace
+
+    from backend.providers.douyin.discovery import Browser
+
+    page = SimpleNamespace(on=lambda *a: None, url="https://www.douyin.com/", evaluate=lambda script, args: "")
+    with pytest.raises(DouyinFetchError, match="qua trình duyệt"):
+        Browser(page, False).api_episodes("500")

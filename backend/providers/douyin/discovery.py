@@ -1,4 +1,5 @@
 """Series discovery from DTK v5 or a local browser running Douyin's own pages."""
+import json
 import re
 import time
 import threading
@@ -311,6 +312,9 @@ class Browser:
             for item in batch.get("aweme_list") or []:
                 yield dict(raw=item, title=item.get("desc") or "")
 
+    def api_episodes(self, mix_id):
+        return _api_episodes(self.page, mix_id)
+
     def episodes(self, mix_id):
         batches = self._open(f"collection/{mix_id}/1", "mix/aweme")
         links = self.page.locator('a[href*="/video/"]')
@@ -329,6 +333,46 @@ class Browser:
                 return verified_cards(mix_id, posts, batches)
             more.click(timeout=5000)
             self.page.wait_for_timeout(1300)
+
+
+_IN_PAGE_MIX = """([mix, cursor]) => new Promise((done) => {
+  const q = new URLSearchParams({device_platform: 'webapp', aid: '6383', channel: 'channel_pc_web',
+                                 mix_id: mix, cursor: String(cursor), count: '20'});
+  const xhr = new XMLHttpRequest();  // Douyin's page signs its own XHR requests
+  xhr.open('GET', '/aweme/v1/web/mix/aweme/?' + q.toString());
+  xhr.withCredentials = true;
+  xhr.onload = () => done(xhr.responseText || '');
+  xhr.onerror = () => done('');
+  xhr.send();
+})"""
+
+
+def _api_episodes(page, mix_id):
+    """A collection's episodes asked for from inside a douyin.com page, which signs the request."""
+    if urlsplit(page.url).hostname != "www.douyin.com":
+        page.goto("https://www.douyin.com/", wait_until="domcontentloaded", timeout=35000)
+    items, cursor = [], 0
+    for _ in range(60):
+        text = page.evaluate(_IN_PAGE_MIX, [mix_id, cursor]) or ""
+        try:
+            payload = json.loads(text) if text.strip() else None
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            raise DouyinFetchError("Douyin không trả danh sách tập qua trình duyệt.")
+        if parser.detect_risk_control(payload):
+            raise DouyinVerificationRequired("Mở quét thủ công để xác minh Douyin")
+        if payload.get("status_code") not in (0, None):
+            raise DouyinFetchError(f"Douyin không trả danh sách tập qua trình duyệt (mã {payload.get('status_code')}).")
+        for item in payload.get("aweme_list") or []:
+            status = item.get("status") or {}
+            items.append(dict(content_id=str(item.get("aweme_id") or ""), title=item.get("desc") or "", raw=item,
+                              is_deleted=status.get("is_delete"), is_private=status.get("private_status")))
+        following = payload.get("cursor")
+        if not payload.get("has_more") or following in (None, cursor):
+            break
+        cursor = following
+    return items
 
 
 class Discovery:
@@ -511,15 +555,20 @@ class Discovery:
                 try:
                     return source.episodes(mix_id)
                 except (DouyinFetchError, BrowserError, BrowserTimeout) as exc:
-                    # Douyin may send a collection page elsewhere (a jingxuan?modal_id= player):
-                    # read the list from the web API with the cookie instead.
-                    cookie = normalize_cookie_input(self.settings.douyin_cookie)
-                    if not cookie:
-                        raise
+                    # Douyin may send a collection page elsewhere (a jingxuan?modal_id= player): ask its
+                    # web API from inside the page, which signs the request, then with the cookie.
+                    problems = [str(exc) or type(exc).__name__]
                     try:
-                        return numbered(mix_id, CookieDouyinProvider(cookie=cookie).mix_episodes(mix_id))
-                    except (DouyinFetchError, DouyinAuthError, httpx.HTTPError):
-                        raise exc from None
+                        return numbered(mix_id, source.api_episodes(mix_id))
+                    except (DouyinFetchError, BrowserError, BrowserTimeout) as in_page:
+                        problems.append(f"Hỏi qua trình duyệt: {in_page}")
+                    cookie = normalize_cookie_input(self.settings.douyin_cookie)
+                    if cookie:
+                        try:
+                            return numbered(mix_id, CookieDouyinProvider(cookie=cookie).mix_episodes(mix_id))
+                        except (DouyinFetchError, DouyinAuthError, httpx.HTTPError) as api:
+                            problems.append(f"Hỏi bằng cookie: {api}")
+                    raise DouyinFetchError(" ".join(problems)) from exc
             return numbered(mix_id, paginate(lambda cursor: source.get(
                 "mix/posts", mix_id=mix_id, include_raw=True, **({"cursor": cursor} if cursor else {}))))
 
