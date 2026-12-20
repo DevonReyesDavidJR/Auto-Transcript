@@ -11,7 +11,15 @@ _GOOGLE_GTX_URL = "https://translate.googleapis.com/translate_a/single"
 _GOOGLE_MAX_CHUNK_CHARS = 3200
 _GOOGLE_THROTTLE_SEC = 0.30
 _GOOGLE_MAX_RETRIES = 3
-_LLM_BATCH_SIZE = 60
+_LLM_BATCH_SIZE = 30
+
+# Film dialogue arrives cut into short lines ("那你为什么" / "会出现在这里"). A model that smooths the
+# sentence moves words up a line and keeps the numbering, so every later subtitle shows one line
+# early. The copied zh_text lets the parser catch that.
+_LINE_RULE = (
+    "Translate every segment on its own, even when a sentence continues on the next segment: "
+    "never move words between segments, never merge or split them, and translate a fragment as a fragment. "
+)
 
 _LLM_SYSTEM_PROMPT = (
     "You are an expert Chinese-to-Thai video subtitle translator. "
@@ -21,8 +29,10 @@ _LLM_SYSTEM_PROMPT = (
     "and keep each line clean and easy to read on screen. "
     "Every th_text must be written in Thai script: never copy, rephrase or explain the Chinese, "
     "and never answer in English or Chinese, nor mix English words into the Thai (write \"เข้าเนื้อ\", not \"เข้าflavor\"). "
-    "Return ONLY a JSON array with strictly the same number of items in the same order, "
-    'each shaped as {"index": <int>, "th_text": "<thai subtitle>"}.'
+    + _LINE_RULE
+    + "Return ONLY a JSON array with strictly the same number of items in the same order, "
+    'each shaped as {"index": <int>, "zh_text": "<that segment\'s Chinese, copied exactly>", '
+    '"th_text": "<thai subtitle>"}.'
 )
 
 
@@ -33,8 +43,10 @@ _LLM_ENGLISH_PROMPT = (
     "Write the way people talk in a film, not a literal word-for-word translation, without a trailing period, "
     "and keep each line short and easy to read on screen. "
     "Every th_text must be English: never copy, rephrase or explain the Chinese. "
-    "Return ONLY a JSON array with strictly the same number of items in the same order, "
-    'each shaped as {"index": <int>, "th_text": "<english subtitle>"}.'
+    + _LINE_RULE
+    + "Return ONLY a JSON array with strictly the same number of items in the same order, "
+    'each shaped as {"index": <int>, "zh_text": "<that segment\'s Chinese, copied exactly>", '
+    '"th_text": "<english subtitle>"}.'
 )
 
 
@@ -87,6 +99,22 @@ def _build_llm_payload(segments: list[Segment]) -> str:
     return json.dumps(items, ensure_ascii=False)
 
 
+_NOT_TEXT = re.compile(r"[\s\W_]+", re.UNICODE)
+
+
+def _same_line(echo: str, original: str) -> bool:
+    """Whether the Chinese a model copied back is this segment's own line, allowing for
+    dropped punctuation and a slip of a character or two."""
+    from backend.providers.ai.asr import to_simplified_chinese
+
+    a, b = (_NOT_TEXT.sub("", to_simplified_chinese(text)) for text in (echo, original))
+    if a == b or not a or not b:  # an empty copy says nothing either way
+        return True
+    from difflib import SequenceMatcher
+
+    return SequenceMatcher(None, a, b).ratio() >= 0.75
+
+
 def _parse_llm_translations(raw_text: str, segments: list[Segment]) -> list[Segment]:
     cleaned = raw_text.strip()
     fence_match = re.search(r"```(?:json)?\s*(.*?)```", cleaned, flags=re.DOTALL)
@@ -104,13 +132,19 @@ def _parse_llm_translations(raw_text: str, segments: list[Segment]) -> list[Segm
     if not isinstance(parsed, list):
         raise ValueError("LLM translator response must be a JSON array of segments")
 
+    source = {seg.index: seg.zh_text for seg in segments}
     by_index: dict[int, str] = {}
     for item in parsed:
         if isinstance(item, dict) and "index" in item and "th_text" in item:
             try:
-                by_index[int(item["index"])] = str(item["th_text"]).strip()
+                index = int(item["index"])
             except (TypeError, ValueError):
                 continue
+            echo = item.get("zh_text")
+            if isinstance(echo, str) and index in source and not _same_line(echo, source[index]):
+                by_index[index] = ""  # this line's words came from another line: ask again alone
+            else:
+                by_index[index] = str(item["th_text"]).strip()
 
     if len(parsed) != len(segments):
         # A model that drops or merges a line still numbers the rest: keep those, and leave the
