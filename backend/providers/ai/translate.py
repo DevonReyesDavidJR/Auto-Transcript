@@ -104,15 +104,22 @@ def _parse_llm_translations(raw_text: str, segments: list[Segment]) -> list[Segm
     if not isinstance(parsed, list):
         raise ValueError("LLM translator response must be a JSON array of segments")
 
-    if len(parsed) != len(segments):
-        raise ValueError(
-            f"LLM translator returned segment count {len(parsed)}, expected {len(segments)}"
-        )
-
     by_index: dict[int, str] = {}
     for item in parsed:
         if isinstance(item, dict) and "index" in item and "th_text" in item:
-            by_index[int(item["index"])] = str(item["th_text"]).strip()
+            try:
+                by_index[int(item["index"])] = str(item["th_text"]).strip()
+            except (TypeError, ValueError):
+                continue
+
+    if len(parsed) != len(segments):
+        # A model that drops or merges a line still numbers the rest: keep those, and leave the
+        # missing ones empty so the caller asks for them again on their own.
+        if not any(seg.index in by_index for seg in segments):
+            raise ValueError(
+                f"LLM translator returned segment count {len(parsed)}, expected {len(segments)}"
+            )
+        return [seg.model_copy(update={"th_text": by_index.get(seg.index, "")}) for seg in segments]
 
     translated: list[Segment] = []
     for seg, item in zip(segments, parsed, strict=True):
@@ -245,7 +252,11 @@ def _retranslate_untranslated(results: list[Segment], call_batch, lang: str = "t
     ("ผัดให้เข้าflavor"). Ask once more for those alone, then Google Translate. A line that is still not
     in the target language is left empty, so no Chinese reaches the video; Thai with a stray English
     word is kept."""
-    ok = lambda seg: is_translation(seg, lang)  # noqa: E731
+    def ok(seg: Segment) -> bool:
+        if not seg.th_text.strip():
+            return not seg.zh_text.strip()  # a line the model dropped
+        return is_translation(seg, lang)
+
     bad = [seg for seg in results if not ok(seg)]
     if not bad:
         return results
@@ -261,11 +272,14 @@ def _retranslate_untranslated(results: list[Segment], call_batch, lang: str = "t
         except Exception:
             pass
     keep = (lambda seg: False) if lang == "en" else _readable_thai
-    return [
-        seg if ok(seg) else fixed.get(
-            seg.index, seg if keep(seg) else seg.model_copy(update={"th_text": ""}))
-        for seg in results
-    ]
+
+    def last_resort(seg: Segment) -> Segment:
+        if keep(seg):
+            return seg
+        # nothing to translate (a number, a Latin name): show it as it is rather than nothing
+        return seg.model_copy(update={"th_text": "" if _HAN.search(seg.zh_text) else seg.zh_text.strip()})
+
+    return [seg if ok(seg) else fixed.get(seg.index, last_resort(seg)) for seg in results]
 
 
 class GeminiTranslator(TranslationProvider):
