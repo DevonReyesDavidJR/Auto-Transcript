@@ -98,7 +98,7 @@ class Studio:
 
     def _seed_from(self, text):
         link = first_link(text)
-        found = re.search(r"/video/(\d+)", link)
+        found = re.search(r"(?:/video/|[?&]modal_id=)(\d+)", link)  # jingxuan?modal_id= is Douyin's video player too
         return found.group(1) if found else self.resolve(link)
 
     def discover(self, interactive=False, seed="", mix="", link=""):

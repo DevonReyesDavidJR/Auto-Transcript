@@ -61,3 +61,18 @@ def test_discover_from_a_pasted_episode_link(tmp_path):
     assert seen == [("7412345", {"film": True}), ("777", {"film": True})]
     assert c.post("/api/films/series/discover", json={"link": "không có link"}).status_code == 200
     assert "Không thấy link Douyin" in c.get("/api/films/series").json()["scan_message"]
+
+
+def test_a_jingxuan_modal_link_is_read_without_asking_douyin(tmp_path):
+    c, th, en = client(tmp_path)
+    seen = []
+
+    class Seeds(Source):
+        def discover(self, seed, **kw):
+            seen.append(seed)
+            return self.mixes
+
+    use(en, Seeds([mix(2)]))
+    en.resolve = lambda link: (_ for _ in ()).throw(AssertionError("asked Douyin"))
+    c.post("/api/films/series/discover", json={"link": "https://www.douyin.com/jingxuan?modal_id=7710227303875366186"})
+    assert seen == ["7710227303875366186"]

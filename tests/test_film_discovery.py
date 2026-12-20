@@ -73,3 +73,53 @@ def test_film_discovery_asks_again_when_douyin_gives_no_details(tmp_path, monkey
     video = dict(title="x", author=dict(uid="maker", nickname="n"))  # the share-page fallback carries no raw item
     with pytest.raises(DouyinFetchError, match="Chưa đọc được"):
         discovery(monkeypatch, tmp_path, Source(video)).discover("100", film=True)
+
+
+def _episode(n, video, mix="500"):
+    return {"aweme_id": video, "desc": f"第{n}集 分寝系统出错",
+            "mix_info": {"mix_id": mix, "statis": {"current_episode": n}}}
+
+
+def test_cookie_provider_reads_a_collections_episodes():
+    import httpx
+
+    from backend.providers.douyin.cookie_provider import CookieDouyinProvider
+
+    pages = {"0": dict(aweme_list=[_episode(1, "71"), _episode(2, "72")], cursor=2, has_more=1),
+             "2": dict(aweme_list=[_episode(3, "73")], cursor=3, has_more=0)}
+
+    def handler(request):
+        assert request.url.path == "/aweme/v1/web/mix/aweme/" and request.url.params["mix_id"] == "500"
+        return httpx.Response(200, json={"status_code": 0, **pages[request.url.params["cursor"]]})
+
+    provider = CookieDouyinProvider(cookie="sessionid=abc", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    items = provider.mix_episodes("500")
+    assert [i["content_id"] for i in items] == ["71", "72", "73"] and items[0]["title"].startswith("第1集")
+
+
+def _browser_that_is_redirected(monkeypatch, found):
+    from types import SimpleNamespace
+
+    from backend.providers.douyin import discovery as module
+
+    class Page(module.Browser):
+        def episodes(self, mix_id):
+            raise DouyinFetchError("Douyin đã chuyển hướng sang nguồn khác. Hãy quét lại.")
+
+    monkeypatch.setattr(found, "_source", lambda: nullcontext(Page(SimpleNamespace(on=lambda *a: None), False)))
+    return module
+
+
+def test_episodes_come_from_the_web_api_when_the_collection_page_redirects(tmp_path, monkeypatch):
+    found = Discovery(AppSettings(douyin_cookie="sessionid=abc"), tmp_path)
+    module = _browser_that_is_redirected(monkeypatch, found)
+    items = [dict(content_id=v, title=f"第{n}集", raw=_episode(n, v)) for n, v in ((2, "72"), (1, "71"))]
+    monkeypatch.setattr(module.CookieDouyinProvider, "mix_episodes", lambda self, mix_id: items)
+    assert [(r["number"], r["douyin_id"]) for r in found.episodes("500")] == [(1, "71"), (2, "72")]
+
+
+def test_without_a_cookie_the_page_error_stays(tmp_path, monkeypatch):
+    found = Discovery(AppSettings(douyin_cookie=""), tmp_path)
+    _browser_that_is_redirected(monkeypatch, found)
+    with pytest.raises(DouyinFetchError, match="chuyển hướng"):
+        found.episodes("500")
