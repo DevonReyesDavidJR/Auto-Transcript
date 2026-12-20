@@ -66,6 +66,7 @@ export function EditorPage({
   // Segment playback state
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const [activeSegmentIdx, setActiveSegmentIdx] = useState<number | null>(null)
+  const [dubVoices, setDubVoices] = useState<Record<'th' | 'en', { id: string; name: string }[]> | null>(null)
   const [playingSegmentIdx, setPlayingSegmentIdx] = useState<number | null>(null)
   const stopAtSecRef = useRef<number | null>(null)
 
@@ -263,6 +264,20 @@ export function EditorPage({
       setVideo(await api.updateBlurBox(video.id, next))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể lưu lựa chọn làm mờ.')
+    }
+  }
+
+  useEffect(() => {
+    api.getDubVoices().then(setDubVoices).catch(() => setDubVoices(null))
+  }, [])
+
+  async function handleDub(enabled: boolean, voice: string) {
+    if (!video) return
+    setError(null)
+    try {
+      setVideo(await api.updateDub(video.id, enabled, voice))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu lựa chọn lồng tiếng.')
     }
   }
 
@@ -681,6 +696,36 @@ export function EditorPage({
                 </div>
               </div>
               <div className="md:col-span-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={video.dub}
+                      onChange={(e) => void handleDub(e.target.checked, video.dub_voice)}
+                      className="h-4 w-4 accent-amber-400"
+                    />
+                    Lồng tiếng {lang} khi xuất video
+                  </label>
+                  {video.dub && dubVoices && (
+                    <select
+                      aria-label="Giọng lồng tiếng"
+                      value={video.dub_voice || dubVoices[video.subtitle_lang][0]?.id}
+                      onChange={(e) => void handleDub(true, e.target.value)}
+                      className="ml-auto rounded-lg border border-white/[0.1] bg-canvas px-2.5 py-1.5 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+                    >
+                      {dubVoices[video.subtitle_lang].map((v) => (
+                        <option key={v.id} value={v.id}>{v.name}</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  {video.dub
+                    ? 'Mỗi câu phụ đề được đọc bằng giọng Microsoft Edge (cần mạng). Tiếng Trung gốc được hạ nhỏ khi có lời lồng.'
+                    : 'Tắt: giữ nguyên âm thanh gốc, chỉ gắn phụ đề.'}
+                </p>
+              </div>
+              <div className="md:col-span-2">
                 <label htmlFor="editor-whisper" className="mb-1.5 block text-xs font-medium text-zinc-300">
                   Model nhận dạng lời thoại tiếng Trung (ASR)
                 </label>
@@ -753,7 +798,7 @@ export function EditorPage({
                   htmlFor="editor-resolution"
                   className="mb-1.5 block text-xs font-medium text-zinc-300"
                 >
-                  Độ phân giải xuất video (Giữ nguyên âm thanh gốc · Chỉ gắn sub {lang})
+                  Độ phân giải xuất video ({video.dub ? `Lồng tiếng ${lang}` : "Giữ nguyên âm thanh gốc"} · Sub {lang})
                 </label>
                 <select
                   id="editor-resolution"

@@ -174,6 +174,8 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
         note_pngs=None,
         blur_masks=None,
         vertical=True,
+        dub_track=None,
+        duck_ranges=None,
     ):
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
         output_mp4.write_bytes(b"mp4")

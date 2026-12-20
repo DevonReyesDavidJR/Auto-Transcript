@@ -132,3 +132,35 @@ def test_a_thai_short_is_still_vertical_by_default():
     v = Video(id=1, douyin_id="1", title="", like_count=0, duration_sec=1, created_at="", updated_at="")
     assert v.vertical and not v.model_copy(update={"subtitle_lang": "en"}).vertical
     assert not v.model_copy(update={"aspect": "original"}).vertical
+
+
+def _with_dub(monkeypatch, voice=""):
+    real = Database.get_video
+
+    def dubbed(self, vid):
+        v = real(self, vid)
+        return v and v.model_copy(update={"dub": True, "dub_voice": voice})
+
+    monkeypatch.setattr(Database, "get_video", dubbed)
+    built = []
+
+    def build(segments, voice, work_dir, duration_sec, on_line=None):
+        built.append(([s.th_text for s in segments], voice, duration_sec))
+        on_line and on_line(1, 1)
+        return work_dir / "dub.wav", [(0.0, 1.0)]
+
+    monkeypatch.setattr(orchestrator, "build_dub_track", build)
+    return built
+
+
+def test_a_dubbed_film_reads_its_english_lines_in_an_english_voice(tmp_path, monkeypatch):
+    built = _with_dub(monkeypatch, voice="th-TH-NiwatNeural")  # a Thai voice cannot read English
+    _, render, _ = _render(tmp_path, monkeypatch, "Don't go", automatic=False)
+    assert built == [(["Don't go"], "en-US-AriaNeural", 4)]
+    assert render.call_args.kwargs["dub_track"].name == "dub.wav"
+    assert render.call_args.kwargs["duck_ranges"] == [(0.0, 1.0)]
+
+
+def test_without_dubbing_the_original_sound_is_kept(tmp_path, monkeypatch):
+    _, render, _ = _render(tmp_path, monkeypatch, "Don't go", automatic=False)
+    assert render.call_args.kwargs["dub_track"] is None

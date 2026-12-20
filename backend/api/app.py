@@ -94,6 +94,11 @@ class SpeechSubtitlesRequest(BaseModel):
     enabled: bool
 
 
+class DubRequest(BaseModel):
+    enabled: bool
+    voice: str = ""
+
+
 class AspectRequest(BaseModel):
     aspect: Literal["", "9:16", "original"]
 
@@ -486,6 +491,22 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
         db.update_video_status(video_id, video.status, speech_subtitles=payload.enabled)
+        updated = db.get_video(video_id)
+        assert updated is not None
+        return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]
+
+    @app.get("/api/dub/voices")
+    def dub_voices() -> dict[str, list[dict[str, str]]]:
+        from backend.pipeline.dub import VOICES
+
+        return {lang: [{"id": v, "name": name} for v, name in voices] for lang, voices in VOICES.items()}
+
+    @app.put("/api/videos/{video_id}/dub", response_model=VideoDetailResponse)
+    def update_dub(video_id: int, payload: DubRequest) -> VideoDetailResponse:
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        db.update_video_status(video_id, video.status, dub=payload.enabled, dub_voice=payload.voice.strip())
         updated = db.get_video(video_id)
         assert updated is not None
         return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]

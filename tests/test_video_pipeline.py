@@ -344,3 +344,22 @@ def test_a_landscape_film_kept_in_its_own_frame_stays_16_9(tmp_path: Path):
                            "stream=width,height", "-of", "csv=p=0", str(out)],
                           check=True, capture_output=True, text=True).stdout.strip()
     assert size == "640,360"
+
+
+def _loudness(path: Path, start: float, end: float) -> float:
+    out = subprocess.run(["ffmpeg", "-v", "info", "-ss", str(start), "-t", str(end - start), "-i", str(path),
+                          "-af", "volumedetect", "-vn", "-f", "null", "-"], capture_output=True, text=True).stderr
+    return float(out.split("mean_volume:")[1].split("dB")[0])
+
+
+def test_a_dubbed_export_lowers_the_original_while_a_line_is_read(tmp_path: Path):
+    import wave
+
+    raw_vid = _make_test_media(tmp_path, "640x360")
+    silent = tmp_path / "dub.wav"  # a silent dub: what is heard is only the ducked original
+    with wave.open(str(silent), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(24000)
+        w.writeframes(b"\0\0" * 48000)
+    out = render_shorts_video(raw_video=raw_vid, segments=[], subtitle_pngs=[], output_mp4=tmp_path / "dub.mp4",
+                              vertical=False, dub_track=silent, duck_ranges=[(0.8, 1.6)])
+    assert _loudness(out, 0.1, 0.7) - _loudness(out, 0.9, 1.5) > 12

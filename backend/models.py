@@ -120,6 +120,9 @@ class Video(BaseModel):
     # Export frame: "9:16" fills to a Short, "original" keeps the source's frame, "" follows the language
     # (Thai Shorts 9:16, English films their own frame).
     aspect: Literal["", "9:16", "original"] = ""
+    # Dubbing: the translated lines read aloud (Edge TTS) over the original sound, lowered under them.
+    dub: bool = False
+    dub_voice: str = ""  # "" = the language's first voice
     overflow_segment_ids: list[int] = Field(default_factory=list)
     created_at: str
     updated_at: str
