@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Captions, Clapperboard, Film, ListVideo, Music2, Search, Settings, SlidersHorizontal, Tv } from 'lucide-react'
+import { Captions, Clapperboard, Film, ListVideo, Music2, PencilLine, Search, Settings, Tv } from 'lucide-react'
 import { SeriesPage } from './pages/SeriesPage'
 import { ChannelsPage } from './pages/ChannelsPage'
 import { EditorPage } from './pages/EditorPage'
@@ -27,7 +27,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     title: 'Lấy video',
     items: [
       { key: 'find', label: 'Tìm video', hint: 'Theo chủ đề', icon: Search },
-      { key: 'channels', label: 'Kênh Douyin', hint: 'Kênh theo dõi, link lẻ', icon: Tv },
+      { key: 'channels', label: 'Kênh Douyin', hint: 'Theo dõi, link lẻ', icon: Tv },
       { key: 'series', label: 'Series', hint: 'Tự xuất theo tập', icon: ListVideo },
       { key: 'music', label: 'Nhạc Trung', hint: 'Live & AI, 16:9', icon: Music2 },
       { key: 'films', label: 'Phim', hint: 'Phim AI, sub Anh', icon: Clapperboard },
@@ -37,7 +37,6 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     title: 'Làm phụ đề',
     items: [
       { key: 'feed', label: 'Kho video', hint: 'Tải, dịch, xuất', icon: Film },
-      { key: 'editor', label: 'Biên tập', hint: 'Sửa sub, làm mờ', icon: SlidersHorizontal },
     ],
   },
 ]
@@ -63,6 +62,24 @@ function useVideoCounts() {
     return () => window.clearInterval(timer)
   }, [load])
   return counts
+}
+
+// The video open in the editor, so the sidebar can lead back to it.
+// Read again on each tab change, so a title renamed in the editor shows up.
+function useVideoTitle(videoId: number | null, tab: TabKey) {
+  const [title, setTitle] = useState('')
+  useEffect(() => {
+    if (videoId === null) return setTitle('')
+    let live = true
+    api
+      .getVideo(videoId)
+      .then((v) => live && setTitle(v.th_title || v.title || `Video #${videoId}`))
+      .catch(() => live && setTitle(`Video #${videoId}`))
+    return () => {
+      live = false
+    }
+  }, [videoId, tab])
+  return title
 }
 
 function NavButton({
@@ -102,6 +119,7 @@ export function App() {
   const [feedChannelId, setFeedChannelId] = useState<number | null>(null)
   const [selectedVideoId, setSelectedVideoId] = useState<number | null>(null)
   const counts = useVideoCounts()
+  const editingTitle = useVideoTitle(selectedVideoId, activeTab)
 
   function handleOpenFeed(channelId?: number) {
     setFeedChannelId(channelId ?? null)
@@ -164,6 +182,29 @@ export function App() {
                     badge={item.key === 'feed' ? <span className="hidden md:inline-flex">{feedBadge}</span> : undefined}
                   />
                 ))}
+                {group.items.some((item) => item.key === 'feed') && selectedVideoId !== null && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('editor')}
+                    aria-current={activeTab === 'editor' ? 'page' : undefined}
+                    title={editingTitle ? `Đang sửa: ${editingTitle}` : 'Đang sửa'}
+                    className={`relative ml-3 flex w-[calc(100%-0.75rem)] items-center gap-2 rounded-lg border-l border-white/10 py-1.5 pl-3 pr-2 text-left transition-colors ${
+                      activeTab === 'editor' ? 'bg-raised text-zinc-50' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'
+                    }`}
+                  >
+                    {activeTab === 'editor' && (
+                      <span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-amber-400" />
+                    )}
+                    <PencilLine
+                      className={`h-3.5 w-3.5 shrink-0 ${activeTab === 'editor' ? 'text-amber-400' : 'text-zinc-500'}`}
+                      aria-hidden="true"
+                    />
+                    <span className="hidden min-w-0 flex-1 md:block">
+                      <span className="block text-[11px] leading-tight text-zinc-500">Đang sửa</span>
+                      <span className="block truncate text-[12px] font-medium leading-tight">{editingTitle || '…'}</span>
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           ))}
@@ -171,7 +212,7 @@ export function App() {
 
         <div className="border-t border-white/[0.06] p-2">
           <NavButton
-            item={{ key: 'settings', label: 'Cài đặt', hint: 'Cookie, AI, xuất video', icon: Settings }}
+            item={{ key: 'settings', label: 'Cài đặt', hint: 'Cookie, AI, xuất', icon: Settings }}
             active={activeTab === 'settings'}
             onClick={() => go('settings')}
           />

@@ -160,8 +160,7 @@ export function MusicPage() {
       <header>
         <h1 className="text-2xl font-semibold text-zinc-50">Nhạc Trung</h1>
         <p className="mt-1 max-w-[70ch] text-sm text-zinc-400">
-          Tìm video nhạc live và nhạc AI đang hot trên Douyin, tải bản nét nhất ở khung 16:9, đặt tên tiếng Trung.
-          Video dọc được đặt giữa khung ngang trên nền mờ khi tải.
+          Nhạc live và nhạc AI đang hot, tải bản nét nhất ở khung 16:9.
         </p>
       </header>
 

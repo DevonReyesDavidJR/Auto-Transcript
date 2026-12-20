@@ -133,7 +133,7 @@ export function FindPage({ onOpenEditor }: { onOpenEditor: (videoId: number) => 
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-white">Tìm video</h1>
         <p className="mt-1 text-sm text-zinc-400">
-          Quét kênh đã lưu và toàn Douyin theo chủ đề. Video dọc được ưu tiên vì đăng Shorts được ngay.
+          Tìm theo chủ đề trên kênh đã lưu và toàn Douyin; video dọc lên trước.
         </p>
       </div>
 
