@@ -64,6 +64,7 @@ class DouyinVideoMeta(BaseModel):
     duration_sec: float
     cover_url: str = ""
     video_url: str = ""
+    video_mirrors: list[str] = []  # the same stream from Douyin's other hosts, tried after video_url
     width: int = 0  # 0 = unknown
     height: int = 0
     create_time: int = 0  # unix seconds it was posted, 0 = unknown

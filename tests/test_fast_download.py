@@ -61,3 +61,77 @@ def test_a_crawling_request_is_asked_again_even_with_one_host(tmp_path, monkeypa
     assert dest.read_bytes() == payload
     assert 131_072 in asked  # the slow request was dropped and the rest asked for again
     assert time.monotonic() - began < 2.5  # waiting out the slow request takes over 3 s
+
+
+def test_every_mirror_of_the_sharpest_stream_is_kept():
+    video = {"bit_rate": [
+        {"bit_rate": 900, "play_addr": {"width": 1080, "height": 1920,
+                                        "url_list": ["https://a/playwm/1", "https://b/play/1", "https://a/playwm/1"]}},
+        {"bit_rate": 300, "play_addr": {"width": 720, "height": 1280, "url_list": ["https://c/play/2"]}},
+    ]}
+    assert cp._select_highest_quality_urls(video) == ["https://a/play/1", "https://b/play/1"]
+
+
+def test_download_tries_the_saved_links_mirrors_before_asking_for_a_new_link(tmp_path, monkeypatch):
+    from backend.models import DouyinVideoMeta
+
+    tried = []
+
+    def fake(client, url, headers, dest, on_progress=None):
+        tried.append(url)
+        if url == "https://b/play/1":
+            dest.write_bytes(b"ok")
+            return True
+        return False
+
+    monkeypatch.setattr(cp, "download_direct_stream", fake)
+    provider = cp.CookieDouyinProvider(cookie="")
+    monkeypatch.setattr(provider, "fetch_single_video", lambda url: (_ for _ in ()).throw(AssertionError("no new link")))
+    meta = DouyinVideoMeta(douyin_id="7", title="", like_count=0, duration_sec=5,
+                           video_url="https://a/play/1", video_mirrors=["https://b/play/1"])
+    provider.download_video(meta, tmp_path / "v.mp4")
+    assert tried[0] == "https://a/play/1" and "https://b/play/1" in tried
+
+
+def _cut_once(body, cut_at, etag='"v1"', honour_range=True):
+    import httpx
+
+    calls = []
+
+    def handler(request):
+        calls.append(dict(request.headers))
+        if request.method == "HEAD" or "range" in request.headers and request.headers["range"] == "bytes=0-0":
+            return httpx.Response(200, headers={"content-length": str(len(body))})  # no ranges: single stream
+        rng = request.headers.get("range")
+        if rng and honour_range:
+            start = int(rng.split("=")[1].rstrip("-"))
+            return httpx.Response(206, content=body[start:], headers={
+                "content-range": f"bytes {start}-{len(body) - 1}/{len(body)}", "etag": etag})
+
+        def cut():
+            yield body[:cut_at]
+            raise httpx.ReadError("connection reset")
+
+        return httpx.Response(200, content=cut(), headers={"content-length": str(len(body)), "etag": etag})
+
+    return httpx.Client(transport=httpx.MockTransport(handler)), calls
+
+
+def test_a_cut_single_stream_is_resumed_from_where_it_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(cp, "_RESUME_WAITS", (0, 0, 0))
+    body = bytes(range(256)) * 40
+    client, calls = _cut_once(body, 3000)
+    dest = tmp_path / "v.mp4"
+    assert cp.download_direct_stream(client, "https://cdn/v.mp4", {}, dest)
+    assert dest.read_bytes() == body
+    resumed = [c for c in calls if c.get("range") == "bytes=3000-"]
+    assert resumed and resumed[0].get("if-range") == '"v1"'
+
+
+def test_a_cut_stream_the_server_cannot_resume_is_a_failure_not_a_short_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(cp, "_RESUME_WAITS", (0, 0, 0))
+    body = bytes(range(256)) * 40
+    client, _ = _cut_once(body, 3000, honour_range=False)
+    dest = tmp_path / "v.mp4"
+    assert not cp.download_direct_stream(client, "https://cdn/v.mp4", {}, dest)
+    assert not dest.exists()

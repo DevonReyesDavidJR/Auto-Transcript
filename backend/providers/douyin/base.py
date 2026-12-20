@@ -51,16 +51,21 @@ class DouyinProvider(ABC):
         """Download watermark-free video to dest_path and return the saved path."""
 
     def _video_urls(self, meta: DouyinVideoMeta) -> Iterator[str]:
-        """The saved link, then a fresh one. Douyin links expire within hours."""
-        if meta.video_url:
-            yield meta.video_url
+        """The saved link and its other hosts, then a fresh set. Douyin links expire within hours."""
+        tried: set[str] = set()
+        for url in [meta.video_url, *meta.video_mirrors]:
+            if url and url not in tried:
+                tried.add(url)
+                yield url
         if meta.douyin_id:
             try:
-                fresh = self.fetch_single_video(f"https://www.douyin.com/video/{meta.douyin_id}").video_url
+                fresh = self.fetch_single_video(f"https://www.douyin.com/video/{meta.douyin_id}")
             except (DouyinAuthError, DouyinFetchError):
                 return
-            if fresh and fresh != meta.video_url:
-                yield fresh
+            for url in [fresh.video_url, *fresh.video_mirrors]:
+                if url and url not in tried:
+                    tried.add(url)
+                    yield url
 
     @abstractmethod
     def test_connection(self) -> bool:

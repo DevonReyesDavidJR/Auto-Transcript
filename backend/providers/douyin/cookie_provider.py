@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 from threading import Lock
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
@@ -316,43 +316,42 @@ def _signed_web_url(url: str, params: dict[str, str], cookie: str) -> str:
 
 
 def _select_highest_quality_url(video: dict[str, Any]) -> str:
-    """Pick the highest-resolution, highest-bitrate stream from Douyin's video metadata."""
-    bit_rates = video.get("bit_rate")
-    if isinstance(bit_rates, list) and bit_rates:
-        best_url = ""
-        best_score: tuple[int, int, int] = (-1, -1, -1)
-        for entry in bit_rates:
-            if not isinstance(entry, dict):
-                continue
-            pa = entry.get("play_addr")
-            if not isinstance(pa, dict):
-                continue
-            urls = pa.get("url_list")
-            if not isinstance(urls, list) or not urls:
-                continue
-            url = str(urls[0]).strip()
-            if not url:
-                continue
-            w = int(pa.get("width") or 0)
-            h = int(pa.get("height") or 0)
-            br = int(entry.get("bit_rate") or 0)
-            size = int(pa.get("data_size") or 0)
-            score = (w * h, br, size)
-            if score > best_score:
-                best_score = score
-                best_url = url
-        if best_url:
-            return strip_watermark_url(best_url)
+    """The first link of the sharpest stream."""
+    urls = _select_highest_quality_urls(video)
+    return urls[0] if urls else ""
 
+
+def _select_highest_quality_urls(video: dict[str, Any]) -> list[str]:
+    """Every host's link to the highest-resolution, highest-bitrate stream, watermark-free, in Douyin's order."""
+
+    def links(pa: Any) -> list[str]:
+        found: list[str] = []
+        for raw in (pa.get("url_list") if isinstance(pa, dict) else None) or []:
+            url = strip_watermark_url(str(raw).strip())
+            if url and url not in found:
+                found.append(url)
+        return found
+
+    best: list[str] = []
+    best_score: tuple[int, int, int] = (-1, -1, -1)
+    for entry in video.get("bit_rate") or []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("play_addr"), dict):
+            continue
+        pa = entry["play_addr"]
+        urls = links(pa)
+        if not urls:
+            continue
+        score = (int(pa.get("width") or 0) * int(pa.get("height") or 0),
+                 int(entry.get("bit_rate") or 0), int(pa.get("data_size") or 0))
+        if score > best_score:
+            best_score, best = score, urls
+    if best:
+        return best
     for key in ("play_addr", "play_addr_h264", "play_addr_265"):
-        pa = video.get(key)
-        if isinstance(pa, dict):
-            url_list = pa.get("url_list")
-            if isinstance(url_list, list) and url_list:
-                raw_url = str(url_list[0]).strip()
-                if raw_url:
-                    return strip_watermark_url(raw_url)
-    return ""
+        urls = links(video.get(key))
+        if urls:
+            return urls
+    return []
 
 
 def resolve_short_url(client: httpx.Client, url: str, headers: dict[str, str]) -> str:
@@ -392,7 +391,8 @@ def parse_aweme_item(item: dict[str, Any]) -> DouyinVideoMeta | None:
     stats = item.get("statistics") or {}
     like_count = int(stats.get("digg_count") or 0) if isinstance(stats, dict) else 0
 
-    video_url = _select_highest_quality_url(video)
+    video_urls = _select_highest_quality_urls(video)
+    video_url = video_urls[0] if video_urls else ""
 
     cover = video.get("cover") or video.get("origin_cover") or {}
     cover_list = cover.get("url_list") if isinstance(cover, dict) else None
@@ -408,6 +408,7 @@ def parse_aweme_item(item: dict[str, Any]) -> DouyinVideoMeta | None:
         duration_sec=duration_sec,
         cover_url=cover_url,
         video_url=video_url,
+        video_mirrors=video_urls[1:],
         width=int(video.get("width") or play_addr.get("width") or 0),
         height=int(video.get("height") or play_addr.get("height") or 0),
         create_time=_int(item.get("create_time")),
@@ -644,42 +645,69 @@ def download_direct_stream(
         ):
             return True
 
-    try:
-        with client.stream("GET", url, headers=headers, follow_redirects=True) as resp:
-            if resp.status_code >= 400:
-                return False
-            content_type = resp.headers.get("content-type", "").lower()
-            if "text/html" in content_type or "application/json" in content_type:
-                return False
+    return _stream_with_resume(client, url, headers, dest_path, on_progress)
+
+
+# Pauses before asking a host again for the rest of a file it cut off (as Douyin_TikTok_Download_API does).
+_RESUME_WAITS: tuple[float, ...] = (1.0, 2.0, 4.0)
+
+
+def _stream_with_resume(
+    client: httpx.Client,
+    url: str,
+    headers: dict[str, str],
+    dest_path: Path,
+    on_progress: Callable[[int, int, float], None] | None,
+) -> bool:
+    """One connection; when the host cuts it, ask for the rest, never keeping a short file."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    downloaded = 0
+    expected_total = 0
+    validator = ""
+    t0 = monotonic()
+    last_report = t0
+    with dest_path.open("wb") as fh:
+        for attempt in range(len(_RESUME_WAITS) + 1):
+            request_headers = dict(headers)
+            if attempt:
+                if not expected_total or not validator:
+                    break  # nothing proves the rest belongs to the same file
+                sleep(_RESUME_WAITS[attempt - 1])
+                request_headers.update({"Range": f"bytes={downloaded}-", "If-Range": validator})
             try:
-                expected_total = int(resp.headers.get("content-length") or 0)
-            except ValueError:
-                expected_total = 0
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            downloaded = 0
-            t0 = monotonic()
-            last_report = t0
-            with dest_path.open("wb") as fh:
-                for chunk in resp.iter_bytes(chunk_size=65536):
-                    if chunk:
-                        fh.write(chunk)
-                        downloaded += len(chunk)
-                        if on_progress is not None:
+                with client.stream("GET", url, headers=request_headers, follow_redirects=True) as resp:
+                    content_type = resp.headers.get("content-type", "").lower()
+                    if resp.status_code >= 400 or "text/html" in content_type or "application/json" in content_type:
+                        break
+                    if attempt:
+                        span = re.fullmatch(r"bytes (\d+)-\d+/(\d+)", resp.headers.get("content-range", ""))
+                        if resp.status_code != 206 or not span or int(span[1]) != downloaded \
+                                or int(span[2]) != expected_total:
+                            break  # the host would start over or send another file
+                    else:
+                        try:
+                            expected_total = int(resp.headers.get("content-length") or 0)
+                        except ValueError:
+                            expected_total = 0
+                        validator = resp.headers.get("etag") or resp.headers.get("last-modified") or ""
+                    for chunk in resp.iter_bytes():  # as they arrive: a fixed size holds bytes back on a cut
+                        if chunk:
+                            fh.write(chunk)
+                            downloaded += len(chunk)
                             now = monotonic()
-                            if now - last_report >= 0.35:
-                                elapsed = max(now - t0, 1e-3)
-                                on_progress(downloaded, expected_total, downloaded / elapsed)
+                            if on_progress is not None and now - last_report >= 0.35:
+                                on_progress(downloaded, expected_total, downloaded / max(now - t0, 1e-3))
                                 last_report = now
-            if downloaded == 0:
-                dest_path.unlink(missing_ok=True)
-                return False
-            if on_progress is not None:
-                elapsed = max(monotonic() - t0, 1e-3)
-                on_progress(downloaded, expected_total or downloaded, downloaded / elapsed)
-            return True
-    except httpx.HTTPError:
-        dest_path.unlink(missing_ok=True)
-        return False
+            except httpx.HTTPError:
+                pass
+            if downloaded and (not expected_total or downloaded >= expected_total):
+                if on_progress is not None:
+                    on_progress(downloaded, expected_total or downloaded, downloaded / max(monotonic() - t0, 1e-3))
+                return True
+            if not downloaded:
+                break
+    dest_path.unlink(missing_ok=True)
+    return False
 
 
 def download_with_yt_dlp(url: str, dest_path: Path, cookie: str = "") -> Path:
