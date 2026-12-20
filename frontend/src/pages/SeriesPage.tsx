@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Check, ChevronDown, ExternalLink, FolderOpen, Pencil, RefreshCw } from 'lucide-react'
+import { Check, ChevronDown, ExternalLink, FolderOpen, Pencil, RefreshCw, RotateCcw } from 'lucide-react'
 import { api, request } from '../api'
 import type { Video } from '../api'
 
@@ -191,6 +191,17 @@ export function SeriesPage({ base = '/api/series', english = false }: { base?: s
                 setExpanded(expanded === m.mix_id ? '' : m.mix_id)
               }}><ChevronDown size={15}/>Danh sách tập</button>
               <button disabled={scanning || waiting} className={button} onClick={() => act(m.mix_id + '/sync', { interactive })}>Quét tập</button>
+              {m.done > 0 && (
+                <button className={button} disabled={waiting}
+                  title="Xoá các tập đã xuất, dịch và xuất lại từ tập 1"
+                  onClick={() => {
+                    const name = m.display_title || m.title
+                    if (window.confirm(`Làm lại "${name}" từ tập 1?\n\nXoá ${m.done} tập đã xuất, rồi nhận dạng, dịch, làm mờ và xuất lại từng tập. Video gốc đã tải được giữ, không tải lại.`))
+                      void act(m.mix_id + '/restart', {})
+                  }}>
+                  <RotateCcw size={15} />Làm lại từ đầu
+                </button>
+              )}
               <button className={m.approved ? button : primary} disabled={waiting}
                 onClick={() => act(m.mix_id + '/approval', { approved: !m.approved })}>
                 {m.approved ? 'Thu hồi duyệt' : 'Duyệt bộ'}

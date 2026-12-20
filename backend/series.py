@@ -182,6 +182,15 @@ class SeriesStore:
             return {**mix, "number": number, "douyin_id": row[0] if row else None,
                     "caption": row[1] if row else ""}
 
+    def forget(self, *keys):
+        with self.db._connect() as conn:
+            conn.executemany("DELETE FROM studio_state WHERE key=?", [(k,) for k in keys])
+
+    def unpublish(self, channel, mix):
+        """Forget which episodes were exported, so the series starts again at episode 1."""
+        with self.db._connect() as conn:
+            conn.execute("DELETE FROM published WHERE channel=? AND mix_id=?", (channel, mix))
+
     def complete(self, channel, entry, day, output_name):
         with self.db._connect() as conn:
             conn.execute("INSERT OR IGNORE INTO published VALUES (?,?,?,?,?,?)",

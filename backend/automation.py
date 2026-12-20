@@ -196,6 +196,31 @@ class Studio:
         self.store.set(**{checkpoint: str(video.id)})
         return output
 
+    def restart(self, mix):
+        """Make a series again from episode 1: its exported files go, and every episode is recognised,
+        translated, scanned and exported anew. Downloaded sources are kept."""
+        with self.store.lock("worker") as owner:
+            if not owner:
+                raise RuntimeError("Đang xuất một tập. Hãy tạm dừng tự động xuất rồi thử lại.")
+            removed = 0
+            videos = {v.douyin_id: v for v in self.db.list_videos()}
+            state = self.store.state()
+            suffix = "thai" if self.lang == "th" else "en"
+            for episode in self.store.episodes(mix):
+                key = episode["douyin_id"]
+                for path in (state.get("placed_" + key, ""), self.paths.outputs_dir / f"{key}_{suffix}.mp4"):
+                    if path and Path(path).is_file():
+                        Path(path).unlink()
+                        removed += 1
+                self.store.forget("rendered_" + key, "placed_" + key)
+                video = videos.get(key)
+                if video is not None and video.subtitle_lang == self.lang:
+                    self.db.replace_segments(video.id, [])
+                    self.db.update_video_status(video.id, "new", captions=[], notes=[])
+            self.store.unpublish(self.channel, mix)
+            self.put(retry_at="0", message=f"Đã đặt lại bộ, xoá {removed} tập đã xuất. Sẽ làm lại từ tập 1.")
+            return removed
+
     def _to_phim(self, entry, output):
         """Phim bộ: Phim/<series title>/Ep NN - <episode title>.mp4 in the export folder."""
         from backend.config import export_dir
