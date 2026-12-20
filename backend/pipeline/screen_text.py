@@ -18,8 +18,9 @@ from backend.pipeline.video import probe_media_duration, sample_frames
 if TYPE_CHECKING:
     from backend.pipeline.vision_judge import VisionJudge
 
-_EVERY_SEC = 0.5
-_MAX_FRAMES = 480
+# Film captions can stay up for under half a second (还好, 是梦): a sample every 0.4 s still sees them.
+_EVERY_SEC = 0.4
+_MAX_FRAMES = 1500  # 10 minutes at that pace; longer videos are sampled more sparsely
 _MIN_SCORE = 0.8
 _HAN = re.compile(r"[一-鿿]")
 _WATERMARK = re.compile(r"抖音|剪映|西瓜视频|douyin", re.I)
@@ -230,7 +231,11 @@ def _dropped(track: dict) -> bool:
     """The vision judge may only take away a blur when it is sure the text is a misread or a watermark:
     any other disagreement blurs, so no Chinese is left showing."""
     verdict = track.get("verdict")
-    return bool(verdict and verdict.role in _DROP_ROLES and verdict.confidence >= _SURE_VERDICT)
+    if not (verdict and verdict.role in _DROP_ROLES and verdict.confidence >= _SURE_VERDICT):
+        return False
+    # Text the OCR reads as Chinese with near certainty is no misread, whatever a small vision model
+    # makes of a caption it sees in a single frame.
+    return not (verdict.role == "not_text" and track["best"]["score"] >= _SURE_SCORE)
 
 
 def _role(track: dict) -> str:
@@ -303,7 +308,7 @@ def scan_screen(
 ) -> tuple[list[CaptionBox], list[ScreenNote]]:
     """Every piece of Chinese text in the picture: where to blur it, and, unless it is said aloud, the note
     that puts its Thai in its place. A judge (a local vision model) refines both when given."""
-    # shortcut: past 4 minutes sampling gets sparser to bound OCR time, so brief signs can be missed.
+    # shortcut: past 10 minutes sampling gets sparser to bound OCR time, so brief signs can be missed.
     every = max(_EVERY_SEC, probe_media_duration(video) / _MAX_FRAMES)
     with tempfile.TemporaryDirectory(prefix="screen_") as tmp:
         paths = sample_frames(video, Path(tmp), every)
