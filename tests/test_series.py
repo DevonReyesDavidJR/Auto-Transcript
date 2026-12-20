@@ -172,17 +172,23 @@ def test_one_failed_author_does_not_erase_results(tmp_path, monkeypatch):
     assert source.discover("100")[0]["mix_id"] == "123"
 
 
-def test_share_does_not_rewrite_watermark_or_accept_redirect():
+def test_share_uses_the_play_address_when_only_playwm_is_offered_and_refuses_redirects():
     from backend.providers.douyin.discovery import share_post
 
     detail = {"aweme_id": "71", "video": {"duration": 1234, "play_addr": {
-        "url_list": ["https://www.iesdouyin.com/aweme/v1/playwm/?video_id=x"]}}}
-    with pytest.raises(DouyinFetchError):
-        share_post("71", detail)
-    detail["video"]["play_addr"]["url_list"] = ["https://www.iesdouyin.com/aweme/v1/play/?video_id=x"]
+        "url_list": ["https://www.iesdouyin.com/aweme/v1/playwm/?video_id=x&ratio=720p"]}}}
+    stream = share_post("71", detail)["media"]["streams"][0]
+    assert stream["url"] == "https://www.iesdouyin.com/aweme/v1/play/?video_id=x&ratio=1080p"
     with pytest.raises(DouyinFetchError):
         share_post("72", detail)
-    assert share_post("71", detail)["content_id"] == "71"
+    detail["video"]["play_addr"]["url_list"] = ["https://www.iesdouyin.com/aweme/v1/play/?video_id=y"]
+    detail["video"]["bit_rate"] = [{"bit_rate": 9, "play_addr": {"url_list": ["https://a/playwm/z"]}}]
+    assert [s["url"] for s in share_post("71", detail)["media"]["streams"]] == [
+        "https://www.iesdouyin.com/aweme/v1/play/?video_id=y"]
+    detail["video"]["play_addr"]["url_list"] = []
+    detail["video"]["bit_rate"] = []
+    with pytest.raises(DouyinFetchError):
+        share_post("71", detail)
 
 
 def test_partial_author_page_and_verification(tmp_path, monkeypatch):

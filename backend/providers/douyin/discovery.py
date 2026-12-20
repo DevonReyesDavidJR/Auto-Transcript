@@ -18,7 +18,7 @@ from .base import DouyinAuthError, DouyinFetchError, DouyinNoResults, DouyinVeri
 from .cookie_provider import (
     CookieDouyinProvider, MOBILE_USER_AGENT, _IESDOUYIN_SHARE_VIDEO_URL, parse_iesdouyin_router_data,
     DOUYIN_USER_AGENT, _find_playwright_chromium, _parse_cookie_header,
-    download_direct_stream, extract_aweme_id, normalize_cookie_input, parse_aweme_item,
+    download_direct_stream, extract_aweme_id, normalize_cookie_input, parse_aweme_item, strip_watermark_url,
 )
 from .dtk import Dtk
 
@@ -102,7 +102,9 @@ def clean_url(url):
 
 
 def share_post(video_id, detail):
-    """Mobile shares can offer playwm only. Never guess a clean variant."""
+    """Mobile shares often offer playwm only. Clean streams come first; failing
+    those, the same address with play in place of playwm, which serves the
+    video without the watermark (as the single-video download does)."""
     if (not detail or str(detail.get("aweme_id")) != video_id or detail.get("images")
             or detail.get("aweme_type") == 68):
         raise DouyinFetchError("Trang chia sẻ không khớp video Douyin")
@@ -117,6 +119,15 @@ def share_post(video_id, detail):
             streams.append(dict(url=urls[0], urls=urls, width=addr.get("width") or video.get("width"),
                                 height=addr.get("height") or video.get("height"),
                                 bitrate=gear.get("bit_rate") if gear is not video else 0))
+    if not streams:
+        for gear in [video, *(video.get("bit_rate") or [])]:
+            addr = gear.get("play_addr") or {}
+            urls = [strip_watermark_url(url) for url in addr.get("url_list") or [] if url and "playwm" in url]
+            urls = list(dict.fromkeys(url for url in urls if clean_url(url)))
+            if urls:
+                streams.append(dict(url=urls[0], urls=urls, width=addr.get("width") or video.get("width"),
+                                    height=addr.get("height") or video.get("height"),
+                                    bitrate=gear.get("bit_rate") if gear is not video else 0))
     if not streams:
         raise DouyinFetchError("Trang chia sẻ không có luồng video sạch")
     status = detail.get("status") or {}
