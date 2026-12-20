@@ -134,8 +134,8 @@ def test_scan_reads_a_real_frame(tmp_path):
 STEPS = ("黑虎虾去头去脚", "再用刀开深一点", "加少许黑胡椒和盐")
 
 
-def _judged(verdict, y=0.4):
-    frames = [[line("营业时间", y=y)]] * 4
+def _judged(verdict, y=0.4, score=0.9):
+    frames = [[line("营业时间", y=y, score=score)]] * 4
     track, = text_tracks(frames, 0.5)
     track["verdict"] = verdict
     return track
@@ -148,6 +148,20 @@ def test_judge_can_drop_misreads_and_watermarks_but_not_captions():
     assert len(track_boxes([_judged(Verdict("not_text", False, False, "in_place", 0.5))], 0.5)) == 1
     box, = track_boxes([_judged(Verdict("caption", False, True, "in_place", 0.9))], 0.5)  # blur wins
     assert box.role == "caption"
+
+
+def test_text_the_ocr_is_sure_of_stays_blurred_whatever_the_judge_calls_it():
+    from backend.pipeline.vision_judge import Verdict
+    # 是梦 on screen for 0.4 s: one frame for the judge, who calls it a pattern; the OCR read it at 1.0
+    assert len(track_boxes([_judged(Verdict("not_text", False, False, "in_place", 0.95), score=0.99)], 0.4)) == 1
+    assert track_boxes([_judged(Verdict("watermark", False, False, "in_place", 0.9), score=0.99)], 0.4) == []
+
+
+def test_captions_shown_for_under_a_second_are_sampled(tmp_path):
+    from backend.pipeline import screen_text
+
+    assert screen_text._EVERY_SEC <= 0.4  # a 0.4 s caption is always seen at least once
+    assert screen_text._MAX_FRAMES * screen_text._EVERY_SEC >= 600  # at that pace up to 10 minutes
 
 
 def test_judge_decides_translation_and_placement():
