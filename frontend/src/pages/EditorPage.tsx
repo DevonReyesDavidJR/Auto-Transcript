@@ -266,6 +266,16 @@ export function EditorPage({
     }
   }
 
+  async function handleAspect(aspect: '9:16' | 'original') {
+    if (!video) return
+    setError(null)
+    try {
+      setVideo(await api.updateAspect(video.id, aspect))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể lưu khung hình xuất.')
+    }
+  }
+
   async function handleSpeechToggle(enabled: boolean) {
     if (!video) return
     setError(null)
@@ -641,6 +651,35 @@ export function EditorPage({
           {/* Render Controls Card */}
           <div className="rounded-xl border border-white/[0.08] bg-panel p-4">
             <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+              <div className="md:col-span-2">
+                <span className="mb-1.5 block text-xs font-medium text-zinc-300">Khung hình xuất</span>
+                <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Khung hình xuất">
+                  {([
+                    ['original', 'Giữ khung gốc', 'Phim ngang giữ 16:9, không nền mờ'],
+                    ['9:16', 'Dọc 9:16 (Shorts)', 'Đặt hình vào giữa, nền mờ trên dưới'],
+                  ] as const).map(([value, title, hint]) => {
+                    const current = video.aspect || (video.subtitle_lang === 'th' ? '9:16' : 'original')
+                    const on = current === value
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        onClick={() => void handleAspect(value)}
+                        className={`rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                          on
+                            ? 'border-amber-400 bg-amber-400/10 text-zinc-100'
+                            : 'border-white/[0.1] bg-canvas text-zinc-300 hover:border-white/[0.2]'
+                        }`}
+                      >
+                        <span className="block text-sm font-medium">{title}</span>
+                        <span className="block text-[11px] text-zinc-500">{hint}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
               <div className="md:col-span-2">
                 <label htmlFor="editor-whisper" className="mb-1.5 block text-xs font-medium text-zinc-300">
                   Model nhận dạng lời thoại tiếng Trung (ASR)

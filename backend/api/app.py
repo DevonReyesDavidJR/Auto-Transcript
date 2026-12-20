@@ -94,6 +94,10 @@ class SpeechSubtitlesRequest(BaseModel):
     enabled: bool
 
 
+class AspectRequest(BaseModel):
+    aspect: Literal["", "9:16", "original"]
+
+
 class NotesUpdateRequest(BaseModel):
     notes: list[ScreenNote]
 
@@ -482,6 +486,16 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
         db.update_video_status(video_id, video.status, speech_subtitles=payload.enabled)
+        updated = db.get_video(video_id)
+        assert updated is not None
+        return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]
+
+    @app.put("/api/videos/{video_id}/aspect", response_model=VideoDetailResponse)
+    def update_aspect(video_id: int, payload: AspectRequest) -> VideoDetailResponse:
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        db.update_video_status(video_id, video.status, aspect=payload.aspect)
         updated = db.get_video(video_id)
         assert updated is not None
         return _serialize_video(updated, paths, segments=db.get_segments(video_id))  # type: ignore[return-value]

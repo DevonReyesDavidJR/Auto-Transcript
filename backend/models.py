@@ -117,9 +117,17 @@ class Video(BaseModel):
     # Off when the soundtrack is only music: the song's lyrics are not the video's words.
     speech_subtitles: bool = True
     subtitle_lang: Literal["th", "en"] = "th"  # Phim films are English; everything else Thai
+    # Export frame: "9:16" fills to a Short, "original" keeps the source's frame, "" follows the language
+    # (Thai Shorts 9:16, English films their own frame).
+    aspect: Literal["", "9:16", "original"] = ""
     overflow_segment_ids: list[int] = Field(default_factory=list)
     created_at: str
     updated_at: str
+
+    @property
+    def vertical(self) -> bool:
+        """Whether the export is filled to 9:16."""
+        return self.aspect == "9:16" or (not self.aspect and self.subtitle_lang == "th")
 
 
 class Segment(BaseModel):

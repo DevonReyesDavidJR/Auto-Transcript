@@ -173,6 +173,8 @@ export interface Video {
   /** Off when the soundtrack is only music: the spoken lines are then left out of the export. */
   speech_subtitles: boolean
   subtitle_lang: 'th' | 'en'
+  /** Export frame: '9:16' fills to a Short, 'original' keeps the source's, '' follows the language. */
+  aspect: '' | '9:16' | 'original'
   overflow_segment_ids: number[]
   created_at: string
   updated_at: string
@@ -399,6 +401,11 @@ export const api = {
     request<VideoDetail>(`/api/videos/${videoId}/blur-box`, {
       method: 'PUT',
       body: JSON.stringify(blurBox),
+    }),
+  updateAspect: (videoId: number, aspect: '' | '9:16' | 'original') =>
+    request<VideoDetail>(`/api/videos/${videoId}/aspect`, {
+      method: 'PUT',
+      body: JSON.stringify({ aspect }),
     }),
   updateSpeechSubtitles: (videoId: number, enabled: boolean) =>
     request<VideoDetail>(`/api/videos/${videoId}/speech-subtitles`, {

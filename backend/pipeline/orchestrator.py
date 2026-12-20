@@ -460,7 +460,7 @@ class PipelineOrchestrator:
                     step = "Đang dò vùng chữ Trung cần làm mờ"
                     self.db.update_job(job_id, "running", progress, step)
                     captions = self._scan_screen(video_id, raw_path, settings, with_notes=False)
-            bands = text_bands(frame_width, frame_height)
+            bands = text_bands(frame_width, frame_height) if video.vertical else None
             text_width = bands[0] if bands else frame_width
             # 5.6% of the short side: 60 px on a 1080 px wide Short, readable on a phone at arm's length.
             sub_font_size = max(30, min(180, round(min(text_width, frame_height) * 0.056 * settings.subtitle_scale)))
@@ -573,6 +573,7 @@ class PipelineOrchestrator:
                 subtitle_pngs=subtitle_pngs,
                 output_mp4=output_mp4,
                 output_resolution=resolution,
+                vertical=video.vertical,
                 note_pngs=note_pngs,
                 blur_masks=compose_blur_masks(captions, frame_width, frame_height, subs_dir),
             )

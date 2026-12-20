@@ -11,7 +11,7 @@ from backend.pipeline.subtitles import render_subtitle_png, wrap_thai_text
 from backend.pipeline.video import extract_preview_frame, render_shorts_video
 
 
-def _make_test_media(tmp_path: Path) -> Path:
+def _make_test_media(tmp_path: Path, size: str = "540x960") -> Path:
     raw_vid = tmp_path / "raw.mp4"
     subprocess.run(
         [
@@ -20,7 +20,7 @@ def _make_test_media(tmp_path: Path) -> Path:
             "-f",
             "lavfi",
             "-i",
-            "testsrc=size=540x960:rate=30:duration=2",
+            f"testsrc=size={size}:rate=30:duration=2",
             "-f",
             "lavfi",
             "-i",
@@ -332,3 +332,15 @@ def test_full_size_overlays_are_used_as_they_are(tmp_path):
 def test_blur_mask_hugs_the_text():
     from backend.pipeline import screen_text
     assert screen_text._BLUR_SOFTNESS <= 0.01
+
+
+def test_a_landscape_film_kept_in_its_own_frame_stays_16_9(tmp_path: Path):
+    raw_vid = _make_test_media(tmp_path, "640x360")
+    sub_png = tmp_path / "sub0.png"
+    render_subtitle_png("Don't go", sub_png, frame_width=640, font_path=resolve_thai_font(), font_size=28)
+    out = render_shorts_video(raw_video=raw_vid, segments=[], subtitle_pngs=[(sub_png, 0.2, 1.8)],
+                              output_mp4=tmp_path / "film.mp4", vertical=False)
+    size = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                           "stream=width,height", "-of", "csv=p=0", str(out)],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    assert size == "640,360"

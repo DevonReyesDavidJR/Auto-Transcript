@@ -365,6 +365,7 @@ def render_shorts_video(
     output_resolution: str = "original",
     note_pngs: list[tuple[Path, float, float]] | None = None,
     blur_masks: list[tuple[Path, float, float]] | None = None,
+    vertical: bool = True,
 ) -> Path:
     """Composite optional upscale, blur that follows the original captions, notes, and single-pass Thai subtitle stream over original audio."""
     if not raw_video.is_file():
@@ -380,7 +381,8 @@ def render_shorts_video(
     needs_upscale = (vid_w != src_w) or (vid_h != src_h)
     # sub_y_pct is where the subtitle's bottom edge sits. 0.70 keeps it above the channel name, title and
     # buttons YouTube Shorts lays over the lower part of the screen.
-    resolved_sub_y = sub_y_pct if sub_y_pct is not None else 0.70
+    # A frame kept as it is plays on a wide screen with nothing laid over it: the subtitle sits low.
+    resolved_sub_y = sub_y_pct if sub_y_pct is not None else (0.92 if not vertical and vid_w > vid_h else 0.70)
 
     with tempfile.TemporaryDirectory(prefix="subs_stream_") as tmp_dir:
         cmd_inputs: list[str] = ["ffmpeg", "-y", "-i", str(raw_video)]
@@ -431,8 +433,8 @@ def render_shorts_video(
                 current_v = "vnotes"
 
         out_w, out_h = vid_w, vid_h
-        canvas = portrait_canvas(vid_w, vid_h)
-        bands = text_bands(vid_w, vid_h)
+        canvas = portrait_canvas(vid_w, vid_h) if vertical else None
+        bands = text_bands(vid_w, vid_h) if vertical else None
         if not bands:
             _add_text(vid_w, f"H*{resolved_sub_y:.4f}")
         if canvas:
