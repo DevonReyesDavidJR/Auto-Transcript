@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -199,20 +200,30 @@ def test_openai_translator_parses_numbered_json_and_enforces_count():
     assert "duration" in combined_prompt.lower()
     assert "2.0" in combined_prompt
 
-    # Mismatched count must raise ValueError
-    fake_client.chat.completions.create.return_value = SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(
-                    content='[{"index": 0, "th_text": "หวัดดี"}]'
-                )
-            )
-        ]
-    )
-    with patch("openai.OpenAI", return_value=fake_client):
-        translator = OpenAITranslator(api_key="sk-test")
-        with pytest.raises(ValueError, match="count"):
-            translator.translate_segments(segs)
+
+
+def test_a_line_the_model_drops_is_asked_for_again_alone():
+    from backend.providers.ai.translate import _translate_in_llm_batches
+
+    segs = [Segment(index=i, start_sec=i, end_sec=i + 1, zh_text=f"第{i}句") for i in range(10)]
+    asked = []
+
+    def call(batch):
+        asked.append([s.index for s in batch])
+        keep = batch if len(batch) == 1 else [s for s in batch if s.index != 4]  # the film case: 9 of 10
+        return json.dumps([{"index": s.index, "th_text": f"line {s.index}"} for s in keep])
+
+    result = _translate_in_llm_batches(segs, call, lang="en")
+    assert [s.th_text for s in result] == [f"line {i}" for i in range(10)]
+    assert asked[-1] == [4]
+
+
+def test_an_answer_with_no_usable_lines_is_still_an_error():
+    from backend.providers.ai.translate import _parse_llm_translations
+
+    segs = [Segment(index=0, start_sec=0, end_sec=1, zh_text="你好"), Segment(index=1, start_sec=1, end_sec=2, zh_text="好")]
+    with pytest.raises(ValueError, match="count"):
+        _parse_llm_translations('[{"text": "hi"}]', segs)
 
 
 def test_gemini_translator_parses_numbered_json():
