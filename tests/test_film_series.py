@@ -213,3 +213,51 @@ def test_restart_leaves_the_other_language_alone(tmp_path):
     db.replace_segments(thai.id, [Segment(index=0, start_sec=0, end_sec=1, zh_text="好", th_text="ดี")])
     en.restart("2")
     assert db.get_segments(thai.id)
+
+
+def test_the_next_episode_is_prepared_while_this_one_is_exported(tmp_path):
+    paths, db, th, en = setup(tmp_path)
+    rows = [{"number": n, "douyin_id": str(70 + n), "title": f"第{n}集"} for n in (1, 2, 3)]
+    _ready(en, rows)
+    prepared, rendering = [], []
+    first, render = en.pipeline.prepare_video, en.pipeline.render_video
+
+    def prepare(vid, job, automatic=False):
+        prepared.append((db.get_video(vid).douyin_id, tuple(rendering)))
+        first(vid, job, automatic)
+
+    def rendered(vid, job, automatic=False):
+        rendering.append(db.get_video(vid).douyin_id)
+        en._wait_ahead()  # let the background work finish inside this export, as it would on a real machine
+        render(vid, job, automatic)
+
+    en.pipeline.prepare_video, en.pipeline.render_video = prepare, rendered
+    en.tick()
+    assert prepared == [("71", ()), ("72", ("71",))]  # episode 2 was prepared during episode 1's export
+    assert en.status()["mixes"][0]["done"] == 1
+    assert "tập 2" not in en.get("message")  # the background work stays quiet
+    en.tick()
+    assert [p[0] for p in prepared] == ["71", "72", "73"]  # episode 2 was not prepared twice
+    assert en.status()["mixes"][0]["done"] == 2
+
+
+def test_a_failure_ahead_is_met_again_on_its_own_turn(tmp_path):
+    paths, db, th, en = setup(tmp_path)
+    rows = [{"number": n, "douyin_id": str(70 + n), "title": f"第{n}集"} for n in (1, 2)]
+    _ready(en, rows)
+    source = en.source()
+    download = source.download
+    tries = []
+
+    def flaky(key, dest):
+        tries.append(key)
+        if key == "72" and tries.count("72") == 1:
+            raise ValueError("Douyin từ chối")
+        return download(key, dest)
+
+    source.download = flaky
+    en.tick()
+    en._wait_ahead()
+    assert en.status()["mixes"][0]["done"] == 1
+    en.tick()
+    assert tries == ["71", "72", "72"] and en.status()["mixes"][0]["done"] == 2

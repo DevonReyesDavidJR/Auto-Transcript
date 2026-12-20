@@ -272,22 +272,64 @@ def test_blur_mask_covers_the_caption_and_fades_out_softly(tmp_path: Path):
     assert max(abs(a - b) for a, b in zip(column, column[1:])) < 12  # no visible edge
 
 
-def test_windows_exports_on_the_nvidia_encoder_and_falls_back_to_cpu(tmp_path: Path, monkeypatch):
+def _encoding(tmp_path, monkeypatch, missing=(), system="Windows", fail_all=False):
+    from backend.pipeline import video
+
+    monkeypatch.setattr(video, "_MISSING", set())
+    monkeypatch.setattr("backend.pipeline.video.platform.system", lambda: system)
+    monkeypatch.setattr("backend.pipeline.video._probe_video_dimensions", lambda p: (540, 960))
     raw_vid = _make_test_media(tmp_path)
     out = tmp_path / "out.mp4"
     codecs = []
 
     def run(cmd, **kwargs):
-        codecs.append(cmd[cmd.index("-c:v") + 1])
-        if codecs[-1] == "h264_nvenc":  # a PC with no NVIDIA card
-            raise subprocess.CalledProcessError(1, cmd, stderr="Cannot load nvcuda.dll")
+        codec = cmd[cmd.index("-c:v") + 1]
+        codecs.append(codec)
+        out.write_bytes(b"partial")
+        if fail_all or codec in missing:
+            raise subprocess.CalledProcessError(1, cmd, stderr=f"{codec} not available")
         out.write_bytes(b"ok")
 
-    monkeypatch.setattr("backend.pipeline.video.platform.system", lambda: "Windows")
-    monkeypatch.setattr("backend.pipeline.video._probe_video_dimensions", lambda p: (540, 960))
     monkeypatch.setattr("backend.pipeline.video.subprocess.run", run)
-    render_shorts_video(raw_vid, [], [], out)
-    assert codecs == ["h264_nvenc", "libx264"]
+    return lambda: render_shorts_video(raw_vid, [], [], out), codecs, out
+
+
+def test_windows_tries_nvidia_intel_then_amd_encoders_before_the_cpu(tmp_path: Path, monkeypatch):
+    render, codecs, _ = _encoding(tmp_path, monkeypatch, missing={"h264_nvenc", "h264_qsv"})
+    render()
+    assert codecs == ["h264_nvenc", "h264_qsv", "h264_amf"]  # an AMD card
+    codecs.clear()
+    render()
+    assert codecs == ["h264_amf"]  # what this machine lacks is not tried again
+
+
+def test_a_pc_with_no_hardware_encoder_falls_back_to_the_cpu(tmp_path: Path, monkeypatch):
+    render, codecs, _ = _encoding(tmp_path, monkeypatch, missing={"h264_nvenc", "h264_qsv", "h264_amf"})
+    render()
+    assert codecs == ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"]
+
+
+def test_a_job_that_fails_on_every_encoder_marks_none_missing(tmp_path: Path, monkeypatch):
+    from backend.pipeline import video
+
+    render, codecs, out = _encoding(tmp_path, monkeypatch, fail_all=True)
+    with pytest.raises(subprocess.CalledProcessError):
+        render()
+    assert video._MISSING == set() and not out.exists()  # no partial left behind
+
+
+def test_mac_exports_on_videotoolbox(tmp_path: Path, monkeypatch):
+    render, codecs, _ = _encoding(tmp_path, monkeypatch, system="Darwin")
+    render()
+    assert codecs == ["h264_videotoolbox"]
+
+
+def test_intel_and_amd_encoders_get_their_own_pixel_format():
+    from backend.pipeline.video import _video_codec_args
+
+    for encoder in ("h264_qsv", "h264_amf"):
+        args = _video_codec_args(1080, 1920, encoder)
+        assert args[1] == encoder and args[args.index("-pix_fmt") + 1] == "nv12" and "10M" in args
 
 
 def test_caption_blur_is_light_just_enough_to_hide_the_chinese():

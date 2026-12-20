@@ -1,4 +1,5 @@
 import errno
+from collections.abc import Callable
 from pathlib import Path
 import platform
 import subprocess
@@ -287,7 +288,41 @@ def _masked_area(masks: list[Path]) -> tuple[int, int, int, int]:
     return x, y, w, h
 
 
-def _video_codec_args(target_w: int, target_h: int, use_hw: bool) -> list[str]:
+# Encoders tried in order. Each hardware one is a separate chip (NVIDIA NVENC, Intel Quick Sync, AMD AMF,
+# Apple VideoToolbox): it encodes several times faster than libx264 and leaves the CPU free for the
+# next video's speech recognition. libx264 is the last resort, on every system.
+_ENCODERS = {
+    "Windows": ("h264_nvenc", "h264_qsv", "h264_amf", "libx264"),
+    "Darwin": ("h264_videotoolbox", "libx264"),
+}
+_MISSING: set[str] = set()  # hardware encoders this machine lacks: not tried again until the app restarts
+
+
+def encoders() -> list[str]:
+    """The encoders to try on this machine, best first."""
+    return [e for e in _ENCODERS.get(platform.system(), ("libx264",)) if e not in _MISSING]
+
+
+def run_encode(build: Callable[[str], list[str]], dest: Path) -> None:
+    """Run build(encoder) with each encoder in turn until one works. An encoder that fails while a later one
+    works is missing on this machine and is skipped from then on; when every one fails the cause lies in the
+    job (a bad input, a full disk), so nothing is marked and the last error is raised."""
+    failed: list[str] = []
+    chain = encoders()
+    for encoder in chain:
+        try:
+            subprocess.run(build(encoder), check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            if is_disk_full(exc) or encoder == chain[-1]:
+                dest.unlink(missing_ok=True)  # An unplayable partial can be gigabytes.
+                raise
+            failed.append(encoder)
+            continue
+        _MISSING.update(failed)
+        return
+
+
+def _video_codec_args(target_w: int, target_h: int, encoder: str) -> list[str]:
     short_side = min(target_w, target_h)
     if short_side >= 2160:
         bitrate, maxrate, bufsize = "12M", "16M", "24M"
@@ -295,41 +330,15 @@ def _video_codec_args(target_w: int, target_h: int, use_hw: bool) -> list[str]:
         bitrate, maxrate, bufsize = "10M", "14M", "20M"
     else:
         bitrate, maxrate, bufsize = "6M", "8M", "12M"
-    if use_hw and platform.system() != "Darwin":
-        # NVIDIA's encoder: several times faster than libx264 at the same bitrate.
-        return [
-            "-c:v",
-            "h264_nvenc",
-            "-preset",
-            "p5",
-            "-rc",
-            "vbr",
-            "-cq",
-            "21",
-            "-b:v",
-            bitrate,
-            "-maxrate",
-            maxrate,
-            "-bufsize",
-            bufsize,
-            "-pix_fmt",
-            "yuv420p",
-        ]
-    if use_hw:
-        return [
-            "-c:v",
-            "h264_videotoolbox",
-            "-b:v",
-            bitrate,
-            "-maxrate",
-            maxrate,
-            "-bufsize",
-            bufsize,
-            "-allow_sw",
-            "1",
-            "-pix_fmt",
-            "yuv420p",
-        ]
+    rate = ["-b:v", bitrate, "-maxrate", maxrate, "-bufsize", bufsize]
+    if encoder == "h264_nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", *rate, "-pix_fmt", "yuv420p"]
+    if encoder == "h264_qsv":
+        return ["-c:v", "h264_qsv", "-preset", "medium", *rate, "-pix_fmt", "nv12"]
+    if encoder == "h264_amf":
+        return ["-c:v", "h264_amf", "-quality", "quality", "-rc", "vbr_peak", *rate, "-pix_fmt", "nv12"]
+    if encoder == "h264_videotoolbox":
+        return ["-c:v", "h264_videotoolbox", *rate, "-allow_sw", "1", "-pix_fmt", "yuv420p"]
     return [
         "-c:v",
         "libx264",
@@ -491,13 +500,13 @@ def render_shorts_video(
         else:
             video_map = "0:v"
 
-        def _build_cmd(use_hw: bool) -> list[str]:
+        def _build_cmd(encoder: str) -> list[str]:
             return [
                 *cmd_inputs,
                 *common_tail,
                 "-map",
                 video_map,
-                *_video_codec_args(out_w, out_h, use_hw=use_hw),
+                *_video_codec_args(out_w, out_h, encoder),
                 "-map",
                 audio_map,
                 *audio_codec,
@@ -506,18 +515,7 @@ def render_shorts_video(
                 str(output_mp4),
             ]
 
-        prefer_hw = platform.system() in ("Darwin", "Windows")  # a PC without NVIDIA falls back to libx264
-        try:
-            subprocess.run(_build_cmd(use_hw=prefer_hw), check=True, capture_output=True, text=True)
-        except subprocess.CalledProcessError as exc:
-            try:
-                if is_disk_full(exc) or not prefer_hw:
-                    output_mp4.unlink(missing_ok=True)
-                    raise
-                subprocess.run(_build_cmd(use_hw=False), check=True, capture_output=True, text=True)
-            except subprocess.CalledProcessError:
-                output_mp4.unlink(missing_ok=True)  # An unplayable partial can be gigabytes.
-                raise
+        run_encode(_build_cmd, output_mp4)
 
     return output_mp4
 
@@ -537,20 +535,10 @@ def pad_to_landscape(src: Path, dest: Path) -> Path:
         "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]"
     )
 
-    def _cmd(use_hw: bool) -> list[str]:
+    def _cmd(encoder: str) -> list[str]:
         return ["ffmpeg", "-y", "-i", str(src), "-filter_complex", graph, "-map", "[v]", "-map", "0:a?",
-                *_video_codec_args(out_w, out_h, use_hw=use_hw), "-c:a", "copy", "-movflags", "+faststart",
+                *_video_codec_args(out_w, out_h, encoder), "-c:a", "copy", "-movflags", "+faststart",
                 str(dest)]
 
-    prefer_hw = platform.system() in ("Darwin", "Windows")
-    try:
-        subprocess.run(_cmd(prefer_hw), check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as exc:
-        try:
-            if is_disk_full(exc) or not prefer_hw:
-                raise
-            subprocess.run(_cmd(False), check=True, capture_output=True, text=True)
-        except subprocess.CalledProcessError:
-            dest.unlink(missing_ok=True)
-            raise
+    run_encode(_cmd, dest)
     return dest
