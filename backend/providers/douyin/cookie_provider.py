@@ -299,6 +299,48 @@ def _cookie_value(cookie: str, name: str) -> str:
     return ""
 
 
+# A visitor's identity for the web API when no login cookie is set, the way
+# Douyin_TikTok_Download_API v5 mints one: a ttwid from ByteDance's public
+# registration call, with msToken and s_v_web_id made locally.
+_GUEST_TTL_SEC = 6 * 3600
+_GUEST_RETRY_SEC = 300
+_guest_lock = Lock()
+_guest: dict[str, Any] = {"cookie": "", "until": 0.0}
+
+
+def guest_cookie(client: httpx.Client | None = None) -> str:
+    """Cookies of a not-logged-in visitor, reused for a few hours.
+
+    Without a ttwid (the registration call failed) the cookie still carries
+    msToken and s_v_web_id; that failure is retried after a few minutes.
+    """
+    from backend.providers.douyin._dtk5.signing import TokenError, gen_false_ms_token, gen_s_v_web_id, gen_ttwid
+
+    with _guest_lock:
+        if _guest["cookie"] and monotonic() < _guest["until"]:
+            return _guest["cookie"]
+        parts = [f"msToken={gen_false_ms_token()}", f"s_v_web_id={gen_s_v_web_id()}"]
+        ttl = _GUEST_RETRY_SEC
+        try:
+            if client is None:
+                with httpx.Client(timeout=15) as own:
+                    ttwid = gen_ttwid(own)
+            else:
+                ttwid = gen_ttwid(client)
+            parts.insert(0, f"ttwid={ttwid}")
+            ttl = _GUEST_TTL_SEC
+        except TokenError:
+            pass
+        _guest.update(cookie="; ".join(parts), until=monotonic() + ttl)
+        return _guest["cookie"]
+
+
+def forget_guest_cookie() -> None:
+    """Drop the visitor identity, so the next call mints a fresh one."""
+    with _guest_lock:
+        _guest.update(cookie="", until=0.0)
+
+
 def _signed_web_url(url: str, params: dict[str, str], cookie: str) -> str:
     """``url`` with the page's usual parameters and an ``a_bogus`` signature, the way douyin.com sends it."""
     from urllib.parse import quote, urlencode
@@ -306,6 +348,9 @@ def _signed_web_url(url: str, params: dict[str, str], cookie: str) -> str:
     from backend.providers.douyin._dtk5.signing import ABogus, browser_info_from_screen
 
     query_params = {**_WEB_BASE_PARAMS, **params}
+    fingerprint = _cookie_value(cookie, "s_v_web_id")
+    if fingerprint:
+        query_params.update(verifyFp=fingerprint, fp=fingerprint)
     token = _cookie_value(cookie, "msToken")
     if token:
         query_params["msToken"] = token
@@ -748,14 +793,22 @@ class CookieDouyinProvider(DouyinProvider):
         self._client = client
         self.interactive = False
 
-    def _headers(self) -> dict[str, str]:
+    def _api_cookie(self) -> str:
+        """The login cookie, or a visitor's when there is none."""
+        if self.cookie:
+            return self.cookie
+        with self._get_client() as client:
+            return guest_cookie(client if self._client is not None else None)
+
+    def _headers(self, cookie: str | None = None) -> dict[str, str]:
         headers = {
             "User-Agent": DOUYIN_USER_AGENT,
             "Referer": "https://www.douyin.com/",
             "Accept": "application/json, text/plain, */*",
         }
-        if self.cookie:
-            headers["Cookie"] = self.cookie
+        cookie = self.cookie if cookie is None else cookie
+        if cookie:
+            headers["Cookie"] = cookie
         return headers
 
     @contextmanager
@@ -766,10 +819,25 @@ class CookieDouyinProvider(DouyinProvider):
         with httpx.Client(timeout=self.timeout, follow_redirects=True) as client:
             yield client
 
-    def _request_json(self, url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _request_json(
+        self, url: str, params: dict[str, Any] | None = None, cookie: str | None = None
+    ) -> dict[str, Any]:
+        try:
+            return self._read_json(url, params, cookie)
+        except DouyinAuthError:
+            if not self.cookie:
+                forget_guest_cookie()  # a refused visitor: mint a fresh one next time
+            raise
+
+    def _signed_json(self, url: str, params: dict[str, str]) -> dict[str, Any]:
+        """A web API call signed with a_bogus, as the login or as a visitor."""
+        cookie = self._api_cookie()
+        return self._request_json(_signed_web_url(url, params, cookie), cookie=cookie)
+
+    def _read_json(self, url: str, params: dict[str, Any] | None, cookie: str | None) -> dict[str, Any]:
         with self._get_client() as client:
             try:
-                resp = client.get(url, params=params, headers=self._headers())
+                resp = client.get(url, params=params, headers=self._headers(cookie))
             except httpx.HTTPError as exc:
                 raise DouyinFetchError(f"Network error contacting Douyin: {exc}") from exc
 
@@ -849,14 +917,8 @@ class CookieDouyinProvider(DouyinProvider):
                 max_duration_sec=max_duration_sec,
             )
 
-        params = {
-            "sec_user_id": sec_uid,
-            "count": limit,
-            "max_cursor": cursor or "0",
-            "device_platform": "webapp",
-            "aid": "6383",
-        }
-        payload = self._request_json(_USER_POST_URL, params=params)
+        payload = self._signed_json(_USER_POST_URL, {
+            "sec_user_id": sec_uid, "count": str(limit), "max_cursor": cursor or "0"})
         return parse_aweme_feed(
             payload,
             min_likes=min_likes,
@@ -886,10 +948,7 @@ class CookieDouyinProvider(DouyinProvider):
         if share_meta is not None:
             return share_meta
 
-        payload = self._request_json(
-            _VIDEO_DETAIL_URL,
-            params={"aweme_id": aweme_id, "device_platform": "webapp", "aid": "6383"},
-        )
+        payload = self._signed_json(_VIDEO_DETAIL_URL, {"aweme_id": aweme_id})
         if payload.get("status_code") not in (0, None):
             raise DouyinAuthError(
                 f"Douyin rejected video detail request (status_code={payload.get('status_code')}). "
@@ -910,8 +969,8 @@ class CookieDouyinProvider(DouyinProvider):
         items: list[dict[str, Any]] = []
         cursor: Any = 0
         for _ in range(60):  # 20 a page: long enough for any short drama
-            payload = self._request_json(_signed_web_url(_MIX_AWEME_URL, {
-                "mix_id": mix_id, "cursor": str(cursor), "count": "20"}, self.cookie or ""))
+            payload = self._signed_json(_MIX_AWEME_URL, {
+                "mix_id": mix_id, "cursor": str(cursor), "count": "20"})
             if payload.get("status_code") not in (0, None):
                 raise DouyinFetchError(f"Douyin không trả danh sách tập (status_code={payload.get('status_code')}).")
             for item in payload.get("aweme_list") or []:
