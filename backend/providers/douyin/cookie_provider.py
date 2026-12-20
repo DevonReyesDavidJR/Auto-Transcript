@@ -277,6 +277,44 @@ def strip_watermark_url(url: str) -> str:
     return cleaned
 
 
+# What Douyin's own web page sends with every /aweme/v1/web/ call, matching
+# DOUYIN_USER_AGENT (Chrome 131 on a Mac). Values from Douyin_TikTok_Download_API.
+_WEB_BASE_PARAMS: dict[str, str] = {
+    "device_platform": "webapp", "aid": "6383", "channel": "channel_pc_web",
+    "pc_client_type": "1", "version_code": "290100", "version_name": "29.1.0",
+    "cookie_enabled": "true", "screen_width": "1440", "screen_height": "900",
+    "browser_language": "zh-CN", "browser_platform": "MacIntel", "browser_name": "Chrome",
+    "browser_version": "131.0.0.0", "browser_online": "true", "engine_name": "Blink",
+    "engine_version": "131.0.0.0", "os_name": "Mac OS", "os_version": "10.15.7",
+    "cpu_core_num": "8", "device_memory": "8", "platform": "PC", "downlink": "10",
+    "effective_type": "4g", "round_trip_time": "50", "update_version_code": "170400",
+}
+
+
+def _cookie_value(cookie: str, name: str) -> str:
+    for part in cookie.split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == name:
+            return value.strip()
+    return ""
+
+
+def _signed_web_url(url: str, params: dict[str, str], cookie: str) -> str:
+    """``url`` with the page's usual parameters and an ``a_bogus`` signature, the way douyin.com sends it."""
+    from urllib.parse import quote, urlencode
+
+    from backend.providers.douyin._dtk5.signing import ABogus, browser_info_from_screen
+
+    query_params = {**_WEB_BASE_PARAMS, **params}
+    token = _cookie_value(cookie, "msToken")
+    if token:
+        query_params["msToken"] = token
+    query = urlencode(query_params)  # the signature covers these exact bytes
+    info = browser_info_from_screen(1440, 900, "MacIntel")
+    bogus = ABogus(DOUYIN_USER_AGENT, browser_info=info).get_value(query)
+    return f"{url}?{query}&a_bogus={quote(bogus, safe='')}"
+
+
 def _select_highest_quality_url(video: dict[str, Any]) -> str:
     """Pick the highest-resolution, highest-bitrate stream from Douyin's video metadata."""
     bit_rates = video.get("bit_rate")
@@ -700,7 +738,7 @@ class CookieDouyinProvider(DouyinProvider):
         with httpx.Client(timeout=self.timeout, follow_redirects=True) as client:
             yield client
 
-    def _request_json(self, url: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _request_json(self, url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._get_client() as client:
             try:
                 resp = client.get(url, params=params, headers=self._headers())
@@ -844,8 +882,8 @@ class CookieDouyinProvider(DouyinProvider):
         items: list[dict[str, Any]] = []
         cursor: Any = 0
         for _ in range(60):  # 20 a page: long enough for any short drama
-            payload = self._request_json(_MIX_AWEME_URL, params={
-                "mix_id": mix_id, "cursor": cursor, "count": 20, "device_platform": "webapp", "aid": "6383"})
+            payload = self._request_json(_signed_web_url(_MIX_AWEME_URL, {
+                "mix_id": mix_id, "cursor": str(cursor), "count": "20"}, self.cookie or ""))
             if payload.get("status_code") not in (0, None):
                 raise DouyinFetchError(f"Douyin không trả danh sách tập (status_code={payload.get('status_code')}).")
             for item in payload.get("aweme_list") or []:

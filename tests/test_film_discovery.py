@@ -97,6 +97,29 @@ def test_cookie_provider_reads_a_collections_episodes():
     assert [i["content_id"] for i in items] == ["71", "72", "73"] and items[0]["title"].startswith("第1集")
 
 
+def test_cookie_provider_signs_the_episode_request_like_the_web_page():
+    import httpx
+
+    from backend.providers.douyin.cookie_provider import CookieDouyinProvider
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.url)
+        return httpx.Response(200, json={"status_code": 0, "aweme_list": [_episode(1, "71")], "has_more": 0})
+
+    provider = CookieDouyinProvider(cookie="sessionid=abc; msToken=tok123",
+                                    client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider.mix_episodes("500")
+    query = seen[0].query.decode()
+    params = seen[0].params
+    assert params["aid"] == "6383" and params["channel"] == "channel_pc_web"
+    assert params["browser_platform"] == "MacIntel" and params["version_code"]
+    assert params["msToken"] == "tok123" and params["mix_id"] == "500"
+    # a_bogus signs everything before it, so it has to be the last parameter
+    assert query.rsplit("&", 1)[1].startswith("a_bogus=") and len(params["a_bogus"]) > 100
+
+
 def _browser_that_is_redirected(monkeypatch, found, in_page=None):
     from types import SimpleNamespace
 
