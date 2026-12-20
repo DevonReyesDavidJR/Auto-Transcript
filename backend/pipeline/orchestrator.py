@@ -24,6 +24,7 @@ from backend.pipeline.subtitles import (
 )
 from backend.pipeline.vision_judge import VisionJudge
 from backend.pipeline.work_queue import WorkQueue
+from backend.pipeline.dub import build_dub_track, voice_for
 from backend.pipeline.video import (
     _probe_video_dimensions,
     compute_target_dimensions,
@@ -460,7 +461,7 @@ class PipelineOrchestrator:
                     step = "Đang dò vùng chữ Trung cần làm mờ"
                     self.db.update_job(job_id, "running", progress, step)
                     captions = self._scan_screen(video_id, raw_path, settings, with_notes=False)
-            bands = text_bands(frame_width, frame_height)
+            bands = text_bands(frame_width, frame_height) if video.vertical else None
             text_width = bands[0] if bands else frame_width
             # 5.6% of the short side: 60 px on a 1080 px wide Short, readable on a phone at arm's length.
             sub_font_size = max(30, min(180, round(min(text_width, frame_height) * 0.056 * settings.subtitle_scale)))
@@ -554,8 +555,22 @@ class PipelineOrchestrator:
 
             painter.close()  # Chromium is not needed while FFmpeg encodes
             watch.lap("chuẩn bị chữ")
+            dub_track, duck_ranges = None, None
+            if video.dub and non_empty:
+                progress = 45
+                step = f"Đang lồng tiếng {_lang_name(video)} (Edge TTS, cần mạng)"
+                voice = voice_for(video.subtitle_lang, video.dub_voice)
+
+                def _read(done: int, total: int) -> None:
+                    self.db.update_job(job_id, "running", progress,
+                                       f"Đang lồng tiếng {_lang_name(video)}: {done}/{total} câu")
+
+                dub_track, duck_ranges = build_dub_track(
+                    non_empty, voice, work_dir / "dub", duration_sec, on_line=_read)
+                watch.lap("lồng tiếng")
             progress = 55
-            step = "Đang ghép phụ đề & xuất video (giữ âm thanh gốc)"
+            step = ("Đang ghép phụ đề, giọng lồng & xuất video" if dub_track
+                    else "Đang ghép phụ đề & xuất video (giữ âm thanh gốc)")
             self.db.update_job(job_id, "running", progress, step)
 
             if automatic:
@@ -573,6 +588,9 @@ class PipelineOrchestrator:
                 subtitle_pngs=subtitle_pngs,
                 output_mp4=output_mp4,
                 output_resolution=resolution,
+                vertical=video.vertical,
+                dub_track=dub_track,
+                duck_ranges=duck_ranges,
                 note_pngs=note_pngs,
                 blur_masks=compose_blur_masks(captions, frame_width, frame_height, subs_dir),
             )

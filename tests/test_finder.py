@@ -163,3 +163,24 @@ def test_speech_subtitles_switch_is_kept_per_video(tmp_path, monkeypatch):
     assert response.json()["speech_subtitles"] is False
     app.state.db.upsert_video(meta(1))  # a rescan keeps the choice
     assert client.get(f"/api/videos/{video_id}").json()["speech_subtitles"] is False
+
+
+def test_export_frame_is_chosen_per_video(tmp_path, monkeypatch):
+    app, client = make(tmp_path, monkeypatch, None)
+    video_id = app.state.db.upsert_video(meta(1))
+    assert client.get(f"/api/videos/{video_id}").json()["aspect"] == ""  # by language
+    assert client.put(f"/api/videos/{video_id}/aspect", json={"aspect": "original"}).json()["aspect"] == "original"
+    app.state.db.upsert_video(meta(1))  # a rescan keeps the choice
+    assert client.get(f"/api/videos/{video_id}").json()["aspect"] == "original"
+    assert client.put(f"/api/videos/{video_id}/aspect", json={"aspect": "4:3"}).status_code == 422
+
+
+def test_dubbing_is_switched_on_per_video_with_a_voice(tmp_path, monkeypatch):
+    app, client = make(tmp_path, monkeypatch, None)
+    video_id = app.state.db.upsert_video(meta(1))
+    body = client.get(f"/api/videos/{video_id}").json()
+    assert body["dub"] is False and body["dub_voice"] == ""
+    body = client.put(f"/api/videos/{video_id}/dub", json={"enabled": True, "voice": "th-TH-NiwatNeural"}).json()
+    assert body["dub"] is True and body["dub_voice"] == "th-TH-NiwatNeural"
+    voices = client.get("/api/dub/voices").json()
+    assert voices["th"][0] == {"id": "th-TH-PremwadeeNeural", "name": "Premwadee (nữ)"} and voices["en"]

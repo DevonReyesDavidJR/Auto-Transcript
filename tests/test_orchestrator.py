@@ -173,10 +173,13 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
         output_resolution="original",
         note_pngs=None,
         blur_masks=None,
+        vertical=True,
+        dub_track=None,
+        duck_ranges=None,
     ):
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
         output_mp4.write_bytes(b"mp4")
-        render_calls.append({"subtitle_pngs": subtitle_pngs, "output_mp4": output_mp4})
+        render_calls.append({"subtitle_pngs": subtitle_pngs, "output_mp4": output_mp4, "vertical": vertical})
         return output_mp4
 
     monkeypatch.setattr("backend.pipeline.orchestrator.render_subtitle_png", _fake_png)
@@ -194,7 +197,7 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
 
     assert [f.name for f in paths.outputs_dir.iterdir()] == ["999_thai.mp4"]  # the final video alone
 
-    assert len(render_calls) == 1
+    assert len(render_calls) == 1 and render_calls[0]["vertical"] is True  # a Thai Short
     # Overlapping end_sec (2.8) is clamped to next segment start_sec (2.5)
     assert render_calls[0]["subtitle_pngs"][0][1:] == (0.0, 2.5)
     assert render_calls[0]["subtitle_pngs"][1][1:] == (2.5, 5.0)

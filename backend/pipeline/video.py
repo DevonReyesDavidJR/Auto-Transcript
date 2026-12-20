@@ -47,6 +47,14 @@ def text_bands(vid_w: int, vid_h: int) -> tuple[int, int, int] | None:
     return (canvas_w, canvas_h, band) if band >= 0.2 * canvas_h else None
 
 
+def _has_audio(path: Path) -> bool:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True,
+    ).stdout
+    return bool(out.strip())
+
+
 def probe_media_duration(path: Path) -> float:
     """Return media duration in seconds via ffprobe."""
     if not path.is_file():
@@ -365,6 +373,9 @@ def render_shorts_video(
     output_resolution: str = "original",
     note_pngs: list[tuple[Path, float, float]] | None = None,
     blur_masks: list[tuple[Path, float, float]] | None = None,
+    vertical: bool = True,
+    dub_track: Path | None = None,
+    duck_ranges: list[tuple[float, float]] | None = None,
 ) -> Path:
     """Composite optional upscale, blur that follows the original captions, notes, and single-pass Thai subtitle stream over original audio."""
     if not raw_video.is_file():
@@ -380,7 +391,8 @@ def render_shorts_video(
     needs_upscale = (vid_w != src_w) or (vid_h != src_h)
     # sub_y_pct is where the subtitle's bottom edge sits. 0.70 keeps it above the channel name, title and
     # buttons YouTube Shorts lays over the lower part of the screen.
-    resolved_sub_y = sub_y_pct if sub_y_pct is not None else 0.70
+    # A frame kept as it is plays on a wide screen with nothing laid over it: the subtitle sits low.
+    resolved_sub_y = sub_y_pct if sub_y_pct is not None else (0.92 if not vertical and vid_w > vid_h else 0.70)
 
     with tempfile.TemporaryDirectory(prefix="subs_stream_") as tmp_dir:
         cmd_inputs: list[str] = ["ffmpeg", "-y", "-i", str(raw_video)]
@@ -431,8 +443,8 @@ def render_shorts_video(
                 current_v = "vnotes"
 
         out_w, out_h = vid_w, vid_h
-        canvas = portrait_canvas(vid_w, vid_h)
-        bands = text_bands(vid_w, vid_h)
+        canvas = portrait_canvas(vid_w, vid_h) if vertical else None
+        bands = text_bands(vid_w, vid_h) if vertical else None
         if not bands:
             _add_text(vid_w, f"H*{resolved_sub_y:.4f}")
         if canvas:
@@ -453,10 +465,29 @@ def render_shorts_video(
             # notes at its top, the subtitle resting just above the picture.
             _add_text(out_w, str(bands[2] - out_h // 80))
 
+        audio_map, audio_codec = "0:a?", ["-c:a", "copy"]
+        if dub_track is not None:
+            # The dubbed voice over the original sound, which drops to a murmur while a line is read.
+            from backend.pipeline.dub import duck_filter
+
+            cmd_inputs.extend(["-i", str(dub_track)])
+            dub_in = next_input
+            next_input += 1
+            if _has_audio(raw_video):
+                filter_parts.append(
+                    f"[0:a]{duck_filter(duck_ranges or [])}[bgaudio];"
+                    f"[{dub_in}:a]aresample=48000[dubaudio];"
+                    f"[bgaudio][dubaudio]amix=inputs=2:duration=first:normalize=0[aout]"
+                )
+                audio_map = "[aout]"
+            else:
+                audio_map = f"{dub_in}:a"
+            audio_codec = ["-c:a", "aac", "-b:a", "192k"]
+
         common_tail: list[str] = []
         if filter_parts:
             common_tail.extend(["-filter_complex", ";".join(filter_parts)])
-            video_map = f"[{current_v}]"
+            video_map = f"[{current_v}]" if current_v != "0:v" else "0:v"
         else:
             video_map = "0:v"
 
@@ -468,9 +499,8 @@ def render_shorts_video(
                 video_map,
                 *_video_codec_args(out_w, out_h, use_hw=use_hw),
                 "-map",
-                "0:a?",
-                "-c:a",
-                "copy",
+                audio_map,
+                *audio_codec,
                 "-movflags",
                 "+faststart",
                 str(output_mp4),

@@ -27,6 +27,8 @@ dependencies = [
     "setuptools>=70,<81",
     "sherpa-onnx>=2.0.4",
     "rapidocr>=3.10.1",
+    # Dubbing voices (Microsoft Edge read-aloud, needs the internet). LGPL-3.0, used as a library.
+    "edge-tts>=7.0",
     # OCR on the graphics card (DirectML). It replaces onnxruntime on Windows: both install the same module.
     "onnxruntime-directml>=1.24; sys_platform == 'win32'",
 ]

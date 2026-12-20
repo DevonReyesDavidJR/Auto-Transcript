@@ -30,6 +30,9 @@ _VIDEO_UPDATE_COLUMNS = {
     "notes": "notes_json",
     "captions": "captions_json",
     "speech_subtitles": "speech_subtitles",
+    "aspect": "aspect",
+    "dub": "dub",
+    "dub_voice": "dub_voice",
     "overflow_segment_ids": "overflow_segment_ids_json",
     "video_url": "video_url",
     "cover_url": "cover_url",
@@ -154,6 +157,9 @@ class Database:
                 ("captions_json", "TEXT"),
                 ("speech_subtitles", "INTEGER NOT NULL DEFAULT 1"),
                 ("subtitle_lang", "TEXT NOT NULL DEFAULT 'th'"),  # "th" or "en"; never changes after insert
+                ("aspect", "TEXT NOT NULL DEFAULT ''"),  # "", "9:16" or "original"
+                ("dub", "INTEGER NOT NULL DEFAULT 0"),
+                ("dub_voice", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if column not in existing:
                     conn.execute(f"ALTER TABLE videos ADD COLUMN {column} {spec}")
@@ -288,6 +294,9 @@ class Database:
             blur_box=BlurBox.model_validate_json(row["blur_box_json"]),
             speech_subtitles=bool(row["speech_subtitles"]),
             subtitle_lang=row["subtitle_lang"],
+            aspect=row["aspect"],
+            dub=bool(row["dub"]),
+            dub_voice=row["dub_voice"],
             overflow_segment_ids=json.loads(row["overflow_segment_ids_json"]),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -370,7 +379,7 @@ class Database:
             elif key in ("notes", "captions"):
                 model = ScreenNote if key == "notes" else CaptionBox
                 serialized = json.dumps([model.model_validate(n).model_dump() for n in value], ensure_ascii=False)
-            elif key == "speech_subtitles":
+            elif key in ("speech_subtitles", "dub"):
                 serialized = 1 if value else 0
             elif key == "overflow_segment_ids":
                 serialized = json.dumps([int(i) for i in value])
