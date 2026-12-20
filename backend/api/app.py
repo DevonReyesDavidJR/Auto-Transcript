@@ -220,7 +220,7 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
     finder = Finder(studio)
     from backend.music_service import MusicService
 
-    music = MusicService(db, paths, studio, orchestrator.queue)
+    music = MusicService(db, paths, studio, orchestrator.export_queue)  # its heavy step is encoding
     from backend.film_service import FilmService
 
     film_search = FilmService(db, studio)  # Phim lẻ
@@ -258,6 +258,9 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        from backend.priority import lower_priority
+
+        lower_priority()  # every core stays in use; the rest of the computer comes first
         db.recover_stale_jobs()
         stop_event = asyncio.Event()
 

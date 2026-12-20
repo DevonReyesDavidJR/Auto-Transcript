@@ -1,5 +1,7 @@
 """Start discovery and production independently so a blocked feed never stalls queued work."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+import logging
 from pathlib import Path
 import re
 import shutil
@@ -14,6 +16,7 @@ from backend.series import LOCAL, LOCAL_EN, SeriesStore
 # rendered_<id>) stay shared: a Douyin id is in one line only, and Kho video's auto-edit reads them.
 _OWN = {"enabled", "message", "scan_message", "retry_at", "last_scan", "seed_index", "per_day"}
 _TAKEN_THAI = "Đã có trong Kho video (tiếng Thái)."
+logger = logging.getLogger(__name__)
 
 
 def today():
@@ -32,6 +35,9 @@ class Studio:
         self.channel = LOCAL if lang == "th" else LOCAL_EN
         self.translate_title = translate_title or self._english_title
         self.store.adopt_local()
+        # The next episode is downloaded, recognised and translated while this one is exported.
+        self._ahead_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="series-ahead")
+        self._ahead = None  # (douyin_id, future) of the episode being prepared ahead
 
     def _key(self, name):
         return ("en_" + name) if self.lang == "en" and name in _OWN else name
@@ -151,21 +157,22 @@ class Studio:
     def allowed(self, mix):
         return self.get("enabled") == "1" and self.store.approved(self.channel, mix)
 
-    def process(self, entry):
-        video_key = entry["douyin_id"]
+    def _check(self, video_key):
         if not re.fullmatch(r"[0-9]+", video_key):
             raise ValueError("Mã video Douyin không hợp lệ.")
         taken = self.db.video_lang(video_key)
         if taken is not None and taken != self.lang:
             raise ValueError(_TAKEN_THAI if taken == "th" else "Đã có trong Phim (tiếng Anh).")
-        output = self.paths.outputs_dir / f"{video_key}_{'thai' if self.lang == 'th' else 'en'}.mp4"
-        checkpoint = "rendered_" + video_key
-        if self.store.state().get(checkpoint) and output.is_file() and output.stat().st_size:
-            return output
-        if shutil.disk_usage(self.paths.data_dir).free < 4 * 1024**3:
-            raise ValueError("Cần ít nhất 4 GiB trống để tiếp tục xử lý.")
+
+    def _output(self, video_key):
+        return self.paths.outputs_dir / f"{video_key}_{'thai' if self.lang == 'th' else 'en'}.mp4"
+
+    def _ready(self, entry, say=True):
+        """Download and prepare (recognise, translate, scan) an episode, once; its library video."""
+        video_key = entry["douyin_id"]
+        note = self.put if say else (lambda **_: None)
         raw = self.paths.raw_dir / f"{video_key}.mp4"
-        self.put(message=f"Đang lấy nguồn tập {entry['number']}…")
+        note(message=f"Đang lấy nguồn tập {entry['number']}…")
         video = next((v for v in self.db.list_videos() if v.douyin_id == video_key), None)
         if not video or not raw.is_file() or not self.store.state().get("source_" + video_key):
             temp = raw.with_suffix(".partial.mp4")
@@ -179,7 +186,7 @@ class Studio:
             self.store.set(**{"source_" + video_key: "1"})
             video = self.db.get_video(vid)
         if not self.db.get_segments(video.id):
-            self.put(message=f"Đang nhận dạng và dịch tập {entry['number']}…")
+            note(message=f"Đang nhận dạng và dịch tập {entry['number']}…")
             job = self.db.create_job(video.id, "prepare")
             self.pipeline.prepare_video(video.id, job, automatic=True)
             result = self.db.get_job(job)
@@ -187,6 +194,55 @@ class Studio:
                 raise ValueError(result.error or result.step)
         if not self.db.get_segments(video.id):
             raise ValueError("Tập chưa có lời thoại để dịch.")
+        return video
+
+    def _wait_ahead(self, video_key=None):
+        """Let the episode prepared ahead finish first: it is this one (video_key), or any (None)."""
+        ahead = self._ahead
+        if ahead and (video_key is None or ahead[0] == video_key):
+            try:
+                ahead[1].result()
+            except Exception:
+                pass  # its own turn reports the problem
+
+    def _prepare_next(self, entry):
+        """Start preparing the episode after entry in the background, for the encoder and the CPU to work
+        at once. Any failure is left for that episode's own turn to meet and report."""
+        if self._ahead and not self._ahead[1].done():
+            return
+        following = next((e for e in self.store.episodes(entry["mix_id"]) if e["number"] == entry["number"] + 1), None)
+        if not following:
+            return
+        key = following["douyin_id"]
+        if self.store.state().get("rendered_" + key):
+            return
+        try:
+            self._check(key)
+        except ValueError:
+            return
+        if shutil.disk_usage(self.paths.data_dir).free < 8 * 1024**3:
+            return  # two episodes at once need room for both
+
+        def run():
+            try:
+                self._ready({**following, "mix_id": entry["mix_id"]}, say=False)
+            except Exception:
+                logger.info("Preparing episode %s ahead failed", following["number"], exc_info=True)
+
+        self._ahead = (key, self._ahead_pool.submit(run))
+
+    def process(self, entry):
+        video_key = entry["douyin_id"]
+        self._check(video_key)
+        output = self._output(video_key)
+        checkpoint = "rendered_" + video_key
+        if self.store.state().get(checkpoint) and output.is_file() and output.stat().st_size:
+            return output
+        if shutil.disk_usage(self.paths.data_dir).free < 4 * 1024**3:
+            raise ValueError("Cần ít nhất 4 GiB trống để tiếp tục xử lý.")
+        self._wait_ahead(video_key)
+        video = self._ready(entry)
+        self._prepare_next(entry)
         self.put(message=f"Đang ghép phụ đề và xuất tập {entry['number']}…")
         job = self.db.create_job(video.id, "render")
         self.pipeline.render_video(video.id, job, automatic=True)
@@ -202,6 +258,7 @@ class Studio:
         with self.store.lock("worker") as owner:
             if not owner:
                 raise RuntimeError("Đang xuất một tập. Hãy tạm dừng tự động xuất rồi thử lại.")
+            self._wait_ahead()  # an episode prepared ahead would otherwise keep its old subtitles
             removed = 0
             videos = {v.douyin_id: v for v in self.db.list_videos()}
             state = self.store.state()

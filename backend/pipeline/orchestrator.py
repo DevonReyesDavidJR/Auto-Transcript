@@ -23,6 +23,7 @@ from backend.pipeline.subtitles import (
     SubtitlePainter,
 )
 from backend.pipeline.vision_judge import VisionJudge
+from backend.pipeline.thermal import wait_until_cool
 from backend.pipeline.work_queue import WorkQueue
 from backend.pipeline.dub import build_dub_track, voice_for
 from backend.pipeline.video import (
@@ -114,12 +115,18 @@ class PipelineOrchestrator:
     def __init__(self, db: Database, paths: AppPaths) -> None:
         self.db = db
         self.paths = paths
+        # Two lanes: one video is prepared (speech recognition, screen scan, translation: mostly the CPU)
+        # while another is exported (the encoder chip, or the CPU when there is none). Each lane takes one
+        # video at a time, so neither the CPU nor the graphics card is ever split ten ways.
         self.queue = WorkQueue()
+        self.export_queue = WorkQueue()
 
-    def _wait_turn(self, stack: ExitStack, job_id: str, progress: int) -> None:
-        """Holds the job until no other video is in a heavy step (see WorkQueue)."""
-        stack.enter_context(self.queue.turn(job_id, on_wait=lambda ahead: self.db.update_job(
+    def _wait_turn(self, stack: ExitStack, job_id: str, progress: int, lane: WorkQueue | None = None) -> None:
+        """Holds the job until its lane is free (see WorkQueue), then until the graphics card is cool."""
+        stack.enter_context((lane or self.queue).turn(job_id, on_wait=lambda ahead: self.db.update_job(
             job_id, "running", progress, f"Đang chờ {ahead} video khác xong")))
+        wait_until_cool(lambda celsius: self.db.update_job(
+            job_id, "running", progress, f"Card đồ hoạ đang {celsius}°C, chờ nguội bớt"))
 
     def _check_disk(self, raw_path: Path, duration: float, bytes_per_sec: int = 5_000_000) -> None:
         # Reserve space for stereo PCM stems, intermediate audio and encoded output.
@@ -445,7 +452,7 @@ class PipelineOrchestrator:
             progress = 15
             step = f"Đang tạo ảnh phụ đề tiếng {_lang_name(video)} (HarfBuzz)"
             self.db.update_video_status(video_id, "rendering")
-            self._wait_turn(stack, job_id, progress)
+            self._wait_turn(stack, job_id, progress, self.export_queue)
             watch.lap("chờ", skip_under=1)
             self.db.update_job(job_id, "running", progress, step)
 
