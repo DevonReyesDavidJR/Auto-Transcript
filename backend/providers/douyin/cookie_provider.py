@@ -34,6 +34,7 @@ MOBILE_USER_AGENT = (
 )
 _USER_POST_URL = "https://www.douyin.com/aweme/v1/web/aweme/post/"
 _VIDEO_DETAIL_URL = "https://www.douyin.com/aweme/v1/web/aweme/detail/"
+_MIX_AWEME_URL = "https://www.douyin.com/aweme/v1/web/mix/aweme/"
 _SELF_PROFILE_URL = "https://www.douyin.com/aweme/v1/web/user/profile/self/"
 _SELF_WEB_URL = "https://www.douyin.com/user/self"
 _IESDOUYIN_SHARE_VIDEO_URL = "https://www.iesdouyin.com/share/video/{aweme_id}/"
@@ -837,6 +838,26 @@ class CookieDouyinProvider(DouyinProvider):
                 f"Douyin item {aweme_id} is a photo slideshow or has no playable video."
             )
         return meta
+
+    def mix_episodes(self, mix_id: str) -> list[dict[str, Any]]:
+        """A collection's episodes from Douyin's web API, for when its page cannot be read."""
+        items: list[dict[str, Any]] = []
+        cursor: Any = 0
+        for _ in range(60):  # 20 a page: long enough for any short drama
+            payload = self._request_json(_MIX_AWEME_URL, params={
+                "mix_id": mix_id, "cursor": cursor, "count": 20, "device_platform": "webapp", "aid": "6383"})
+            if payload.get("status_code") not in (0, None):
+                raise DouyinFetchError(f"Douyin không trả danh sách tập (status_code={payload.get('status_code')}).")
+            for item in payload.get("aweme_list") or []:
+                status = item.get("status") or {}
+                items.append(dict(content_id=str(item.get("aweme_id") or ""), title=item.get("desc") or "",
+                                  raw=item, is_deleted=status.get("is_delete"),
+                                  is_private=status.get("private_status")))
+            following = payload.get("cursor")
+            if not payload.get("has_more") or following in (None, cursor):
+                break
+            cursor = following
+        return items
 
     def download_video(
         self,

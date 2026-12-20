@@ -13,9 +13,9 @@ from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTi
 from backend.models import AppSettings, DouyinVideoMeta
 from ._dtk5 import parser
 from ._dtk5.errors import UpstreamChanged, UpstreamRiskControl
-from .base import DouyinFetchError, DouyinNoResults, DouyinVerificationRequired
+from .base import DouyinAuthError, DouyinFetchError, DouyinNoResults, DouyinVerificationRequired
 from .cookie_provider import (
-    MOBILE_USER_AGENT, _IESDOUYIN_SHARE_VIDEO_URL, parse_iesdouyin_router_data,
+    CookieDouyinProvider, MOBILE_USER_AGENT, _IESDOUYIN_SHARE_VIDEO_URL, parse_iesdouyin_router_data,
     DOUYIN_USER_AGENT, _find_playwright_chromium, _parse_cookie_header,
     download_direct_stream, extract_aweme_id, normalize_cookie_input, parse_aweme_item,
 )
@@ -508,7 +508,18 @@ class Discovery:
             raise ValueError("Mã bộ Douyin không hợp lệ")
         with self._source() as source:
             if isinstance(source, Browser):
-                return source.episodes(mix_id)
+                try:
+                    return source.episodes(mix_id)
+                except (DouyinFetchError, BrowserError, BrowserTimeout) as exc:
+                    # Douyin may send a collection page elsewhere (a jingxuan?modal_id= player):
+                    # read the list from the web API with the cookie instead.
+                    cookie = normalize_cookie_input(self.settings.douyin_cookie)
+                    if not cookie:
+                        raise
+                    try:
+                        return numbered(mix_id, CookieDouyinProvider(cookie=cookie).mix_episodes(mix_id))
+                    except (DouyinFetchError, DouyinAuthError, httpx.HTTPError):
+                        raise exc from None
             return numbered(mix_id, paginate(lambda cursor: source.get(
                 "mix/posts", mix_id=mix_id, include_raw=True, **({"cursor": cursor} if cursor else {}))))
 
