@@ -5,3 +5,6 @@ Licensed under the Apache License, Version 2.0. The full text is in the
 LICENSE file next to this one.
 
 https://github.com/Evil0ctal/Douyin_TikTok_Download_API
+
+signing/abogus.py and signing/sm3.py are copied unchanged (except one import)
+from src/dtk/signing/native/ at upstream commit f8333fe.
