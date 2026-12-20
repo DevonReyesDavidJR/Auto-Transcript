@@ -573,12 +573,12 @@ class Discovery:
                         return numbered(mix_id, source.api_episodes(mix_id))
                     except (DouyinFetchError, BrowserError, BrowserTimeout) as in_page:
                         problems.append(f"Hỏi qua trình duyệt: {in_page}")
+                    # With no login cookie this asks as a visitor (guest ttwid).
                     cookie = normalize_cookie_input(self.settings.douyin_cookie)
-                    if cookie:
-                        try:
-                            return numbered(mix_id, CookieDouyinProvider(cookie=cookie).mix_episodes(mix_id))
-                        except (DouyinFetchError, DouyinAuthError, httpx.HTTPError) as api:
-                            problems.append(f"Hỏi bằng cookie: {api}")
+                    try:
+                        return numbered(mix_id, CookieDouyinProvider(cookie=cookie).mix_episodes(mix_id))
+                    except (DouyinFetchError, DouyinAuthError, httpx.HTTPError) as api:
+                        problems.append(f"Hỏi {'bằng cookie' if cookie else 'không đăng nhập'}: {api}")
                     raise DouyinFetchError(" ".join(problems)) from exc
             return numbered(mix_id, paginate(lambda cursor: source.get(
                 "mix/posts", mix_id=mix_id, include_raw=True, **({"cursor": cursor} if cursor else {}))))

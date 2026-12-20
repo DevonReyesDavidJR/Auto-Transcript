@@ -8,3 +8,8 @@ https://github.com/Evil0ctal/Douyin_TikTok_Download_API
 
 signing/abogus.py and signing/sm3.py are copied unchanged (except one import)
 from src/dtk/signing/native/ at upstream commit f8333fe.
+
+signing/tokens.py is src/dtk/signing/native/tokens.py at the same commit,
+modified: made synchronous, cut to the Douyin guest tokens (ttwid, fake msToken,
+verify_fp / s_v_web_id), upstream errors and logging replaced. The file's
+docstring lists the changes.

@@ -146,11 +146,119 @@ def test_episodes_come_from_the_web_api_when_the_collection_page_redirects(tmp_p
     assert [(r["number"], r["douyin_id"]) for r in found.episodes("500")] == [(1, "71"), (2, "72")]
 
 
-def test_without_a_cookie_the_page_error_stays(tmp_path, monkeypatch):
+def test_without_a_cookie_the_web_api_is_asked_as_a_visitor(tmp_path, monkeypatch):
     found = Discovery(AppSettings(douyin_cookie=""), tmp_path)
-    _browser_that_is_redirected(monkeypatch, found)
-    with pytest.raises(DouyinFetchError, match="chuyển hướng"):
+    module = _browser_that_is_redirected(monkeypatch, found)
+    asked = []
+
+    def visitor(self, mix_id):
+        asked.append(self.cookie)
+        return [dict(content_id="71", title="第1集", raw=_episode(1, "71"))]
+
+    monkeypatch.setattr(module.CookieDouyinProvider, "mix_episodes", visitor)
+    assert [row["douyin_id"] for row in found.episodes("500")] == ["71"]
+    assert asked == [""]
+
+
+def test_without_a_cookie_a_refused_visitor_keeps_every_reason(tmp_path, monkeypatch):
+    found = Discovery(AppSettings(douyin_cookie=""), tmp_path)
+    module = _browser_that_is_redirected(monkeypatch, found)
+    monkeypatch.setattr(module.CookieDouyinProvider, "mix_episodes",
+                        lambda self, mix_id: (_ for _ in ()).throw(DouyinFetchError("status_code=8")))
+    with pytest.raises(DouyinFetchError, match="chuyển hướng.*không đăng nhập: status_code=8"):
         found.episodes("500")
+
+
+def test_without_a_cookie_the_episode_request_carries_a_visitor_identity(monkeypatch):
+    import httpx
+
+    from backend.providers.douyin import cookie_provider as module
+
+    module.forget_guest_cookie()
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.host == "ttwid.bytedance.com":
+            return httpx.Response(200, headers={"Set-Cookie": "ttwid=1%7Cguest; Path=/"}, json={})
+        return httpx.Response(200, json={"status_code": 0, "aweme_list": [_episode(1, "71")], "has_more": 0})
+
+    provider = module.CookieDouyinProvider(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    provider.mix_episodes("500")
+    provider.mix_episodes("500")
+    try:
+        hosts = [r.url.host for r in seen]
+        assert hosts == ["ttwid.bytedance.com", "www.douyin.com", "www.douyin.com"]  # minted once, reused
+        api = seen[1]
+        cookie = api.headers["Cookie"]
+        assert "ttwid=1%7Cguest" in cookie and "s_v_web_id=verify_" in cookie
+        params = api.url.params
+        assert len(params["msToken"]) == 128 and params["msToken"] in cookie
+        assert params["verifyFp"] == params["fp"] and params["verifyFp"] in cookie
+        assert api.url.query.decode().rsplit("&", 1)[1].startswith("a_bogus=")
+    finally:
+        module.forget_guest_cookie()
+
+
+def test_a_refused_visitor_is_replaced_and_a_failed_ttwid_is_tried_again_later(monkeypatch):
+    import httpx
+
+    from backend.providers.douyin import cookie_provider as module
+
+    module.forget_guest_cookie()
+    minted = []
+
+    def handler(request):
+        if request.url.host == "ttwid.bytedance.com":
+            minted.append(1)
+            if len(minted) == 1:
+                return httpx.Response(500)
+            return httpx.Response(200, headers={"Set-Cookie": f"ttwid=t{len(minted)}; Path=/"}, json={})
+        return httpx.Response(200, text="")  # Douyin's empty answer to a refused visitor
+
+    provider = module.CookieDouyinProvider(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    try:
+        first = provider._api_cookie()
+        assert "ttwid=" not in first and "msToken=" in first  # no ttwid: still usable, retried later
+        assert provider._api_cookie() == first and len(minted) == 1
+        module.forget_guest_cookie()
+        assert "ttwid=t2" in provider._api_cookie()
+        with pytest.raises(module.DouyinAuthError):
+            provider.mix_episodes("500")
+        assert "ttwid=t3" in provider._api_cookie()  # the refused identity was dropped
+    finally:
+        module.forget_guest_cookie()
+
+
+def test_a_login_cookie_is_used_as_is_without_minting_a_visitor():
+    import httpx
+
+    from backend.providers.douyin.cookie_provider import CookieDouyinProvider
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"status_code": 0, "aweme_list": [], "has_more": 0})
+
+    CookieDouyinProvider(cookie="sessionid=abc", client=httpx.Client(transport=httpx.MockTransport(handler))
+                         ).mix_episodes("500")
+    assert [r.url.host for r in seen] == ["www.douyin.com"] and seen[0].headers["Cookie"] == "sessionid=abc"
+
+
+def test_copied_guest_tokens_keep_upstreams_shapes():
+    import random
+    import re
+
+    from backend.providers.douyin._dtk5.signing import gen_false_ms_token, gen_verify_fp
+
+    token = gen_false_ms_token(rng=random.Random(1))
+    assert len(token) == 128 and token.endswith("==") and re.fullmatch(r"[A-Za-z0-9+\-]+==", token)
+    fp = gen_verify_fp(now_ms=1_700_000_000_000, rng=random.Random(2))
+    prefix, stamp, tail = fp.split("_", 2)
+    assert prefix == "verify" and int(stamp, 36) == 1_700_000_000_000
+    assert len(tail) == 36 and [tail[i] for i in (8, 13, 18, 23)] == ["_"] * 4 and tail[14] == "4"
+    assert tail[19] in "89AB"  # the UUID variant nibble
 
 
 def test_episodes_are_asked_for_inside_the_douyin_page_first(tmp_path, monkeypatch):
