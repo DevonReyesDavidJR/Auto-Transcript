@@ -122,16 +122,40 @@ def read_frame(path: Path) -> list[dict]:
         width, height = img.size
         rgb = np.asarray(img.convert("RGB"))
     result = _engine()(str(path))
-    lines = []
+    lines, others = [], []
     for box, text, score in zip(result.boxes if result.boxes is not None else (), result.txts or (), result.scores or ()):
         han = _han(text)
-        if score < _MIN_SCORE or not han:
-            continue
         xs, ys = [float(p[0]) for p in box], [float(p[1]) for p in box]
         w, h = max(xs) - min(xs), max(ys) - min(ys)
+        edges = dict(x0=min(xs) / width, y0=min(ys) / height, x1=max(xs) / width, y1=max(ys) / height)
+        if score < _MIN_SCORE or not han:
+            others.append(dict(edges, size=min(w, h) / min(width, height)))
+            continue
         lines.append(dict(text=text.strip(), han=han, score=float(score), size=min(w, h) / min(width, height),
-                          x0=min(xs) / width, y0=min(ys) / height, x1=max(xs) / width, y1=max(ys) / height,
+                          **edges,
                           color=text_color(rgb, int(min(xs)), int(min(ys)), int(max(xs)) + 1, int(max(ys)) + 1)))
+    return with_companions(lines, others)
+
+
+def _companion(line: dict, other: dict) -> bool:
+    """Another script printed right above or under a subtitle (a Korean or English line over the Chinese one):
+    the OCR cannot read it, but it is part of the same caption."""
+    if (line["y0"] + line["y1"]) / 2 < _STRIP:
+        return False
+    height = line["y1"] - line["y0"]
+    gap = max(other["y0"] - line["y1"], line["y0"] - other["y1"])
+    centre, other_centre = (line["x0"] + line["x1"]) / 2, (other["x0"] + other["x1"]) / 2
+    return (0.6 <= other["size"] / max(line["size"], 1e-6) <= 1.6 and -0.3 * height <= gap <= 0.8 * height
+            and abs(centre - other_centre) <= 0.1)
+
+
+def with_companions(lines: list[dict], others: list[dict]) -> list[dict]:
+    """Each subtitle line's box grown over the unreadable lines that go with it, so the blur hides them too."""
+    for line in lines:
+        for other in others:
+            if _companion(line, other):
+                line.update(x0=min(line["x0"], other["x0"]), y0=min(line["y0"], other["y0"]),
+                            x1=max(line["x1"], other["x1"]), y1=max(line["y1"], other["y1"]))
     return lines
 
 
@@ -303,23 +327,67 @@ def track_notes(tracks: list[dict], every: float, segments: list[Segment]) -> li
     return sorted(notes, key=lambda n: n.start_sec)
 
 
-def scan_screen(
+_HEARD = 0.5  # share of a subtitle found in what the speech recogniser heard then: mishearings stay above it
+_SUBTITLED = 0.5  # share of the subtitles that must match the speech before they are trusted over it
+
+
+def caption_segments(tracks: list[dict], every: float, segments: list[Segment]) -> list[Segment]:
+    """The Chinese subtitles burned into the video, as the lines to translate, when it has them.
+
+    They are what is said, word for word and to the frame: better than what the speech recogniser hears
+    (names, music over the voice) and cut the way the picture shows them, so the translation never drifts
+    from the subtitle it covers. They count as subtitles when they sit low in the picture and most of them
+    match the speech. Empty when the video has none.
+    """
+    if not segments:
+        return []
+    low = [t for t in tracks if not _dropped(t) and len(t["best"]["han"]) >= 2
+           and _median((b["y0"] + b["y1"]) / 2 for _, b in t["samples"]) >= _STRIP]
+    if len(low) < 3:
+        return []
+    heard = sum(1 for t in low if _overlap(t["best"]["han"], _spoken(
+        segments, (t["first"] + t["last"] + 1) * every / 2, (t["last"] + 1 - t["first"]) * every / 2 + 1)) >= _HEARD)
+    if heard < _SUBTITLED * len(low):
+        return []
+    lines: list[list] = []  # [first, last, track]
+    for t in sorted(low, key=lambda t: t["first"]):
+        last = lines[-1] if lines else None
+        if last and last[2]["best"]["han"] == t["best"]["han"] and t["first"] * every - (last[1] + 1) * every <= 1.0:
+            last[1] = max(last[1], t["last"])  # the same subtitle, lost for a moment behind a hand or a flash
+        else:
+            lines.append([t["first"], t["last"], t])
+    return [Segment(index=i, start_sec=round(first * every, 3), end_sec=round((last + 1) * every, 3),
+                    zh_text=t["best"]["text"]) for i, (first, last, t) in enumerate(lines)]
+
+
+def read_screen(
     video: Path, segments: list[Segment], judge: "VisionJudge | None" = None
-) -> tuple[list[CaptionBox], list[ScreenNote]]:
-    """Every piece of Chinese text in the picture: where to blur it, and, unless it is said aloud, the note
-    that puts its Thai in its place. A judge (a local vision model) refines both when given."""
+) -> tuple[list[CaptionBox], list[ScreenNote], list[Segment]]:
+    """scan_screen, and the subtitles burned into the video (caption_segments) when it has them. With
+    those, the notes are what nobody says by the subtitles, not by the speech recogniser."""
     # shortcut: past 10 minutes sampling gets sparser to bound OCR time, so brief signs can be missed.
     every = max(_EVERY_SEC, probe_media_duration(video) / _MAX_FRAMES)
     with tempfile.TemporaryDirectory(prefix="screen_") as tmp:
         paths = sample_frames(video, Path(tmp), every)
         frames = read_frames(paths)
         tracks = text_tracks(frames, every)
+        subtitles = caption_segments(tracks, every, segments)
+        said = subtitles or segments
         # A subtitle of what is said is already decided (blurred, no Thai note): only other text needs the model.
-        unsure = [i for i, t in enumerate(tracks) if not _is_spoken(t, every, segments)]
+        unsure = [i for i, t in enumerate(tracks) if not _is_spoken(t, every, said)]
         if judge is not None and unsure:  # no text, no model to load
             for index, verdict in judge.judge([tracks[i] for i in unsure], paths).items():
                 tracks[unsure[index]]["verdict"] = verdict
-    return track_boxes(tracks, every), track_notes(tracks, every, segments)
+    return track_boxes(tracks, every), track_notes(tracks, every, said), subtitles
+
+
+def scan_screen(
+    video: Path, segments: list[Segment], judge: "VisionJudge | None" = None
+) -> tuple[list[CaptionBox], list[ScreenNote]]:
+    """Every piece of Chinese text in the picture: where to blur it, and, unless it is said aloud, the note
+    that puts its Thai in its place. A judge (a local vision model) refines both when given."""
+    captions, notes, _ = read_screen(video, segments, judge)
+    return captions, notes
 
 
 def _slices(items):

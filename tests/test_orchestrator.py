@@ -19,6 +19,10 @@ def _no_local_model(monkeypatch):
     monkeypatch.setattr("backend.pipeline.orchestrator.get_translation_provider", lambda s: translator)
     monkeypatch.setattr("backend.pipeline.orchestrator.shutil.disk_usage", lambda p: MagicMock(free=10**12))
     monkeypatch.setattr("backend.pipeline.orchestrator.scan_screen", lambda *a, **k: ([], []))
+    import backend.pipeline.orchestrator as orchestrator
+    # No burned-in subtitles unless a test says so: the picture reads as whatever scan_screen returns.
+    monkeypatch.setattr(orchestrator, "read_screen", lambda raw, segs, judge=None: (
+        *orchestrator.scan_screen(raw, segs, judge=judge), []))
 
 
 def _setup_db_and_video(tmp_path: Path, duration_sec: float = 4.0) -> tuple[AppPaths, Database, int]:
@@ -495,3 +499,64 @@ def test_stopwatch_names_each_stage_and_the_total():
     watch.lap("dịch")
     watch.lap("quét chữ")
     assert watch.summary() == "Mất 3:20 (tải 0:20, nhận dạng 1:00, dịch 0:05, quét chữ 1:55)"
+
+
+def test_prepare_takes_the_burned_in_subtitles_over_what_the_speech_recogniser_heard(tmp_path: Path, monkeypatch):
+    import backend.pipeline.orchestrator as orchestrator
+    from backend.models import CaptionBox
+    paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=6.0)
+    raw = paths.raw_dir / "999.mp4"
+    raw.write_bytes(b"raw")
+    db.update_video_status(vid_id, "new", raw_path=str(raw))
+    box = CaptionBox(start_sec=0, end_sec=4, x_pct=0.2, y_pct=0.8, w_pct=0.6, h_pct=0.05)
+    shown = [Segment(index=0, start_sec=0.0, end_sec=2.0, zh_text="我叫林雨"),
+             Segment(index=1, start_sec=2.0, end_sec=4.0, zh_text="我遇见了我的室友")]
+    reads, sent = [], []
+
+    def _read(raw_path, segs, judge=None):
+        reads.append([s.zh_text for s in segs])
+        return [box], [], shown
+
+    def _translate(segs):
+        sent.append([s.zh_text for s in segs])
+        return [s.model_copy(update={"th_text": "en"}) for s in segs]
+
+    monkeypatch.setattr(orchestrator, "read_screen", _read)
+    monkeypatch.setattr(orchestrator, "scan_screen", lambda *a, **k: pytest.fail("the picture is read once"))
+    monkeypatch.setattr(orchestrator, "get_asr_provider", lambda s: MagicMock(transcribe=lambda p: [
+        Segment(index=0, start_sec=0.3, end_sec=3.9, zh_text="我叫林雨我遇见了我的浴室有")]))
+    monkeypatch.setattr(orchestrator, "get_translation_provider", lambda s: MagicMock(translate_segments=_translate))
+    monkeypatch.setattr(orchestrator, "extract_preview_frame", lambda *a, **k: (1080, 1920))
+
+    job_id = db.create_job(vid_id, "prepare")
+    PipelineOrchestrator(db, paths).prepare_video(vid_id, job_id)
+
+    assert db.get_job(job_id).status == "completed", db.get_job(job_id).error
+    assert reads == [["我叫林雨我遇见了我的浴室有"]]
+    assert sent[0] == ["我叫林雨", "我遇见了我的室友"]
+    assert [(s.start_sec, s.end_sec, s.zh_text) for s in db.get_segments(vid_id)] == [
+        (0.0, 2.0, "我叫林雨"), (2.0, 4.0, "我遇见了我的室友")]
+    assert db.get_video(vid_id).captions == [box]
+
+
+def test_prepare_keeps_the_speech_when_the_picture_cannot_be_read(tmp_path: Path, monkeypatch):
+    import backend.pipeline.orchestrator as orchestrator
+    paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=6.0)
+    raw = paths.raw_dir / "999.mp4"
+    raw.write_bytes(b"raw")
+    db.update_video_status(vid_id, "new", raw_path=str(raw))
+
+    def _broken(*a, **k):
+        raise RuntimeError("ocr missing")
+
+    monkeypatch.setattr(orchestrator, "read_screen", _broken)
+    monkeypatch.setattr(orchestrator, "get_asr_provider", lambda s: MagicMock(transcribe=lambda p: [
+        Segment(index=0, start_sec=0.3, end_sec=3.9, zh_text="我叫林雨")]))
+    monkeypatch.setattr(orchestrator, "get_translation_provider", lambda s: MagicMock(
+        translate_segments=lambda segs: [s.model_copy(update={"th_text": "en"}) for s in segs]))
+    monkeypatch.setattr(orchestrator, "extract_preview_frame", lambda *a, **k: (1080, 1920))
+
+    job_id = db.create_job(vid_id, "prepare")
+    PipelineOrchestrator(db, paths).prepare_video(vid_id, job_id)
+    assert db.get_job(job_id).status == "completed", db.get_job(job_id).error
+    assert [s.zh_text for s in db.get_segments(vid_id)] == ["我叫林雨"]

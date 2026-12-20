@@ -16,6 +16,7 @@ from backend.pipeline.screen_text import (
     caption_color,
     compose_blur_masks,
     compose_note_strips,
+    read_screen,
     scan_screen,
 )
 from backend.pipeline.subtitles import (
@@ -361,6 +362,22 @@ class PipelineOrchestrator:
             segments = [s.model_copy(update={"index": i}) for i, s in enumerate(segments)]
             watch.lap("nhận dạng")
             scanned = None
+            if segments:
+                progress = 60
+                step = "Đang đọc phụ đề tiếng Trung trên hình"
+                self.db.update_job(job_id, "running", progress, step)
+                try:
+                    captions, unspoken, subtitles = read_screen(
+                        raw_path, segments, judge=self._judge(settings, video.subtitle_lang))
+                    scanned = (captions, unspoken)
+                    if subtitles:
+                        # Burned-in subtitles say word for word what the speech recogniser only hears, and
+                        # translated line by line they stay on the subtitle they cover.
+                        segments = subtitles
+                except Exception:
+                    # The subtitles still come from the speech. The scan runs again below.
+                    logging.getLogger(__name__).warning("Screen text read failed for video %s", video_id, exc_info=True)
+                watch.lap("đọc chữ trên hình")
             if not segments:
                 # No speech (ASMR, music only): the captions burned into the picture become the subtitles.
                 progress = 60

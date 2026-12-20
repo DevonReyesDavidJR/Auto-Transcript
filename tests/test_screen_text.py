@@ -294,3 +294,49 @@ def test_frames_that_cannot_be_compared_are_all_read(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "read_frame", lambda p: read.append(p.name) or [])
     st.read_frames([tmp_path / "a.jpg", tmp_path / "b.jpg"])
     assert read == ["a.jpg", "b.jpg"]
+
+
+DIALOGUE = ("我叫林雨", "来韩国的第一天", "我遇见了我的室友", "大家都叫她冰山美人")
+
+
+def test_burned_in_subtitles_become_the_lines_to_translate():
+    """Subtitles low in the picture that the speech matches are the lines, at their own times: the speech
+    recogniser's mishearing (浴室有 for 室友) and its own cuts are left behind."""
+    from backend.pipeline.screen_text import caption_segments
+
+    frames = []
+    for text in DIALOGUE:
+        frames += [[line(text, y=0.85), line("营业时间", y=0.2)]] * 5
+    frames[17] = []  # a hand passes over the third subtitle for one sample
+    heard = [Segment(index=0, start_sec=0.1, end_sec=4.2, zh_text="我叫林雨来韩国的第一天"),
+             Segment(index=1, start_sec=4.3, end_sec=8.0, zh_text="我遇见了我的浴室有大家都叫她冰山美人")]
+    lines = caption_segments(text_tracks(frames, 0.4), 0.4, heard)
+    assert [(s.index, s.start_sec, s.end_sec, s.zh_text) for s in lines] == [
+        (0, 0.0, 2.0, DIALOGUE[0]), (1, 2.0, 4.0, DIALOGUE[1]), (2, 4.0, 6.0, DIALOGUE[2]), (3, 6.0, 8.0, DIALOGUE[3])]
+
+
+def test_without_burned_in_subtitles_the_speech_stays_the_source():
+    from backend.pipeline.screen_text import caption_segments
+
+    said = [Segment(index=0, start_sec=0, end_sec=8, zh_text="今天给大家做一道红烧肉")]
+    signs = [[line(t, y=0.85)] * 1 for t in ("黑虎虾去头去脚", "再用刀开深一点", "加少许黑胡椒和盐") for _ in range(5)]
+    assert caption_segments(text_tracks(signs, 0.4), 0.4, said) == []  # low text, but not what is said
+    top = [[line(t, y=0.3)] for t in DIALOGUE for _ in range(5)]
+    assert caption_segments(text_tracks(top, 0.4), 0.4, [Segment(
+        index=0, start_sec=0, end_sec=8, zh_text="".join(DIALOGUE))]) == []  # said, but titles up top
+    two = [[line(t, y=0.85)] for t in DIALOGUE[:2] for _ in range(5)]
+    assert caption_segments(text_tracks(two, 0.4), 0.4, [Segment(
+        index=0, start_sec=0, end_sec=4, zh_text="".join(DIALOGUE[:2]))]) == []  # two lines are no subtitles
+    assert caption_segments(text_tracks(top, 0.4), 0.4, []) == []  # silence is handled elsewhere
+
+
+def test_the_korean_line_over_a_chinese_subtitle_is_blurred_with_it():
+    from backend.pipeline.screen_text import with_companions
+
+    korean = dict(x0=0.35, y0=0.80, x1=0.65, y1=0.84, size=0.04)
+    sign = dict(x0=0.05, y0=0.80, x1=0.15, y1=0.84, size=0.04)  # elsewhere on the same row
+    up_top = dict(x0=0.35, y0=0.20, x1=0.65, y1=0.24, size=0.04)
+    chinese, title = line("崔阿姨吗", y=0.85, x0=0.4, x1=0.6), line("宿舍", y=0.25, x0=0.4, x1=0.6)
+    with_companions([chinese, title], [korean, sign, dict(up_top, y0=0.15, y1=0.19)])
+    assert (chinese["x0"], chinese["y0"], chinese["x1"], chinese["y1"]) == (0.35, 0.80, 0.65, 0.89)
+    assert (title["y0"], title["y1"]) == (0.25, 0.29)  # only subtitles low in the picture take their neighbours
