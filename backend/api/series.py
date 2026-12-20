@@ -95,6 +95,15 @@ def routes(studio: Studio, prefix: str = "/api/series"):
         studio.put(per_day=str(body.per_day))
         return studio.status()
 
+    @router.post("/{mix}/restart")
+    def restart(mix: str):
+        require_mix(mix)
+        try:
+            studio.restart(mix)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return studio.status()
+
     @router.patch("/{mix}")
     def rename(mix: str, body: Rename):
         require_mix(mix)

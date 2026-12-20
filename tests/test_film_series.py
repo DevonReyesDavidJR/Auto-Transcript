@@ -163,3 +163,53 @@ def test_film_episode_is_not_taken_by_auto_edit(tmp_path, monkeypatch):
     en.tick()
     assert db.video_lang("71") == "en"
     assert next_new(db, th) is None
+
+
+def test_a_series_can_be_made_again_from_episode_one(tmp_path):
+    paths, db, th, en = setup(tmp_path)
+    rows = [{"number": n, "douyin_id": str(70 + n), "title": f"第{n}集"} for n in (1, 2)]
+    _ready(en, rows)
+    downloads = []
+    source = en.source()
+    download = source.download
+    source.download = lambda key, dest: downloads.append(key) or download(key, dest)
+    en.tick()
+    en.tick()
+    folder = tmp_path / "out" / "Phim" / "The CEO Love"
+    assert sorted(p.name for p in folder.iterdir()) == ["Ep 01 - Don't go.mp4", "Ep 02 - Don't go.mp4"]
+    assert downloads == ["71", "72"]
+
+    prepared = []
+    first = en.pipeline.prepare_video
+    en.pipeline.prepare_video = lambda vid, job, automatic=False: prepared.append(vid) or first(vid, job, automatic)
+    assert en.restart("2") == 2
+    assert list(folder.iterdir()) == []  # the broken exports are gone
+    assert en.status()["mixes"][0]["done"] == 0 and en.status()["exported"] == 0
+    assert all(not db.get_segments(v.id) and v.status == "new" for v in db.list_videos())
+    assert en.store.next_episode(en.channel, date.today().isoformat(), 10, "en")["number"] == 1
+
+    en.tick()
+    en.tick()
+    assert sorted(p.name for p in folder.iterdir()) == ["Ep 01 - Don't go.mp4", "Ep 02 - Don't go.mp4"]
+    assert len(prepared) == 2  # recognised and translated anew
+    assert downloads == ["71", "72"]  # the sources were kept
+
+
+def test_restart_waits_while_an_episode_is_exported(tmp_path):
+    paths, db, th, en = setup(tmp_path)
+    _ready(en)
+    with en.store.lock("worker") as owner:
+        assert owner
+        with pytest.raises(RuntimeError, match="tạm dừng"):
+            en.restart("2")
+
+
+def test_restart_leaves_the_other_language_alone(tmp_path):
+    paths, db, th, en = setup(tmp_path)
+    _ready(en)
+    en.tick()
+    db.upsert_video(DouyinVideoMeta(douyin_id="99", title="x", like_count=1, duration_sec=1))
+    thai = next(v for v in db.list_videos() if v.douyin_id == "99")
+    db.replace_segments(thai.id, [Segment(index=0, start_sec=0, end_sec=1, zh_text="好", th_text="ดี")])
+    en.restart("2")
+    assert db.get_segments(thai.id)
