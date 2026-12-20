@@ -92,8 +92,8 @@ export function SeriesPage({ base = '/api/series', english = false }: { base?: s
           <h1 className="text-2xl font-bold tracking-tight">{english ? 'Phim bộ AI' : 'Series ẩm thực Trung Quốc'}</h1>
           <p className="mt-1 text-sm text-slate-400">
             {english
-              ? 'Duyệt từng bộ để tự động gắn phụ đề tiếng Anh và xuất từng tập theo thứ tự vào thư mục Phim, mỗi bộ một thư mục.'
-              : 'Duyệt từng bộ để tự động gắn phụ đề tiếng Thái và xuất video theo thứ tự tập.'}
+              ? 'Duyệt bộ phim, app tự làm phụ đề Anh và xuất từng tập vào thư mục riêng.'
+              : 'Duyệt bộ, app tự làm phụ đề Thái và xuất theo thứ tự tập.'}
           </p>
         </div>
       </header>

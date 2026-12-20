@@ -252,7 +252,7 @@ export function ChannelsPage({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Kênh Douyin theo dõi</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Quét tối đa 30 bài mỗi lượt, tự động bỏ bài ảnh và lọc theo lượt thích &amp; thời lượng.
+            Mỗi lượt quét 30 bài, bỏ bài ảnh, lọc theo lượt thích và thời lượng.
           </p>
         </div>
 

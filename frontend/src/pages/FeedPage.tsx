@@ -279,8 +279,7 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
         <div>
           <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-zinc-50">Kho video</h1>
           <p className="mt-1 max-w-[62ch] text-sm text-zinc-400">
-            Mỗi video đi qua bốn bước: tải về không watermark, dịch phụ đề (Thái, hoặc Anh với video từ mục Phim), duyệt, rồi xuất. Nút chính trên thẻ là
-            bước kế tiếp.
+            Tải, dịch, duyệt, xuất. Nút chính trên mỗi thẻ là bước kế tiếp.
           </p>
         </div>
       </header>

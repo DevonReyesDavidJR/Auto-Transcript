@@ -20,6 +20,14 @@ import { DownloadBar, UPDATE_EVENT } from '../components/UpdateBanner'
 /** What the preview shows when the colour follows the original captions: a typical yellow Douyin caption. */
 const AUTO_EXAMPLE = '#F7E912'
 
+type SettingsTab = 'basic' | 'ai' | 'auto'
+
+const TABS: [SettingsTab, string][] = [
+  ['basic', 'Cơ bản'],
+  ['ai', 'AI & mô hình'],
+  ['auto', 'Tự động & xuất'],
+]
+
 export function SettingsPage() {
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [loading, setLoading] = useState(true)
@@ -29,6 +37,7 @@ export function SettingsPage() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [cookieStatus, setCookieStatus] = useState<{ ok: boolean; text: string } | null>(null)
+  const [tab, setTab] = useState<SettingsTab>('basic')
 
   useEffect(() => {
     let cancelled = false
@@ -111,14 +120,26 @@ export function SettingsPage() {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-50 sm:text-2xl">Cài đặt hệ thống</h1>
-          <p className="mt-1 text-sm text-zinc-400">
-            Nhận dạng và dịch phụ đề tiếng Thái chạy cục bộ trên máy. Giữ nguyên âm thanh gốc từ Douyin.
-          </p>
+      {/* Header: tabs and the one save button, kept in view */}
+      <div className="sticky top-0 z-20 -mx-1 flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.08] bg-panel/95 px-4 py-3 backdrop-blur">
+        <h1 className="text-lg font-semibold tracking-tight text-zinc-50">Cài đặt</h1>
+        <div className="inline-flex rounded-lg border border-white/[0.1] bg-canvas p-0.5" role="tablist" aria-label="Nhóm cài đặt">
+          {TABS.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                tab === key ? 'bg-amber-400 text-zinc-950' : 'text-zinc-300 hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
+        <div className="flex-1" />
 
         <button
           type="submit"
@@ -144,13 +165,13 @@ export function SettingsPage() {
         </div>
       )}
 
-      <ComponentsSection />
+      {tab === 'ai' && <ComponentsSection />}
 
-      {/* 1. Douyin Source */}
+      {tab === 'basic' && (
       <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">
         <div className="flex items-center gap-2">
           <Wifi className="h-4 w-4 text-amber-400" />
-          <h2 className="text-sm font-semibold text-zinc-100">1. Nguồn dữ liệu Douyin</h2>
+          <h2 className="text-sm font-semibold text-zinc-100">Kết nối Douyin</h2>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -169,40 +190,6 @@ export function SettingsPage() {
             </select>
           </div>
 
-          <div>
-            <label htmlFor="auto-scan" className="mb-1.5 block text-xs font-medium text-zinc-300">
-              Tự động quét kênh định kỳ
-            </label>
-            <select
-              id="auto-scan"
-              value={String(settings.auto_scan_interval_hours)}
-              onChange={(e) => updateField('auto_scan_interval_hours', Number(e.target.value))}
-              className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
-            >
-              <option value="0">Tắt (chỉ quét thủ công)</option>
-              <option value="1">Mỗi 1 giờ</option>
-              <option value="3">Mỗi 3 giờ</option>
-              <option value="6">Mỗi 6 giờ</option>
-              <option value="12">Mỗi 12 giờ</option>
-              <option value="24">Mỗi 24 giờ</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="flex items-center gap-2.5 text-xs font-medium text-slate-200">
-              <input
-                type="checkbox"
-                checked={settings.auto_edit}
-                onChange={(e) => updateField('auto_edit', e.target.checked)}
-                className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500"
-              />
-              <span>Tự động chuẩn bị &amp; xuất mọi video mới trong Kho Video</span>
-            </label>
-            <p className="mt-1.5 text-xs text-slate-400">
-              Chạy liên tục khi app mở, video nhiều lượt thích làm trước: chuẩn bị video kế tiếp trong lúc xuất video trước.
-              Tự tắt nếu 3 video liền lỗi (thường do Cookie hết hạn hoặc hết dung lượng). Bật cùng “Tự động quét kênh” để chạy không cần trông.
-            </p>
-          </div>
         </div>
 
         {settings.douyin_provider === 'cookie' ? (
@@ -277,9 +264,11 @@ export function SettingsPage() {
           )}
         </div>
       </section>
+      )}
 
+      {tab === 'ai' && (
       <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100"><Cpu size={16} className="text-amber-400" /> 2. Xử lý AI &amp; Dịch thuật</h2>
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-100"><Cpu size={16} className="text-amber-400" /> Nhận dạng &amp; dịch</h2>
         <div className="grid gap-4 md:grid-cols-2">
           <label className="block text-sm">
             <span className="mb-1.5 block text-xs font-medium text-zinc-300">Nhận dạng giọng Trung (ASR)</span>
@@ -394,14 +383,51 @@ export function SettingsPage() {
           </div>
         </details>
       </section>
+      )}
 
-      <VisionJudgeSection settings={settings} updateField={updateField} />
+      {tab === 'ai' && <VisionJudgeSection settings={settings} updateField={updateField} />}
 
-      {/* 3. Output Resolution & Caption Blur */}
+      {tab === 'auto' && (
       <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">
         <div className="flex items-center gap-2">
           <Sliders className="h-4 w-4 text-amber-400" />
-          <h2 className="text-sm font-semibold text-zinc-100">3. Xuất video &amp; Làm mờ tự động</h2>
+          <h2 className="text-sm font-semibold text-zinc-100">Tự động &amp; xuất video</h2>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label htmlFor="auto-scan" className="mb-1.5 block text-xs font-medium text-zinc-300">
+              Tự động quét kênh định kỳ
+            </label>
+            <select
+              id="auto-scan"
+              value={String(settings.auto_scan_interval_hours)}
+              onChange={(e) => updateField('auto_scan_interval_hours', Number(e.target.value))}
+              className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+            >
+              <option value="0">Tắt (chỉ quét thủ công)</option>
+              <option value="1">Mỗi 1 giờ</option>
+              <option value="3">Mỗi 3 giờ</option>
+              <option value="6">Mỗi 6 giờ</option>
+              <option value="12">Mỗi 12 giờ</option>
+              <option value="24">Mỗi 24 giờ</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
+            <label className="flex items-center gap-2.5 text-xs font-medium text-slate-200">
+              <input
+                type="checkbox"
+                checked={settings.auto_edit}
+                onChange={(e) => updateField('auto_edit', e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-500 focus:ring-indigo-500"
+              />
+              <span>Tự động chuẩn bị &amp; xuất mọi video mới trong Kho Video</span>
+            </label>
+            <p className="mt-1.5 text-xs text-slate-400">
+              Video nhiều lượt thích làm trước. Tự tắt nếu 3 video liền lỗi (thường do Cookie hết hạn hoặc đầy ổ đĩa).
+            </p>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
@@ -419,9 +445,6 @@ export function SettingsPage() {
               <option value="2160p">4K 2160p (Siêu nét cho YouTube)</option>
               <option value="original">Giữ nguyên gốc từ Douyin</option>
             </select>
-            <p className="mt-1.5 text-xs text-slate-400">
-              Video xuất giữ nguyên âm thanh gốc (stream copy, không lồng tiếng) và gắn phụ đề tiếng Thái HarfBuzz sắc nét.
-            </p>
           </div>
 
           <div className="space-y-3">
@@ -439,11 +462,16 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+      )}
 
-      <SubtitleSection settings={settings} updateField={updateField} />
-      <OutputFolderSection />
-      <VersionSection />
-      <LegacySection />
+      {tab === 'basic' && (
+        <>
+          <OutputFolderSection />
+          <SubtitleSection settings={settings} updateField={updateField} />
+          <VersionSection />
+          <LegacySection />
+        </>
+      )}
     </form>
   )
 }
@@ -465,7 +493,7 @@ function SubtitleSection({
     <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">
       <div className="flex items-center gap-2">
         <Type className="h-4 w-4 text-amber-400" />
-        <h2 className="text-sm font-semibold text-zinc-100">4. Phụ đề tiếng Thái</h2>
+        <h2 className="text-sm font-semibold text-zinc-100">Phụ đề</h2>
       </div>
 
       <div className="grid gap-6 sm:grid-cols-[minmax(0,13rem)_1fr]">
@@ -565,16 +593,10 @@ function SubtitleSection({
             </div>
             <p className="mt-2 text-xs leading-relaxed text-zinc-400">
               {mode === 'auto'
-                ? 'Mỗi video dùng lại màu phụ đề Trung của chính nó (khung xem trước minh hoạ chữ vàng). Video không có phụ đề gốc dùng chữ trắng.'
-                : 'Mọi video dùng màu này.'}{' '}
-              Viền đen hoặc trắng được chọn theo màu chữ để chữ luôn nổi trên hình.
+                ? 'Mỗi video lấy màu phụ đề Trung của chính nó; không có thì dùng chữ trắng.'
+                : 'Mọi video dùng màu này.'}
             </p>
           </fieldset>
-
-          <p className="text-xs leading-relaxed text-zinc-400">
-            Phụ đề Trung không có trong lời nói (tên bước, chú thích) được thay bằng tiếng Thái ngay tại chỗ cũ, cùng màu.
-            Lời nói hiện ở phía dưới, tối đa hai dòng, ngắt đúng chỗ giữa các từ.
-          </p>
         </div>
       </div>
     </section>

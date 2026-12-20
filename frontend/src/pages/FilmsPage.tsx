@@ -164,8 +164,7 @@ function SingleFilms() {
       <header>
         <h1 className="text-2xl font-semibold text-zinc-50">Phim lẻ AI</h1>
         <p className="mt-1 max-w-[70ch] text-sm text-zinc-400">
-          Tìm phim ngắn AI đang hot trên Douyin. Phim bạn chọn được đưa vào Kho video và làm phụ đề tiếng Anh như
-          mọi video khác.
+          Phim ngắn AI đang hot; phim bạn chọn vào Kho video và làm phụ đề Anh.
         </p>
       </header>
 

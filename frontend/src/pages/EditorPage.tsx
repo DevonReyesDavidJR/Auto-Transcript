@@ -484,70 +484,90 @@ export function EditorPage({
 
   return (
     <div className="space-y-5">
-      {/* Studio Top Bar */}
-      <div className="flex flex-col gap-3 rounded-xl border border-white/[0.08] bg-panel px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-center gap-3">
-          <button
-            type="button"
-            onClick={onBackToFeed}
-            aria-label="Quay lại Kho Video"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04] text-zinc-300 transition-colors hover:border-white/20 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
+      {/* Top bar: the video, where it stands, and the one action that matters. Stays in view. */}
+      <div className="sticky top-0 z-20 -mx-1 flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.08] bg-panel/95 px-4 py-3 backdrop-blur">
+        <button
+          type="button"
+          onClick={onBackToFeed}
+          aria-label="Quay lại Kho Video"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.04] text-zinc-300 transition-colors hover:border-white/20 hover:bg-white/[0.08] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </button>
 
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-[15px] font-semibold tracking-tight text-zinc-50 sm:text-base">
-                {video.title || `Douyin #${video.douyin_id}`}
-              </h1>
-              {statusMeta && (
-                <span
-                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${statusMeta.badgeClass}`}
-                >
-                  {statusMeta.label}
-                </span>
-              )}
-            </div>
-            <p className="studio-mono mt-0.5 text-[11px] text-zinc-500">
-              ID {video.douyin_id} · {formatDuration(video.duration_sec)} · {segments.length} câu thoại
-            </p>
-          </div>
-          <div className="hidden w-56 shrink-0 md:block">
-            <StageRail video={video} />
-          </div>
+        <div className="min-w-0 flex-1">
+          <input
+            key={`${video.id}-${video.th_title}`}
+            type="text"
+            lang={video.subtitle_lang}
+            maxLength={100}
+            defaultValue={video.th_title}
+            placeholder={`Tên tiếng ${lang} (để trống: tự đặt khi dịch)`}
+            onBlur={(e) => void handleTitleSave(e.target.value)}
+            aria-label={`Tên tiếng ${lang}, dùng làm tên file xuất`}
+            title={`Tên tiếng ${lang}, dùng làm tên file xuất`}
+            className="w-full truncate rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-[15px] font-semibold text-zinc-50 placeholder-zinc-500 hover:border-white/[0.1] focus-visible:border-amber-400 focus-visible:bg-canvas focus-visible:outline-none"
+          />
+          <p className="truncate px-1.5 text-[11px] text-zinc-500">
+            <span lang="zh">{video.title || `Douyin #${video.douyin_id}`}</span>
+            {' '}· {formatDuration(video.duration_sec)} · {segments.length} câu
+            {statusMeta && <> · {statusMeta.label}</>}
+          </p>
         </div>
 
-        {/* Quick Video Switcher */}
+        <div className="hidden w-52 shrink-0 lg:block">
+          <StageRail video={video} />
+        </div>
+
         {allVideos.length > 1 && (
           <select
             aria-label="Chuyển video đang biên tập"
             value={String(video.id)}
             onChange={(e) => onSelectVideo(Number(e.target.value))}
-            className="max-w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-1.5 text-xs text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none sm:max-w-[240px]"
+            className="max-w-[200px] rounded-lg border border-white/[0.1] bg-canvas px-2.5 py-1.5 text-xs text-zinc-200 focus-visible:border-amber-400 focus-visible:outline-none"
           >
             {allVideos.map((v) => (
               <option key={v.id} value={String(v.id)}>
-                {(v.th_title || v.title || v.douyin_id).slice(0, 42)} ({STATUS_META[v.status]?.label ?? v.status})
+                {(v.th_title || v.title || v.douyin_id).slice(0, 42)}
               </option>
             ))}
           </select>
         )}
-      </div>
 
-      <label className="block rounded-xl border border-white/[0.08] bg-panel px-4 py-3 text-xs text-zinc-400">
-        Tên tiếng {lang} (tự đặt khi dịch, dùng làm tên file xuất, tối đa 100 ký tự)
-        <input
-          key={`${video.id}-${video.th_title}`}
-          type="text"
-          lang="th"
-          maxLength={100}
-          defaultValue={video.th_title}
-          placeholder="Để trống, app sẽ tự đặt khi dịch hoặc xuất"
-          onBlur={(e) => void handleTitleSave(e.target.value)}
-          className="mt-1.5 w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus-visible:border-amber-400 focus-visible:outline-none"
-        />
-      </label>
+        {segmentsDirty && (
+          <button
+            type="button"
+            onClick={() => void handleSaveSegments()}
+            disabled={savingSegments}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-2 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:opacity-45"
+          >
+            {savingSegments ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" /> : <Save className="h-3.5 w-3.5" />}
+            Lưu phụ đề
+          </button>
+        )}
+
+        {video.raw_media_url ? (
+          <button
+            type="button"
+            onClick={() => void handleRender()}
+            disabled={isJobRunning || segments.length === 0}
+            className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {isJobRunning ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Film className="h-4 w-4" />}
+            Xuất video
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handlePrepare()}
+            disabled={isJobRunning}
+            className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-45"
+          >
+            <Download className="h-4 w-4" />
+            Tải &amp; dịch
+          </button>
+        )}
+      </div>
 
       {/* Banners & Job Progress */}
       {activeJob && (
@@ -661,304 +681,161 @@ export function EditorPage({
           )}
         </div>
 
-        {/* Right: Render Controls + Editable Segment Table */}
+        {/* Right: the few choices per video, then the subtitles */}
         <div className="min-w-0 space-y-4">
-          {/* Render Controls Card */}
-          <div className="rounded-xl border border-white/[0.08] bg-panel p-4">
-            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-              <div className="md:col-span-2">
-                <span className="mb-1.5 block text-xs font-medium text-zinc-300">Khung hình xuất</span>
-                <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Khung hình xuất">
-                  {([
-                    ['original', 'Giữ khung gốc', 'Phim ngang giữ 16:9, không nền mờ'],
-                    ['9:16', 'Dọc 9:16 (Shorts)', 'Đặt hình vào giữa, nền mờ trên dưới'],
-                  ] as const).map(([value, title, hint]) => {
-                    const current = video.aspect || (video.subtitle_lang === 'th' ? '9:16' : 'original')
-                    const on = current === value
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        role="radio"
-                        aria-checked={on}
-                        onClick={() => void handleAspect(value)}
-                        className={`rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
-                          on
-                            ? 'border-amber-400 bg-amber-400/10 text-zinc-100'
-                            : 'border-white/[0.1] bg-canvas text-zinc-300 hover:border-white/[0.2]'
-                        }`}
-                      >
-                        <span className="block text-sm font-medium">{title}</span>
-                        <span className="block text-[11px] text-zinc-500">{hint}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-              <div className="md:col-span-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-300">
-                    <input
-                      type="checkbox"
-                      checked={video.dub}
-                      onChange={(e) => void handleDub(e.target.checked, video.dub_voice)}
-                      className="h-4 w-4 accent-amber-400"
-                    />
-                    Lồng tiếng {lang} khi xuất video
-                  </label>
-                  {video.dub && dubVoices && (
-                    <select
-                      aria-label="Giọng lồng tiếng"
-                      value={video.dub_voice || dubVoices[video.subtitle_lang][0]?.id}
-                      onChange={(e) => void handleDub(true, e.target.value)}
-                      className="ml-auto rounded-lg border border-white/[0.1] bg-canvas px-2.5 py-1.5 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
-                    >
-                      {dubVoices[video.subtitle_lang].map((v) => (
-                        <option key={v.id} value={v.id}>{v.name}</option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-                <p className="mt-1 text-[11px] text-zinc-500">
-                  {video.dub
-                    ? 'Mỗi câu phụ đề được đọc bằng giọng Microsoft Edge (cần mạng). Tiếng Trung gốc được hạ nhỏ khi có lời lồng.'
-                    : 'Tắt: giữ nguyên âm thanh gốc, chỉ gắn phụ đề.'}
-                </p>
-              </div>
-              <div className="md:col-span-2">
-                <label htmlFor="editor-whisper" className="mb-1.5 block text-xs font-medium text-zinc-300">
-                  Model nhận dạng lời thoại tiếng Trung (ASR)
-                </label>
-                <div className="flex gap-2">
-                  <select
-                    id="editor-whisper"
-                    value={whisperModel}
-                    onChange={(e) => setWhisperModel(e.target.value)}
-                    className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
-                  >
-                    <option value="paraformer-zh">FunASR Paraformer-zh — Chuẩn tiếng Trung nhất (Alibaba, khuyên dùng)</option>
-                    <option value="sensevoice-onnx">SenseVoice ONNX (sherpa-onnx) — Siêu nhẹ &amp; nhanh cho Windows</option>
-                    <option value="large-v3">Whisper large-v3 — Hợp nhiều phương ngữ / nhạc nền lớn</option>
-                    <option value="large-v3-turbo">Whisper large-v3-turbo — Nhanh &amp; chuẩn</option>
-                    <option value="medium">Whisper medium — Cân bằng</option>
-                    <option value="small">Whisper small — Nhẹ</option>
-                    <option value="base">Whisper base — Rất nhẹ</option>
-                  </select>
-                  {video.raw_media_url && (
+          <div className="space-y-3 rounded-xl border border-white/[0.08] bg-panel p-4">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <span className="text-xs font-medium text-zinc-400">Khung hình</span>
+              <div className="inline-flex rounded-lg border border-white/[0.1] bg-canvas p-0.5" role="radiogroup" aria-label="Khung hình xuất">
+                {([
+                  ['original', 'Giữ khung gốc', 'Phim ngang giữ 16:9, không nền mờ'],
+                  ['9:16', 'Dọc 9:16', 'Đặt hình vào giữa, nền mờ trên dưới (Shorts)'],
+                ] as const).map(([value, title, hint]) => {
+                  const on = (video.aspect || (video.subtitle_lang === 'th' ? '9:16' : 'original')) === value
+                  return (
                     <button
+                      key={value}
                       type="button"
-                      onClick={() => void handlePrepare()}
-                      disabled={isJobRunning}
-                      className="shrink-0 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-2 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:opacity-45"
+                      role="radio"
+                      aria-checked={on}
+                      title={hint}
+                      onClick={() => void handleAspect(value)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                        on ? 'bg-amber-400 text-zinc-950' : 'text-zinc-300 hover:text-white'
+                      }`}
                     >
-                      {segments.length > 0 ? 'Nhận dạng & dịch lại' : 'Nhận dạng & dịch'}
+                      {title}
                     </button>
-                  )}
-                </div>
-                <p className="mt-1 text-[11px] text-zinc-500">
-                  Nhận dạng trực tiếp từ âm thanh gốc (không tách vocal). Lựa chọn này thành mặc định cho video sau.
-                </p>
+                  )
+                })}
               </div>
+            </div>
 
-              {segments.length > 0 && (
-                <div className="md:col-span-2">
-                  <label htmlFor="editor-translator" className="mb-1.5 block text-xs font-medium text-zinc-300">
-                    Bộ dịch phụ đề Trung – {lang}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={video.dub}
+                  onChange={(e) => void handleDub(e.target.checked, video.dub_voice)}
+                  className="h-4 w-4 accent-amber-400"
+                />
+                Lồng tiếng {lang}
+              </label>
+              {video.dub && dubVoices && (
+                <select
+                  aria-label="Giọng lồng tiếng"
+                  value={video.dub_voice || dubVoices[video.subtitle_lang][0]?.id}
+                  onChange={(e) => void handleDub(true, e.target.value)}
+                  className="rounded-lg border border-white/[0.1] bg-canvas px-2.5 py-1 text-xs text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+                >
+                  {dubVoices[video.subtitle_lang].map((v) => (
+                    <option key={v.id} value={v.id}>{v.name}</option>
+                  ))}
+                </select>
+              )}
+              {video.dub && (
+                <span className="text-[11px] text-zinc-500">Giọng Microsoft Edge, cần mạng. Tiếng Trung được hạ nhỏ.</span>
+              )}
+            </div>
+
+            <details className="group border-t border-white/[0.08] pt-3">
+              <summary className="cursor-pointer select-none text-xs font-medium text-zinc-400 hover:text-zinc-200">
+                Nhận dạng, dịch, độ phân giải
+              </summary>
+              <div className="mt-3 space-y-3">
+                <div>
+                  <label htmlFor="editor-whisper" className="mb-1 block text-[11px] text-zinc-500">
+                    Nhận dạng lời thoại tiếng Trung (lựa chọn này thành mặc định cho video sau)
                   </label>
                   <div className="flex gap-2">
                     <select
-                      id="editor-translator"
-                      value={translator}
-                      onChange={(e) => setTranslator(e.target.value)}
-                      className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+                      id="editor-whisper"
+                      value={whisperModel}
+                      onChange={(e) => setWhisperModel(e.target.value)}
+                      className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-canvas px-3 py-1.5 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                     >
-                      <option value="local">Hy-MT3 1.8B · MLX (chạy trên Mac, miễn phí)</option>
-                      <option value="ollama">Ollama GGUF · Qwen2.5 / Hunyuan-MT (Offline Windows &amp; Mac)</option>
-                      <option value="gemini">Google Gemini (cần API key)</option>
-                      <option value="openai">OpenAI (cần API key, trả phí)</option>
-                      <option value="google_free">Google Translate (miễn phí)</option>
+                      <option value="paraformer-zh">FunASR Paraformer-zh (chuẩn nhất)</option>
+                      <option value="sensevoice-onnx">SenseVoice ONNX (nhẹ, nhanh)</option>
+                      <option value="large-v3">Whisper large-v3 (phương ngữ, nhạc nền lớn)</option>
+                      <option value="large-v3-turbo">Whisper large-v3-turbo</option>
+                      <option value="medium">Whisper medium</option>
+                      <option value="small">Whisper small</option>
+                      <option value="base">Whisper base</option>
                     </select>
-                    <button
-                      type="button"
-                      onClick={() => void handleRetranslate()}
-                      disabled={isJobRunning}
-                      className="shrink-0 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-2 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:opacity-45"
-                    >
-                      Dịch lại phụ đề
-                    </button>
-                  </div>
-                  <p className="mt-1 text-[11px] text-zinc-500">
-                    Dịch lại trực tiếp từ lời thoại tiếng Trung bên dưới, giữ trọn ý nghĩa (không cắt ngắn).
-                  </p>
-                </div>
-              )}
-
-              <div className="md:col-span-2">
-                <label
-                  htmlFor="editor-resolution"
-                  className="mb-1.5 block text-xs font-medium text-zinc-300"
-                >
-                  Độ phân giải xuất video ({video.dub ? `Lồng tiếng ${lang}` : "Giữ nguyên âm thanh gốc"} · Sub {lang})
-                </label>
-                <select
-                  id="editor-resolution"
-                  value={outputResolution}
-                  onChange={(e) => setOutputResolution(e.target.value)}
-                  className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
-                >
-                  <option value="1080p">FHD 1080p — Nét, nhanh (Khuyên dùng)</option>
-                  <option value="2160p">4K 2160p — Siêu nét, ưu tiên codec YouTube</option>
-                  <option value="original">Giữ nguyên độ phân giải gốc Douyin</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] pt-4">
-              <div className="flex flex-wrap items-center gap-2">
-                {!video.raw_media_url && (
-                  <button
-                    type="button"
-                    onClick={handlePrepare}
-                    disabled={isJobRunning}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-45"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Tải &amp; Dịch video này</span>
-                  </button>
-                )}
-
-                {!video.raw_media_url && (
-                  <button
-                    type="button"
-                    onClick={() => void handleDownloadPreview(video.id)}
-                    disabled={downloadingPreview || isJobRunning}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 py-2 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:opacity-45"
-                  >
-                    {downloadingPreview ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
-                    ) : (
-                      <Film className="h-3.5 w-3.5" />
+                    {video.raw_media_url && (
+                      <button
+                        type="button"
+                        onClick={() => void handlePrepare()}
+                        disabled={isJobRunning}
+                        className="shrink-0 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:opacity-45"
+                      >
+                        {segments.length > 0 ? 'Nhận dạng lại' : 'Nhận dạng & dịch'}
+                      </button>
                     )}
-                    <span>Xem trước video</span>
-                  </button>
+                  </div>
+                </div>
+
+                {segments.length > 0 && (
+                  <div>
+                    <label htmlFor="editor-translator" className="mb-1 block text-[11px] text-zinc-500">
+                      Bộ dịch Trung – {lang}
+                    </label>
+                    <div className="flex gap-2">
+                      <select
+                        id="editor-translator"
+                        value={translator}
+                        onChange={(e) => setTranslator(e.target.value)}
+                        className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-canvas px-3 py-1.5 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
+                      >
+                        <option value="local">Hy-MT3 1.8B · MLX (Mac, miễn phí)</option>
+                        <option value="ollama">Ollama · Qwen2.5 / Hunyuan-MT (trên máy)</option>
+                        <option value="gemini">Google Gemini (cần API key)</option>
+                        <option value="openai">OpenAI (cần API key)</option>
+                        <option value="google_free">Google Translate (miễn phí)</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void handleRetranslate()}
+                        disabled={isJobRunning}
+                        className="shrink-0 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:opacity-45"
+                      >
+                        Dịch lại
+                      </button>
+                    </div>
+                  </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => void handleSaveSegments()}
-                  disabled={savingSegments || !segmentsDirty || segments.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 py-2 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {savingSegments ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
-                  ) : (
-                    <Save className="h-3.5 w-3.5" />
-                  )}
-                  <span>{segmentsDirty ? 'Lưu phụ đề *' : 'Đã lưu phụ đề'}</span>
-                </button>
-
-                {video.output_media_url && (
-                  <button
-                    type="button"
-                    onClick={handleOpenOutputFolder}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-3.5 py-2 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/25"
+                <div>
+                  <label htmlFor="editor-resolution" className="mb-1 block text-[11px] text-zinc-500">
+                    Độ phân giải xuất
+                  </label>
+                  <select
+                    id="editor-resolution"
+                    value={outputResolution}
+                    onChange={(e) => setOutputResolution(e.target.value)}
+                    className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-1.5 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                   >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    <span>Mở thư mục xuất</span>
-                  </button>
-                )}
+                    <option value="1080p">FHD 1080p (khuyên dùng)</option>
+                    <option value="2160p">4K 2160p</option>
+                    <option value="original">Giữ độ phân giải gốc</option>
+                  </select>
+                </div>
               </div>
-
-              <button
-                type="button"
-                onClick={() => void handleRender()}
-                disabled={isJobRunning || !video.raw_media_url || segments.length === 0}
-                className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
-              >
-                {isJobRunning ? (
-                  <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
-                ) : (
-                  <Film className="h-4 w-4" />
-                )}
-                <span>Xuất video (Sub {lang})</span>
-              </button>
-            </div>
+            </details>
           </div>
-
-          {/* Thai notes for signs and b-roll text */}
-          <section className="rounded-xl border border-white/[0.08] bg-panel">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-              <div>
-                <h2 className="text-sm font-semibold text-zinc-100">Chú thích chữ trên hình ({notes.length})</h2>
-                <p className="text-xs text-zinc-500">
-                  Chỉ lấy chữ to, giữ lâu hoặc được nhắc trong lời thoại. Để trống câu {lang} thì không hiện.
-                </p>
-              </div>
-              <div className="flex gap-2">
-                {notesDirty && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveNotes()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white/[0.1]"
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    Lưu chú thích
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleScanScreen()}
-                  disabled={isJobRunning || !video.raw_media_url}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white/[0.1] disabled:opacity-45"
-                >
-                  <ScanText className="h-3.5 w-3.5" />
-                  {video.captions === null ? 'Quét chữ trên hình' : 'Quét lại chữ trên hình'}
-                </button>
-              </div>
-            </div>
-            {notes.length > 0 && (
-              <ul className="divide-y divide-white/[0.06] border-t border-white/[0.08]">
-                {notes.map((note, i) => (
-                  <li key={`${note.start_sec}-${note.zh_text}`} className="grid items-center gap-3 px-4 py-2.5 md:grid-cols-[110px_1fr_1.35fr_auto]">
-                    <span className="studio-mono text-[11px] text-zinc-500">
-                      {formatTimestamp(note.start_sec)} – {formatTimestamp(note.end_sec)}
-                    </span>
-                    <span lang="zh" className="break-words text-sm text-zinc-300">{note.zh_text}</span>
-                    <input
-                      lang="th"
-                      value={note.th_text}
-                      onChange={(e) => changeNotes(notes.map((n, j) => (j === i ? { ...n, th_text: e.target.value } : n)))}
-                      aria-label={`Chú thích tiếng ${lang} cho ${note.zh_text}`}
-                      className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-50 focus-visible:border-amber-400 focus-visible:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => changeNotes(notes.filter((_, j) => j !== i))}
-                      aria-label={`Xoá chú thích ${note.zh_text}`}
-                      className="rounded-md p-2 text-zinc-500 hover:bg-white/[0.06] hover:text-rose-300"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
 
           {/* Subtitle Timecode Cue Sheet */}
           <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-panel">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
               <h2 className="text-sm font-semibold text-zinc-100">
-                Bảng thoại &amp; Phụ đề tiếng {lang} ({segments.length})
+                Phụ đề tiếng {lang} ({segments.length})
               </h2>
-              <span className="text-xs text-zinc-500">
-                Sửa phụ đề tiếng {lang} trực tiếp · Bấm Play để nghe lại đoạn gốc
-              </span>
+              <span className="text-xs text-zinc-500">Bấm ▶ để nghe lại câu gốc</span>
             </div>
 
             {segments.length === 0 ? (
               <div className="px-5 py-12 text-center text-sm text-zinc-500">
-                Chưa có phụ đề. Hãy nhấn &ldquo;Tải &amp; Dịch video này&rdquo; để nhận diện lời thoại tiếng Trung và dịch sang tiếng {lang}.
+                Chưa có phụ đề. Bấm &ldquo;Tải &amp; dịch&rdquo; ở trên để nghe lời thoại tiếng Trung và dịch sang tiếng {lang}.
               </div>
             ) : (
               <div className="max-h-[620px] divide-y divide-white/[0.06] overflow-y-auto">
@@ -1042,6 +919,66 @@ export function EditorPage({
               </div>
             )}
           </div>
+
+          {/* Thai notes for signs and b-roll text */}
+          <section className="rounded-xl border border-white/[0.08] bg-panel">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">Chú thích chữ trên hình ({notes.length})</h2>
+                <p className="text-xs text-zinc-500">
+                  Để trống câu {lang} thì chú thích không hiện.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                {notesDirty && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveNotes()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white/[0.1]"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Lưu chú thích
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleScanScreen()}
+                  disabled={isJobRunning || !video.raw_media_url}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white/[0.1] disabled:opacity-45"
+                >
+                  <ScanText className="h-3.5 w-3.5" />
+                  {video.captions === null ? 'Quét chữ trên hình' : 'Quét lại chữ trên hình'}
+                </button>
+              </div>
+            </div>
+            {notes.length > 0 && (
+              <ul className="divide-y divide-white/[0.06] border-t border-white/[0.08]">
+                {notes.map((note, i) => (
+                  <li key={`${note.start_sec}-${note.zh_text}`} className="grid items-center gap-3 px-4 py-2.5 md:grid-cols-[110px_1fr_1.35fr_auto]">
+                    <span className="studio-mono text-[11px] text-zinc-500">
+                      {formatTimestamp(note.start_sec)} – {formatTimestamp(note.end_sec)}
+                    </span>
+                    <span lang="zh" className="break-words text-sm text-zinc-300">{note.zh_text}</span>
+                    <input
+                      lang="th"
+                      value={note.th_text}
+                      onChange={(e) => changeNotes(notes.map((n, j) => (j === i ? { ...n, th_text: e.target.value } : n)))}
+                      aria-label={`Chú thích tiếng ${lang} cho ${note.zh_text}`}
+                      className="w-full rounded-lg border border-white/[0.1] bg-canvas px-3 py-2 text-sm text-zinc-50 focus-visible:border-amber-400 focus-visible:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => changeNotes(notes.filter((_, j) => j !== i))}
+                      aria-label={`Xoá chú thích ${note.zh_text}`}
+                      className="rounded-md p-2 text-zinc-500 hover:bg-white/[0.06] hover:text-rose-300"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
         </div>
       </div>
     </div>
