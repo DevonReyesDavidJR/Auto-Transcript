@@ -6,6 +6,7 @@ import httpx
 
 from backend.models import Segment
 from backend.providers.ai.base import TranslationProvider
+from backend.providers.ai.free_backups import translate_lines
 
 _GOOGLE_GTX_URL = "https://translate.googleapis.com/translate_a/single"
 _GOOGLE_MAX_CHUNK_CHARS = 3200
@@ -97,6 +98,22 @@ def _build_llm_payload(segments: list[Segment]) -> str:
         for seg in segments
     ]
     return json.dumps(items, ensure_ascii=False)
+
+
+_CONTEXT_LINES = 3
+
+
+def llm_user_content(segments: list[Segment], context: list[Segment] | tuple = ()) -> str:
+    """The segments to translate, after the lines just before them with their translations, so a sentence
+    cut across two batches reads on (the Zestly extension sends its translator the last three lines too)."""
+    payload = _build_llm_payload(segments)
+    if not context:
+        return payload
+    earlier = json.dumps([{"zh_text": s.zh_text, "th_text": s.th_text} for s in context], ensure_ascii=False)
+    return (
+        "Lines just before these, already translated, for context only: do not translate or return them.\n"
+        f"{earlier}\n\nSegments:\n{payload}"
+    )
 
 
 _NOT_TEXT = re.compile(r"[\s\W_]+", re.UNICODE)
@@ -202,10 +219,24 @@ def _translate_chunk_text(text: str, sleep_fn=time.sleep, lang: str = "th") -> s
 
 
 class FreeGoogleTranslator(TranslationProvider):
+    """Google Translate, then Microsoft, Yandex and MyMemory in turn when Google refuses (no key needed)."""
+
     def __init__(self, lang: str = "th") -> None:
         self.lang = lang
 
     def translate_segments(self, segments: list[Segment]) -> list[Segment]:
+        try:
+            return self._google(segments)
+        except Exception as google_failed:
+            todo = [i for i, seg in enumerate(segments) if seg.zh_text.strip()]
+            try:
+                answers = translate_lines([re.sub(r"\s+", " ", segments[i].zh_text).strip() for i in todo], self.lang)
+            except Exception:
+                raise google_failed from None
+            by_pos = dict(zip(todo, answers, strict=True))
+            return [seg.model_copy(update={"th_text": by_pos.get(i, "")}) for i, seg in enumerate(segments)]
+
+    def _google(self, segments: list[Segment]) -> list[Segment]:
         if not segments:
             return []
 
@@ -262,15 +293,18 @@ def _translate_in_llm_batches(
     call_batch,
     batch_size: int = _LLM_BATCH_SIZE,
     lang: str = "th",
+    with_context: bool = False,
 ) -> list[Segment]:
-    """Translate long segment lists in fixed-size batches so 30-60 min videos never hit output token limits."""
+    """Translate long segment lists in fixed-size batches so 30-60 min videos never hit output token limits.
+
+    with_context: call_batch(batch, context) gets the last _CONTEXT_LINES translated lines before the batch."""
     results: list[Segment] = []
     for start in range(0, len(segments), batch_size):
         batch = segments[start : start + batch_size]
         last_exc: Exception | None = None
         for _attempt in range(2):
             try:
-                raw_text = call_batch(batch)
+                raw_text = call_batch(batch, results[-_CONTEXT_LINES:]) if with_context else call_batch(batch)
                 results.extend(_parse_llm_translations(raw_text, batch))
                 last_exc = None
                 break
@@ -329,12 +363,13 @@ class GeminiTranslator(TranslationProvider):
 
         client = genai.Client(api_key=self.api_key)
 
-        def _call(batch: list[Segment]) -> str:
-            prompt = f"{llm_prompt(self.lang)}\n\nSegments:\n{_build_llm_payload(batch)}"
+        def _call(batch: list[Segment], context: list[Segment] | tuple = ()) -> str:
+            body = llm_user_content(batch, context)
+            prompt = f"{llm_prompt(self.lang)}\n\n" + (body if context else f"Segments:\n{body}")
             response = client.models.generate_content(model=self.model, contents=prompt)
             return response.text or ""
 
-        return _translate_in_llm_batches(segments, _call, lang=self.lang)
+        return _translate_in_llm_batches(segments, _call, lang=self.lang, with_context=True)
 
 
 class OpenAITranslator(TranslationProvider):
@@ -350,17 +385,17 @@ class OpenAITranslator(TranslationProvider):
 
         client = OpenAI(api_key=self.api_key)
 
-        def _call(batch: list[Segment]) -> str:
+        def _call(batch: list[Segment], context: list[Segment] | tuple = ()) -> str:
             response = client.chat.completions.create(
                 model=self.model,
                 messages=[
                     {"role": "system", "content": llm_prompt(self.lang)},
-                    {"role": "user", "content": _build_llm_payload(batch)},
+                    {"role": "user", "content": llm_user_content(batch, context)},
                 ],
             )
             return response.choices[0].message.content or ""
 
-        return _translate_in_llm_batches(segments, _call, lang=self.lang)
+        return _translate_in_llm_batches(segments, _call, lang=self.lang, with_context=True)
 
 
 class OllamaTranslator(TranslationProvider):

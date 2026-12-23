@@ -384,6 +384,16 @@ def test_cues_use_the_spoken_time_of_each_character():
         (0.0, 1.2, "南昌盖饭。"), (3.0, 4.4, "二、浙江面条。"), (6.0, 7.2, "鱼生饭"), (9.0, 10.2, "烤面包")]
 
 
+def test_a_natural_breath_starts_a_new_line_but_a_word_gap_does_not():
+    # 你今天去哪里了 | 300 ms breath | 我一直在等你: two lines. Gaps of 50-200 ms between words keep a line whole.
+    units = [(i * 0.25, i * 0.25 + 0.2) for i in range(7)]  # 50 ms between characters
+    units += [(2.05 + i * 0.25, 2.05 + i * 0.25 + 0.2) for i in range(6)]  # after a 300 ms breath
+    cues = _cues("你今天去哪里了我一直在等你", units)
+    assert [t for _, _, t in cues] == ["你今天去哪里了", "我一直在等你"]
+    units = [(i * 0.4, i * 0.4 + 0.2) for i in range(13)]  # 200 ms between every character
+    assert [t for _, _, t in _cues("你今天去哪里了我一直在等你", units)] == ["你今天去哪里了我一直在等你"]
+
+
 def test_cues_never_overlap_and_stay_short_enough_to_read():
     cues = _cues("这样一家在当地经营五十多年的屋台老店究竟是如何运转的呢看到吧，好", None)
     assert all(len(t) <= 28 for _, _, t in cues)
@@ -423,3 +433,30 @@ def test_funasr_model_dir_reports_both_failures():
         pytest.raises(RuntimeError, match="ct-punc.*hf down.*ms down"),
     ):
         _funasr_model_dir("ct-punc")
+
+
+def test_each_batch_after_the_first_carries_the_last_three_translated_lines():
+    from backend.providers.ai.translate import _translate_in_llm_batches
+
+    segs = [Segment(index=i, start_sec=i, end_sec=i + 1, zh_text=f"第{i}句") for i in range(7)]
+    contexts = []
+
+    def call(batch, context=()):
+        contexts.append([(s.index, s.th_text) for s in context])
+        return json.dumps([{"index": s.index, "th_text": f"line {s.index}"} for s in batch])
+
+    result = _translate_in_llm_batches(segs, call, batch_size=3, lang="en", with_context=True)
+    assert [s.th_text for s in result] == [f"line {i}" for i in range(7)]
+    assert contexts == [[], [(0, "line 0"), (1, "line 1"), (2, "line 2")],
+                        [(3, "line 3"), (4, "line 4"), (5, "line 5")]]
+
+
+def test_the_context_lines_go_before_the_segments_marked_as_not_to_translate():
+    from backend.providers.ai.translate import _build_llm_payload, llm_user_content
+
+    seg = Segment(index=5, start_sec=5, end_sec=6, zh_text="会出现在这里")
+    before = Segment(index=4, start_sec=4, end_sec=5, zh_text="那你为什么", th_text="Then why")
+    assert llm_user_content([seg]) == _build_llm_payload([seg])
+    text = llm_user_content([seg], [before])
+    assert text.index("Then why") < text.index("会出现在这里")
+    assert "do not translate" in text.lower() and text.endswith(_build_llm_payload([seg]))

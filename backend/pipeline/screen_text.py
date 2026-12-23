@@ -360,6 +360,39 @@ def caption_segments(tracks: list[dict], every: float, segments: list[Segment]) 
                     zh_text=t["best"]["text"]) for i, (first, last, t) in enumerate(lines)]
 
 
+_ENDS_SENTENCE = re.compile(r"[。？！…?!]$")
+# Words a Chinese line does not end on when the sentence goes on into the next subtitle.
+_CONTINUES = re.compile(r"(?:但|但是|可是|而且|还有|所以|因为|如果|虽然|然后|就是|的话|和|跟|与|把|被|给|对|在|让|叫|是|的|，|,|、)$")
+_FRAGMENT_HAN = 6  # a subtitle this short is usually half a sentence
+_JOINED_HAN = 18  # one line on screen
+_JOINED_SEC = 7.5
+_JOIN_GAP = 0.5
+
+
+def join_fragments(segments: list[Segment]) -> list[Segment]:
+    """Subtitles that are one sentence cut in two, as one line over both, so it is translated as a sentence.
+
+    Two subtitles join when they follow within _JOIN_GAP, the first does not end a sentence, one of them is
+    short (a short second one that ends a sentence is one of its own) or the first ends on a word
+    that goes on, and together they fit one line (_JOINED_HAN characters,
+    _JOINED_SEC). The same rules as the Zestly extension uses for cut-up captions, for Chinese without
+    punctuation."""
+    out: list[Segment] = []
+    for seg in segments:
+        prev = out[-1] if out else None
+        if prev is not None:
+            text = prev.zh_text.strip()
+            a, b = len(_HAN.findall(text)), len(_HAN.findall(seg.zh_text))
+            if (seg.start_sec - prev.end_sec <= _JOIN_GAP and not _ENDS_SENTENCE.search(text)
+                    and (a <= _FRAGMENT_HAN or _CONTINUES.search(text)
+                         or (b <= _FRAGMENT_HAN and not _ENDS_SENTENCE.search(seg.zh_text.strip())))
+                    and a + b <= _JOINED_HAN and seg.end_sec - prev.start_sec <= _JOINED_SEC):
+                out[-1] = prev.model_copy(update={"end_sec": seg.end_sec, "zh_text": text + seg.zh_text.strip()})
+                continue
+        out.append(seg.model_copy(update={"index": len(out)}))
+    return out
+
+
 def read_screen(
     video: Path, segments: list[Segment], judge: "VisionJudge | None" = None
 ) -> tuple[list[CaptionBox], list[ScreenNote], list[Segment]]:
@@ -371,7 +404,7 @@ def read_screen(
         paths = sample_frames(video, Path(tmp), every)
         frames = read_frames(paths)
         tracks = text_tracks(frames, every)
-        subtitles = caption_segments(tracks, every, segments)
+        subtitles = join_fragments(caption_segments(tracks, every, segments))
         said = subtitles or segments
         # A subtitle of what is said is already decided (blurred, no Thai note): only other text needs the model.
         unsure = [i for i, t in enumerate(tracks) if not _is_spoken(t, every, said)]

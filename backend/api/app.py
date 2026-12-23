@@ -773,6 +773,21 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         _show_folder(target, select=has_file)
         return {"opened": True, "path": str(target)}
 
+    @app.post("/api/videos/{video_id}/srt")
+    def save_srt(video_id: int) -> dict[str, Any]:
+        """Write the subtitles as an .SRT file and show it in Explorer/Finder."""
+        if db.get_video(video_id) is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        try:
+            target = orchestrator.save_srt(video_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            _show_folder(target, select=True)
+        except Exception:
+            pass  # the file is written: not being able to show it is no failure
+        return {"path": str(target)}
+
     # --- Jobs ---
 
     @app.get("/api/jobs/{job_id}", response_model=JobState)

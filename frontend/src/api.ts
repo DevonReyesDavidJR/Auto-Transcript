@@ -76,6 +76,10 @@ export interface AppSettings {
   subtitle_scale: number
   /** "auto" = the original caption's colour, else "#RRGGBB". */
   subtitle_color: string
+  /** Darkness of the frosted card behind the subtitle, in percent; 0 = no card. */
+  subtitle_glass: number
+  /** How much the card blurs the picture behind it, in px. */
+  subtitle_glass_blur: number
   auto_scan_interval_hours: number
   auto_edit: boolean
   /** Ask a local vision model (Ollama) what each on-screen text is. */
@@ -445,6 +449,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  saveSrt: (videoId: number) =>
+    request<{ path: string }>(`/api/videos/${videoId}/srt`, { method: 'POST' }),
+
   openOutputFolder: (videoId: number) =>
     request<{ opened: boolean; path: string }>(`/api/videos/${videoId}/open-output-folder`, {
       method: 'POST',

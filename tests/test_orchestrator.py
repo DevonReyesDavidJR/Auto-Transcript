@@ -199,7 +199,10 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
     assert video.output_path is not None and Path(video.output_path).is_file()
     assert video.overflow_segment_ids == []
 
-    assert [f.name for f in paths.outputs_dir.iterdir()] == ["999_thai.mp4"]  # the final video alone
+    # The final video and its subtitles, nothing left over from the work.
+    assert sorted(f.name for f in paths.outputs_dir.iterdir()) == ["999_thai.mp4", "999_thai.srt"]
+    assert (paths.outputs_dir / "999_thai.srt").read_text(encoding="utf-8") == (
+        "1\n00:00:00,000 --> 00:00:02,500\nสวัสดี\n\n2\n00:00:02,500 --> 00:00:05,000\nขอบคุณ\n")
 
     assert len(render_calls) == 1 and render_calls[0]["vertical"] is True  # a Thai Short
     # Overlapping end_sec (2.8) is clamped to next segment start_sec (2.5)
@@ -560,3 +563,34 @@ def test_prepare_keeps_the_speech_when_the_picture_cannot_be_read(tmp_path: Path
     PipelineOrchestrator(db, paths).prepare_video(vid_id, job_id)
     assert db.get_job(job_id).status == "completed", db.get_job(job_id).error
     assert [s.zh_text for s in db.get_segments(vid_id)] == ["我叫林雨"]
+
+
+def test_render_puts_a_frosted_card_behind_each_subtitle_when_asked(tmp_path: Path, monkeypatch):
+    import backend.pipeline.orchestrator as orchestrator
+    paths, db, vid_id = _setup_db_and_video(tmp_path, duration_sec=6.0)
+    raw = paths.raw_dir / "999.mp4"
+    raw.write_bytes(b"fake")
+    db.update_video_status(vid_id, "review_ready", raw_path=str(raw))
+    db.replace_segments(vid_id, [Segment(index=0, start_sec=0.0, end_sec=2.0, zh_text="你好", th_text="สวัสดี")])
+    db.save_settings(db.get_settings().model_copy(update={"subtitle_glass": 64, "subtitle_glass_blur": 28}))
+
+    def _png(text, output_path, frame_width, font_path, font_size=48, color=None):
+        from PIL import Image
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGBA", (200, 60), (255, 255, 255, 255)).save(output_path)
+        return output_path
+
+    seen = {}
+
+    def _render(**kwargs):
+        seen.update(kwargs)
+        kwargs["output_mp4"].write_bytes(b"mp4")
+        return kwargs["output_mp4"]
+
+    monkeypatch.setattr(orchestrator, "render_subtitle_png", _png)
+    monkeypatch.setattr(orchestrator, "render_shorts_video", _render)
+    job_id = db.create_job(vid_id, "render")
+    PipelineOrchestrator(db, paths).render_video(vid_id, job_id)
+    assert db.get_job(job_id).status == "completed", db.get_job(job_id).error
+    (mask, start, end), = seen["glass_masks"]
+    assert (start, end, seen["glass_blur"]) == (0.0, 2.0, 28) and mask.is_file()

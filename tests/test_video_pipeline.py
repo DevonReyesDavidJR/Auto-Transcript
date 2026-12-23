@@ -405,3 +405,38 @@ def test_a_dubbed_export_lowers_the_original_while_a_line_is_read(tmp_path: Path
     out = render_shorts_video(raw_video=raw_vid, segments=[], subtitle_pngs=[], output_mp4=tmp_path / "dub.mp4",
                               vertical=False, dub_track=silent, duck_ranges=[(0.8, 1.6)])
     assert _loudness(out, 0.1, 0.7) - _loudness(out, 0.9, 1.5) > 12
+
+
+def test_glass_card_darkens_and_blurs_only_the_picture_behind_the_subtitle(tmp_path: Path):
+    import numpy as np
+
+    from backend.pipeline.subtitles import glass_card
+
+    raw_vid = _make_test_media(tmp_path)
+    sub_png = tmp_path / "sub0.png"
+    render_subtitle_png("ทดสอบ", sub_png, frame_width=540, font_path=resolve_thai_font(), font_size=32,
+                        color="#FFFFFF")
+    mask = glass_card(sub_png, tmp_path / "glass0.png", opacity=60, font_size=32)
+    with Image.open(sub_png) as card, Image.open(mask) as shape:
+        assert card.size == shape.size
+        cw, ch = card.size
+        assert card.getpixel((cw // 2, 3))[3] == round(60 * 2.55)  # the card's own darkness at its top edge
+        assert shape.getpixel((cw // 2, ch // 2)) == (255, 255, 255, 255) and shape.getpixel((0, 0))[3] < 255
+
+    def frame(out: Path, **glass) -> np.ndarray:
+        render_shorts_video(raw_video=raw_vid, segments=[], subtitle_pngs=[(sub_png, 0.0, 2.0)],
+                            output_mp4=out, vertical=False, sub_y_pct=0.7, **glass)
+        still = tmp_path / f"{out.stem}.png"
+        subprocess.run(["ffmpeg", "-y", "-ss", "1", "-i", str(out), "-frames:v", "1", str(still)],
+                       check=True, capture_output=True)
+        return np.asarray(Image.open(still).convert("L"), dtype=np.float32)
+
+    plain = frame(tmp_path / "plain.mp4")
+    frosted = frame(tmp_path / "frosted.mp4", glass_masks=[(mask, 0.0, 2.0)], glass_blur=40)
+    bottom, left = round(960 * 0.7), (540 - cw) // 2
+    # A strip of the card's padding, above the text: the picture there is blurred under the card.
+    pad = (slice(bottom - ch + 3, bottom - ch + 9), slice(left + 20, left + cw - 20))
+    # The sharp stripe edge behind it is spread out: no big jump from one pixel to the next.
+    assert np.abs(np.diff(frosted[pad], axis=1)).max() < 0.25 * np.abs(np.diff(plain[pad], axis=1)).max()
+    # Away from the card nothing changes.
+    assert np.abs(frosted[:300] - plain[:300]).mean() < 2.0

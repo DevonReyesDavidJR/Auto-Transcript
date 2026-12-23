@@ -19,8 +19,12 @@ import numpy as np
 from backend.models import Segment
 
 SAMPLE_RATE = 24_000
-# Past about 1.3x a voice sounds hurried; a line still too long after that is cut at the next line.
-MAX_SPEED = 1.3
+# Edge voices read slowly for subtitles: every line is read a little faster (BASE_SPEED), a long one faster
+# still to end SLOT_MARGIN before the next line, never past MAX_SPEED; what is left after that is cut.
+# The numbers are the ones the Zestly browser extension reads its dubbing at.
+BASE_SPEED = 1.18
+MAX_SPEED = 1.52
+SLOT_MARGIN = 0.08
 # The original sound under a dubbed line: 0.15 is about -16 dB, the Chinese voice a murmur under it.
 DUCK_VOLUME = 0.15
 # Pauses shorter than this between dubbed lines keep the original down: pumping up and down is worse.
@@ -89,10 +93,11 @@ def _duration(path: Path) -> float:
 
 
 def speed_for(clip_sec: float, slot_sec: float) -> float:
-    """How much to speed a clip up to fit its slot: never slower, never past MAX_SPEED."""
-    if slot_sec <= 0 or clip_sec <= slot_sec:
-        return 1.0
-    return min(clip_sec / slot_sec, MAX_SPEED)
+    """How fast to read a clip: BASE_SPEED, or as fast as it takes to end SLOT_MARGIN before its slot ends,
+    never past MAX_SPEED."""
+    room = max(0.55, slot_sec - SLOT_MARGIN)
+    speed = BASE_SPEED if slot_sec <= 0 or clip_sec <= 0 else max(BASE_SPEED, clip_sec / room)
+    return round(min(MAX_SPEED, speed), 2)
 
 
 def build_dub_track(
@@ -105,7 +110,7 @@ def build_dub_track(
 ) -> tuple[Path, list[tuple[float, float]]]:
     """A WAV as long as the video with each translated line read at its time, and when voice is heard.
 
-    Each line gets the time up to the next line's start; a longer reading is sped up (MAX_SPEED at most)
+    Each line gets the time up to the next line's start; it is read at speed_for (MAX_SPEED at most)
     and then cut there, so two lines never talk over each other."""
     work_dir.mkdir(parents=True, exist_ok=True)
     lines = sorted((s for s in segments if s.th_text.strip()), key=lambda s: s.start_sec)
@@ -145,9 +150,14 @@ def merge_ranges(ranges: list[tuple[float, float]], gap: float = _MERGE_GAP) -> 
     return merged
 
 
-def duck_filter(ranges: list[tuple[float, float]], volume: float = DUCK_VOLUME) -> str:
-    """An FFmpeg volume filter that lowers the original sound while a dubbed line is heard."""
+DUCK_FADE_SEC = 0.3
+
+
+def duck_filter(ranges: list[tuple[float, float]], volume: float = DUCK_VOLUME, fade: float = DUCK_FADE_SEC) -> str:
+    """An FFmpeg volume filter that lowers the original sound while a dubbed line is heard: it slides down
+    over the fade before the line and back up over the fade after it, instead of dropping at once."""
     if not ranges:
         return "anull"
-    spans = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in ranges)
-    return f"volume='if({spans},{volume},1)':eval=frame"
+    # Each line's share of the dip: 0 outside, rising to 1 over the fade before it, falling after it.
+    dips = "+".join(f"clip((t-{a - fade:.3f})/{fade},0,1)*clip(({b + fade:.3f}-t)/{fade},0,1)" for a, b in ranges)
+    return f"volume='1-{1 - volume:.3f}*min(1,{dips})':eval=frame"
