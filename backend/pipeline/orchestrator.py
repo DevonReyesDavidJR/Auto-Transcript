@@ -24,6 +24,7 @@ from backend.pipeline.subtitles import (
     SubtitlePainter,
 )
 from backend.pipeline.vision_judge import VisionJudge
+from backend.pipeline.srt import to_srt
 from backend.pipeline.thermal import wait_until_cool
 from backend.pipeline.work_queue import WorkQueue
 from backend.pipeline.dub import build_dub_track, voice_for
@@ -171,6 +172,23 @@ class PipelineOrchestrator:
         if target.exists() and str(target) != video.output_path:
             return f"{stem} {video.douyin_id}"
         return stem
+
+    def save_srt(self, video_id: int) -> Path:
+        """The video's subtitles as an .SRT file: beside its exported video, else in the export folder
+        under the name the export will take."""
+        video = self.db.get_video(video_id)
+        if video is None:
+            raise FileNotFoundError("Không tìm thấy video.")
+        text = to_srt(self.db.get_segments(video_id))
+        if not text:
+            raise ValueError("Chưa có câu nào đã dịch để lưu thành .SRT.")
+        if video.output_path and Path(video.output_path).exists():
+            target = Path(video.output_path).with_suffix(".srt")
+        else:
+            target = self._export_folder(video, self.db.get_settings()) / f"{self._output_stem(video_id)}.srt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        return target
 
     def _translator(self, settings: AppSettings, lang: str = "th"):
         """Thai keeps the one-argument call it always made; English asks for an English target."""
@@ -619,6 +637,9 @@ class PipelineOrchestrator:
                 blur_masks=compose_blur_masks(captions, frame_width, frame_height, subs_dir),
             )
             watch.lap("dựng video")
+            if not automatic and spoken:
+                # The subtitles beside the video, for YouTube or TikTok captions.
+                output_mp4.with_suffix(".srt").write_text(to_srt(spoken), encoding="utf-8")
 
             self.db.update_video_status(
                 video_id,

@@ -199,7 +199,10 @@ def test_render_video_happy_path(tmp_path: Path, monkeypatch):
     assert video.output_path is not None and Path(video.output_path).is_file()
     assert video.overflow_segment_ids == []
 
-    assert [f.name for f in paths.outputs_dir.iterdir()] == ["999_thai.mp4"]  # the final video alone
+    # The final video and its subtitles, nothing left over from the work.
+    assert sorted(f.name for f in paths.outputs_dir.iterdir()) == ["999_thai.mp4", "999_thai.srt"]
+    assert (paths.outputs_dir / "999_thai.srt").read_text(encoding="utf-8") == (
+        "1\n00:00:00,000 --> 00:00:02,500\nสวัสดี\n\n2\n00:00:02,500 --> 00:00:05,000\nขอบคุณ\n")
 
     assert len(render_calls) == 1 and render_calls[0]["vertical"] is True  # a Thai Short
     # Overlapping end_sec (2.8) is clamped to next segment start_sec (2.5)

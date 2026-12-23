@@ -298,7 +298,7 @@ export function SettingsPage() {
               <option value="ollama">Ollama GGUF · Qwen2.5 / Hunyuan-MT (Offline Windows &amp; Mac)</option>
               <option value="gemini">Google Gemini (dịch ngữ cảnh tự nhiên — khuyên dùng)</option>
               <option value="openai">OpenAI GPT-4o-mini (trả phí)</option>
-              <option value="google_free">Google Translate (miễn phí, dịch sát chữ)</option>
+              <option value="google_free">Google Translate (miễn phí, dịch sát chữ; lỗi thì tự chuyển Microsoft, Yandex, MyMemory)</option>
             </select>
           </label>
         </div>

@@ -6,6 +6,7 @@ import httpx
 
 from backend.models import Segment
 from backend.providers.ai.base import TranslationProvider
+from backend.providers.ai.free_backups import translate_lines
 
 _GOOGLE_GTX_URL = "https://translate.googleapis.com/translate_a/single"
 _GOOGLE_MAX_CHUNK_CHARS = 3200
@@ -202,10 +203,24 @@ def _translate_chunk_text(text: str, sleep_fn=time.sleep, lang: str = "th") -> s
 
 
 class FreeGoogleTranslator(TranslationProvider):
+    """Google Translate, then Microsoft, Yandex and MyMemory in turn when Google refuses (no key needed)."""
+
     def __init__(self, lang: str = "th") -> None:
         self.lang = lang
 
     def translate_segments(self, segments: list[Segment]) -> list[Segment]:
+        try:
+            return self._google(segments)
+        except Exception as google_failed:
+            todo = [i for i, seg in enumerate(segments) if seg.zh_text.strip()]
+            try:
+                answers = translate_lines([re.sub(r"\s+", " ", segments[i].zh_text).strip() for i in todo], self.lang)
+            except Exception:
+                raise google_failed from None
+            by_pos = dict(zip(todo, answers, strict=True))
+            return [seg.model_copy(update={"th_text": by_pos.get(i, "")}) for i, seg in enumerate(segments)]
+
+    def _google(self, segments: list[Segment]) -> list[Segment]:
         if not segments:
             return []
 

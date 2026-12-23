@@ -445,6 +445,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  saveSrt: (videoId: number) =>
+    request<{ path: string }>(`/api/videos/${videoId}/srt`, { method: 'POST' }),
+
   openOutputFolder: (videoId: number) =>
     request<{ opened: boolean; path: string }>(`/api/videos/${videoId}/open-output-folder`, {
       method: 'POST',

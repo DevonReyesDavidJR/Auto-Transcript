@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   Download,
+  FileText,
   Film,
   FolderOpen,
   Loader2,
@@ -433,6 +434,17 @@ export function EditorPage({
     }
   }
 
+  async function handleSaveSrt() {
+    if (!video) return
+    if (segmentsDirty && !(await handleSaveSegments())) return
+    try {
+      const res = await api.saveSrt(video.id)
+      setNotice(`Đã lưu phụ đề .SRT: ${res.path}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không lưu được file .SRT.')
+    }
+  }
+
   async function handleOpenOutputFolder() {
     if (!video) return
     try {
@@ -543,6 +555,19 @@ export function EditorPage({
           >
             {savingSegments ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" /> : <Save className="h-3.5 w-3.5" />}
             Lưu phụ đề
+          </button>
+        )}
+
+        {segments.some((s) => s.th_text.trim()) && (
+          <button
+            type="button"
+            onClick={() => void handleSaveSrt()}
+            disabled={savingSegments}
+            title="Lưu phụ đề thành file .SRT để đăng kèm lên YouTube/TikTok hoặc sửa ở phần mềm khác"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-2 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/[0.1] disabled:opacity-45"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            Lưu .SRT
           </button>
         )}
 
