@@ -41,6 +41,7 @@ VOICES: dict[str, list[tuple[str, str]]] = {
         ("en-GB-RyanNeural", "Ryan (nam, Anh)"),
         ("en-GB-SoniaNeural", "Sonia (nữ, Anh)"),
     ],
+    "vi": [("vi-VN-HoaiMyNeural", "Hoài My (nữ)"), ("vi-VN-NamMinhNeural", "Nam Minh (nam)")],
 }
 
 

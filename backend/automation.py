@@ -162,7 +162,8 @@ class Studio:
             raise ValueError("Mã video Douyin không hợp lệ.")
         taken = self.db.video_lang(video_key)
         if taken is not None and taken != self.lang:
-            raise ValueError(_TAKEN_THAI if taken == "th" else "Đã có trong Phim (tiếng Anh).")
+            raise ValueError({"th": _TAKEN_THAI, "vi": "Đã có trong Kho video, phụ đề tiếng Việt."}.get(
+                taken, "Đã có trong Phim (tiếng Anh)."))
 
     def _output(self, video_key):
         return self.paths.outputs_dir / f"{video_key}_{'thai' if self.lang == 'th' else 'en'}.mp4"

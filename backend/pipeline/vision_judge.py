@@ -62,9 +62,14 @@ Each numbered rectangle marks text that OCR found. For every number, answer:
 Answer with a JSON array, one object per number."""
 
 
+PROMPT_VI = PROMPT_EN.replace("Chinese AI short film", "Chinese short video").replace(
+    "subtitled in English", "subtitled in Vietnamese").replace("English-speaking viewer", "Vietnamese viewer").replace(
+    "if English written", "if Vietnamese written")
+
+
 def prompt_for(lang: str = "th") -> str:
-    """The judge's instructions for the subtitle language: Thai cooking clips, or English films."""
-    return PROMPT_EN if lang == "en" else PROMPT
+    """The judge's instructions for the subtitle language: Thai cooking clips, English films, Vietnamese."""
+    return {"en": PROMPT_EN, "vi": PROMPT_VI}.get(lang, PROMPT)
 
 
 @dataclass

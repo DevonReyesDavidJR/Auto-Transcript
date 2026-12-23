@@ -120,7 +120,7 @@ class Video(BaseModel):
     blur_box: BlurBox = Field(default_factory=BlurBox)
     # Off when the soundtrack is only music: the song's lyrics are not the video's words.
     speech_subtitles: bool = True
-    subtitle_lang: Literal["th", "en"] = "th"  # Phim films are English; everything else Thai
+    subtitle_lang: Literal["th", "en", "vi"] = "th"  # Phim films are English; others Thai unless switched
     # Export frame: "9:16" fills to a Short, "original" keeps the source's frame, "" follows the language
     # (Thai Shorts 9:16, English films their own frame).
     aspect: Literal["", "9:16", "original"] = ""

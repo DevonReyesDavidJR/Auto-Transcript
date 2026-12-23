@@ -156,7 +156,7 @@ class Database:
                 ("notes_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("captions_json", "TEXT"),
                 ("speech_subtitles", "INTEGER NOT NULL DEFAULT 1"),
-                ("subtitle_lang", "TEXT NOT NULL DEFAULT 'th'"),  # "th" or "en"; never changes after insert
+                ("subtitle_lang", "TEXT NOT NULL DEFAULT 'th'"),  # "th", "en" or "vi"; series episodes keep theirs
                 ("aspect", "TEXT NOT NULL DEFAULT ''"),  # "", "9:16" or "original"
                 ("dub", "INTEGER NOT NULL DEFAULT 0"),
                 ("dub_voice", "TEXT NOT NULL DEFAULT ''"),
@@ -301,6 +301,20 @@ class Database:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
+
+    def set_subtitle_lang(self, video_id: int, lang: str) -> None:
+        """Switch a video's subtitle language; its title, in the old language, is cleared."""
+        with self._connect() as conn:
+            conn.execute("UPDATE videos SET subtitle_lang = ?, th_title = '', updated_at = ? WHERE id = ?",
+                         (lang, _utc_now(), video_id))
+
+    def in_series(self, douyin_id: str) -> bool:
+        """Whether the video is an episode of a series (Series or Phim bộ), whose language it keeps."""
+        with self._connect() as conn:
+            try:
+                return conn.execute("SELECT 1 FROM episodes WHERE douyin_id = ? LIMIT 1", (douyin_id,)).fetchone() is not None
+            except sqlite3.OperationalError:
+                return False  # no series made yet: the table does not exist
 
     def video_lang(self, douyin_id: str) -> str | None:
         """The subtitle language of a video already in the library, deleted or not; None if never added."""
