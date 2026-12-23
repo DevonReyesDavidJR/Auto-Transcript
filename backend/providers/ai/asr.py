@@ -111,7 +111,8 @@ def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | N
 
 _MAX_CUE_CHARS = 20  # short lines are joined up to this length
 _MAX_CLAUSE_CHARS = 28  # one unbroken clause may run longer, since cutting it can split a word
-_PAUSE_SEC = 0.6  # a silence this long always starts a new subtitle
+_PAUSE_SEC = 0.28  # a natural breath between phrases starts a new subtitle, so none is cut mid-phrase
+_JOIN_GAP_SEC = 0.6  # a too-short line joins the next one across a pause shorter than this
 _MIN_CUE_SEC = 1.0
 
 _Char = tuple[str, float, float]
@@ -177,7 +178,7 @@ def _speech_cues(chars: list[_Char]) -> list[Segment]:
             short = piece[-1][2] - piece[0][1] < _MIN_CUE_SEC
             if (
                 (last_short or (short and last[-1][0] not in "。？！"))
-                and piece[0][1] - last[-1][2] < _PAUSE_SEC
+                and piece[0][1] - last[-1][2] < _JOIN_GAP_SEC
                 and len(last) + len(piece) <= _MAX_CUE_CHARS
             ):
                 last.extend(piece)

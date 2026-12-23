@@ -3,6 +3,7 @@ import wave
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from backend.models import Segment
 from backend.pipeline import dub
@@ -51,9 +52,23 @@ def test_lines_are_placed_at_their_time_and_never_run_into_the_next(tmp_path):
 
 def test_close_lines_keep_the_original_down_between_them():
     assert dub.merge_ranges([(3.5, 4), (1, 2), (2.2, 2.8)]) == [(1, 2.8), (3.5, 4)]
-    f = dub.duck_filter([(1, 2.8)])
-    assert "between(t,1.000,2.800)" in f and str(dub.DUCK_VOLUME) in f
     assert dub.duck_filter([]) == "anull"
+
+
+def test_the_original_sound_slides_down_and_back_up_around_a_line(tmp_path):
+    import subprocess
+
+    import numpy as np
+
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "4",
+         "-af", "volume=0,aeval=1," + dub.duck_filter([(1.5, 2.5)]), "-f", "f32le", "-"],
+        check=True, capture_output=True).stdout
+    gain = np.frombuffer(raw, dtype=np.float32)
+    at = lambda sec: float(gain[int(sec * 8000)])
+    assert at(0.5) == pytest.approx(1.0) and at(3.5) == pytest.approx(1.0)  # untouched away from the line
+    assert at(2.0) == pytest.approx(dub.DUCK_VOLUME, abs=0.01)  # low while it is read
+    assert 0.3 < at(1.35) < 0.9 and 0.3 < at(2.65) < 0.9  # halfway through each fade, not a jump
 
 
 def test_a_voice_that_does_not_read_the_language_falls_back():

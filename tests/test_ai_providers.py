@@ -384,6 +384,16 @@ def test_cues_use_the_spoken_time_of_each_character():
         (0.0, 1.2, "南昌盖饭。"), (3.0, 4.4, "二、浙江面条。"), (6.0, 7.2, "鱼生饭"), (9.0, 10.2, "烤面包")]
 
 
+def test_a_natural_breath_starts_a_new_line_but_a_word_gap_does_not():
+    # 你今天去哪里了 | 300 ms breath | 我一直在等你: two lines. Gaps of 50-200 ms between words keep a line whole.
+    units = [(i * 0.25, i * 0.25 + 0.2) for i in range(7)]  # 50 ms between characters
+    units += [(2.05 + i * 0.25, 2.05 + i * 0.25 + 0.2) for i in range(6)]  # after a 300 ms breath
+    cues = _cues("你今天去哪里了我一直在等你", units)
+    assert [t for _, _, t in cues] == ["你今天去哪里了", "我一直在等你"]
+    units = [(i * 0.4, i * 0.4 + 0.2) for i in range(13)]  # 200 ms between every character
+    assert [t for _, _, t in _cues("你今天去哪里了我一直在等你", units)] == ["你今天去哪里了我一直在等你"]
+
+
 def test_cues_never_overlap_and_stay_short_enough_to_read():
     cues = _cues("这样一家在当地经营五十多年的屋台老店究竟是如何运转的呢看到吧，好", None)
     assert all(len(t) <= 28 for _, _, t in cues)

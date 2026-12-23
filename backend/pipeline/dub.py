@@ -145,9 +145,14 @@ def merge_ranges(ranges: list[tuple[float, float]], gap: float = _MERGE_GAP) -> 
     return merged
 
 
-def duck_filter(ranges: list[tuple[float, float]], volume: float = DUCK_VOLUME) -> str:
-    """An FFmpeg volume filter that lowers the original sound while a dubbed line is heard."""
+DUCK_FADE_SEC = 0.3
+
+
+def duck_filter(ranges: list[tuple[float, float]], volume: float = DUCK_VOLUME, fade: float = DUCK_FADE_SEC) -> str:
+    """An FFmpeg volume filter that lowers the original sound while a dubbed line is heard: it slides down
+    over the fade before the line and back up over the fade after it, instead of dropping at once."""
     if not ranges:
         return "anull"
-    spans = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in ranges)
-    return f"volume='if({spans},{volume},1)':eval=frame"
+    # Each line's share of the dip: 0 outside, rising to 1 over the fade before it, falling after it.
+    dips = "+".join(f"clip((t-{a - fade:.3f})/{fade},0,1)*clip(({b + fade:.3f}-t)/{fade},0,1)" for a, b in ranges)
+    return f"volume='1-{1 - volume:.3f}*min(1,{dips})':eval=frame"
