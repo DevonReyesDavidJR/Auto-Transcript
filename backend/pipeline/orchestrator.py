@@ -114,6 +114,9 @@ def _job_error(exc: Exception) -> str:
     return str(exc)
 
 
+_STEM_BYTES = 200
+
+
 class PipelineOrchestrator:
     def __init__(self, db: Database, paths: AppPaths) -> None:
         self.db = db
@@ -167,6 +170,11 @@ class PipelineOrchestrator:
         """Name exports after the Thai title, which YouTube prefills from the file name."""
         video = self.db.get_video(video_id)
         stem = re.sub(r'[/\\:*?"<>|\s\x00-\x1f]+', " ", video.th_title).strip(" .")
+        if len(stem.encode()) > _STEM_BYTES:
+            # Most disks take 255 bytes a name and Thai takes 3 a letter: 100 letters do not fit.
+            # Cut at a space, leaving room for " <douyin id>" and ".mp4"/".srt".
+            cut = stem.encode()[:_STEM_BYTES + 1].decode("utf-8", "ignore")
+            stem = (cut.rsplit(" ", 1)[0] if " " in cut else cut[:-1]).strip(" .")
         if not stem:
             return f"{video.douyin_id}_{LANG_SUFFIX[video.subtitle_lang]}"
         target = self._export_folder(video, self.db.get_settings()) / f"{stem}.mp4"

@@ -6,12 +6,14 @@ import os
 import platform
 import shutil
 import subprocess
+import threading
 from typing import Any, Literal
 from urllib.parse import quote
 import uuid
 
 from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
@@ -324,6 +326,10 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
     app.state.updater = updater
     app.state.finder = finder
 
+    # A web page can point its own domain at 127.0.0.1 (DNS rebinding) and then read this server as itself:
+    # the keys and the Douyin cookie in /api/settings. It still sends its own name as Host, so only ours
+    # pass. "testserver" is the name FastAPI's TestClient uses.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_CORS_ORIGINS,
@@ -672,18 +678,26 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         db.update_video_status(video_id, video.status, notes=payload.notes)
         return payload.notes
 
+    # A job's video turns "preparing" only once it runs; until then its queued job says it is taken.
+    # One lock makes the check and the new job one step, so two quick clicks cannot both get through.
+    job_lock = threading.Lock()
+
+    def _refuse_if_busy(video) -> None:
+        if video.status in ("preparing", "rendering") or db.get_latest_active_job(video.id):
+            raise HTTPException(
+                status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
+            )
+
     @app.post("/api/videos/{video_id}/screen-scan")
     def scan_video_screen(video_id: int, background_tasks: BackgroundTasks) -> dict[str, str]:
         video = db.get_video(video_id)
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
-        if video.status in ("preparing", "rendering"):
-            raise HTTPException(
-                status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
-            )
-        if not video.raw_path or not Path(video.raw_path).is_file():
-            raise HTTPException(status_code=400, detail="Hãy tải video trước khi quét chữ trên hình.")
-        job_id = db.create_job(video_id, "screen")
+        with job_lock:
+            _refuse_if_busy(video)
+            if not video.raw_path or not Path(video.raw_path).is_file():
+                raise HTTPException(status_code=400, detail="Hãy tải video trước khi quét chữ trên hình.")
+            job_id = db.create_job(video_id, "screen")
         background_tasks.add_task(orchestrator.scan_video_screen, video_id, job_id)
         return {"job_id": job_id}
 
@@ -704,15 +718,13 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         video = db.get_video(video_id)
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
-        if video.status in ("preparing", "rendering"):
-            raise HTTPException(
-                status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
-            )
-        settings = db.get_settings()
-        validate_provider_settings(settings)
-        if payload and payload.whisper_model:
-            db.save_settings(settings.model_copy(update={"whisper_model": payload.whisper_model}))
-        job_id = db.create_job(video_id, "prepare")
+        with job_lock:
+            _refuse_if_busy(video)
+            settings = db.get_settings()
+            validate_provider_settings(settings)
+            if payload and payload.whisper_model:
+                db.save_settings(settings.model_copy(update={"whisper_model": payload.whisper_model}))
+            job_id = db.create_job(video_id, "prepare")
         background_tasks.add_task(orchestrator.prepare_video, video_id, job_id)
         return {"job_id": job_id}
 
@@ -723,16 +735,14 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         video = db.get_video(video_id)
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
-        if video.status in ("preparing", "rendering"):
-            raise HTTPException(
-                status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
-            )
-        if not db.get_segments(video_id):
-            raise HTTPException(status_code=400, detail="Video chưa có lời thoại để dịch.")
-        settings = db.get_settings().model_copy(update=payload.model_dump())
-        validate_provider_settings(settings)
-        db.save_settings(settings)
-        job_id = db.create_job(video_id, "translate")
+        with job_lock:
+            _refuse_if_busy(video)
+            if not db.get_segments(video_id):
+                raise HTTPException(status_code=400, detail="Video chưa có lời thoại để dịch.")
+            settings = db.get_settings().model_copy(update=payload.model_dump())
+            validate_provider_settings(settings)
+            db.save_settings(settings)
+            job_id = db.create_job(video_id, "translate")
         background_tasks.add_task(orchestrator.retranslate_video, video_id, job_id)
         return {"job_id": job_id}
 
@@ -745,21 +755,19 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
         video = db.get_video(video_id)
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
-        if video.status in ("preparing", "rendering"):
-            raise HTTPException(
-                status_code=409, detail="Video đang được xử lý, vui lòng chờ hoàn tất."
-            )
-        if not video.raw_path or not Path(video.raw_path).is_file():
-            # Checked here so the video is not marked as failed for a step that never ran.
-            raise HTTPException(status_code=400, detail="Video chưa được chuẩn bị (chưa tải nguồn). Hãy bấm Chuẩn bị trước.")
-        req = payload or RenderRequest()
-        settings = db.get_settings()
-        if req.output_resolution is not None:
-            settings = settings.model_copy(update={"output_resolution": req.output_resolution})
-        validate_provider_settings(settings)
-        if req.output_resolution is not None:
-            db.save_settings(settings)
-        job_id = db.create_job(video_id, "render")
+        with job_lock:
+            _refuse_if_busy(video)
+            if not video.raw_path or not Path(video.raw_path).is_file():
+                # Checked here so the video is not marked as failed for a step that never ran.
+                raise HTTPException(status_code=400, detail="Video chưa được chuẩn bị (chưa tải nguồn). Hãy bấm Chuẩn bị trước.")
+            req = payload or RenderRequest()
+            settings = db.get_settings()
+            if req.output_resolution is not None:
+                settings = settings.model_copy(update={"output_resolution": req.output_resolution})
+            validate_provider_settings(settings)
+            if req.output_resolution is not None:
+                db.save_settings(settings)
+            job_id = db.create_job(video_id, "render")
         background_tasks.add_task(orchestrator.render_video, video_id, job_id)
         return {"job_id": job_id}
 

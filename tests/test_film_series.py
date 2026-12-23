@@ -1,3 +1,4 @@
+import threading
 from datetime import date
 from pathlib import Path
 import shutil
@@ -221,13 +222,20 @@ def test_the_next_episode_is_prepared_while_this_one_is_exported(tmp_path):
     _ready(en, rows)
     prepared, rendering = [], []
     first, render = en.pipeline.prepare_video, en.pipeline.render_video
+    exporting = threading.Event()
 
     def prepare(vid, job, automatic=False):
-        prepared.append((db.get_video(vid).douyin_id, tuple(rendering)))
+        key = db.get_video(vid).douyin_id
+        if key != "71":
+            # The episode ahead starts on its own thread just before the export: let the export begin
+            # first, as it does on a real machine, so the test does not race the two.
+            exporting.wait(5)
+        prepared.append((key, tuple(rendering)))
         first(vid, job, automatic)
 
     def rendered(vid, job, automatic=False):
         rendering.append(db.get_video(vid).douyin_id)
+        exporting.set()
         en._wait_ahead()  # let the background work finish inside this export, as it would on a real machine
         render(vid, job, automatic)
 
