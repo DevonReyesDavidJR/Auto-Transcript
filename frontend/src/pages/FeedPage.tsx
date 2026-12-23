@@ -465,12 +465,14 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
                       className="h-4 w-4"
                     />
                   </label>
-                  {video.subtitle_lang === 'en' && (
+                  {video.subtitle_lang !== 'th' && (
                     <span
-                      title="Phim: phụ đề tiếng Anh"
-                      className="absolute right-1.5 top-1.5 rounded bg-sky-400 px-1.5 py-0.5 text-[11px] font-bold text-zinc-950"
+                      title={video.subtitle_lang === 'en' ? 'Phụ đề tiếng Anh' : 'Phụ đề tiếng Việt'}
+                      className={`absolute right-1.5 top-1.5 rounded px-1.5 py-0.5 text-[11px] font-bold text-zinc-950 ${
+                        video.subtitle_lang === 'en' ? 'bg-sky-400' : 'bg-rose-300'
+                      }`}
                     >
-                      EN
+                      {video.subtitle_lang === 'en' ? 'EN' : 'VI'}
                     </span>
                   )}
                   <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/80 to-transparent px-3 pb-2 pt-8 text-xs font-medium text-white tabular-nums">

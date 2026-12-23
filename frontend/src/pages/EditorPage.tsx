@@ -14,9 +14,9 @@ import {
   ScanText,
   Trash2,
 } from 'lucide-react'
-import { STATUS_META, api, langLabel, formatDuration, formatTimestamp } from '../api'
+import { LANG_NAMES, STATUS_META, api, langLabel, formatDuration, formatTimestamp } from '../api'
 import { StageRail } from '../components/StageRail'
-import type { BlurBox, JobState, ScreenNote, Segment, Video, VideoDetail } from '../api'
+import type { BlurBox, JobState, ScreenNote, Segment, SubtitleLang, Video, VideoDetail } from '../api'
 import { BlurBoxPreview } from '../components/BlurBoxPreview'
 import { askConfirm } from '../components/confirm'
 
@@ -68,7 +68,7 @@ export function EditorPage({
   // Segment playback state
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const [activeSegmentIdx, setActiveSegmentIdx] = useState<number | null>(null)
-  const [dubVoices, setDubVoices] = useState<Record<'th' | 'en', { id: string; name: string }[]> | null>(null)
+  const [dubVoices, setDubVoices] = useState<Record<SubtitleLang, { id: string; name: string }[]> | null>(null)
   const [playingSegmentIdx, setPlayingSegmentIdx] = useState<number | null>(null)
   const stopAtSecRef = useRef<number | null>(null)
 
@@ -399,6 +399,28 @@ export function EditorPage({
     }
   }
 
+  async function handleLangChange(next: SubtitleLang) {
+    if (!video || next === video.subtitle_lang) return
+    const name = LANG_NAMES[next]
+    const translated = segments.some((s) => s.th_text.trim())
+    if (
+      translated &&
+      !(await askConfirm(
+        `Chuyển phụ đề sang tiếng ${name} sẽ dịch lại ${segments.length} câu và ${notes.length} chú thích từ tiếng Trung, thay cả phần bạn đã sửa. Tên tiếng ${lang} cũng được xoá để đặt lại. Tiếp tục?`,
+        `Dịch sang tiếng ${name}`,
+      ))
+    ) return
+    setError(null)
+    setNotice(null)
+    try {
+      const { job_id } = await api.setSubtitleLang(video.id, next)
+      if (job_id) startJobPolling(job_id, video.id, 'prepare')
+      else await loadVideoDetail(video.id)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không đổi được ngôn ngữ phụ đề.')
+    }
+  }
+
   async function handleRetranslate() {
     if (!video) return
     if (
@@ -533,6 +555,21 @@ export function EditorPage({
         <div className="hidden w-52 shrink-0 lg:block">
           <StageRail video={video} />
         </div>
+
+        <select
+          aria-label="Ngôn ngữ phụ đề"
+          title="Ngôn ngữ phụ đề: đổi thì dịch lại từ tiếng Trung"
+          value={video.subtitle_lang}
+          disabled={isJobRunning}
+          onChange={(e) => void handleLangChange(e.target.value as SubtitleLang)}
+          className="shrink-0 rounded-lg border border-white/[0.1] bg-canvas px-2.5 py-1.5 text-xs font-medium text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none disabled:opacity-45"
+        >
+          {(Object.keys(LANG_NAMES) as SubtitleLang[]).map((code) => (
+            <option key={code} value={code}>
+              Phụ đề tiếng {LANG_NAMES[code]}
+            </option>
+          ))}
+        </select>
 
         {allVideos.length > 1 && (
           <select
@@ -752,7 +789,7 @@ export function EditorPage({
               {video.dub && dubVoices && (
                 <select
                   aria-label="Giọng lồng tiếng"
-                  value={video.dub_voice || dubVoices[video.subtitle_lang][0]?.id}
+                  value={dubVoices[video.subtitle_lang].some((v) => v.id === video.dub_voice) ? video.dub_voice : dubVoices[video.subtitle_lang][0]?.id}
                   onChange={(e) => void handleDub(true, e.target.value)}
                   className="rounded-lg border border-white/[0.1] bg-canvas px-2.5 py-1 text-xs text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                 >
