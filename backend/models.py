@@ -40,6 +40,10 @@ class AppSettings(BaseModel):
     default_blur_box: BlurBox = Field(default_factory=BlurBox)
     subtitle_scale: float = Field(default=1.0, ge=0.6, le=1.8)  # times the standard size
     subtitle_color: str = Field(default="auto", pattern=r"^(auto|#[0-9A-Fa-f]{6})$")  # auto = the original caption's colour
+    # A frosted card behind the subtitle: its darkness in percent (0 = no card), and how much it blurs the
+    # picture behind it in px.
+    subtitle_glass: int = Field(default=0, ge=0, le=95)
+    subtitle_glass_blur: int = Field(default=28, ge=0, le=80)
     auto_scan_interval_hours: int = 0
     auto_edit: bool = False  # prepare and export every new library video unattended
     vision_judge: bool = True  # ask a local vision model what each on-screen text is

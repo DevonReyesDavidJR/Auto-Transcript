@@ -412,3 +412,30 @@ def render_subtitle_pngs_batch(
         return painter.paint(items, frame_width, font_path, font_size, embed_font, color)
     finally:
         painter.close()
+
+
+def glass_card(png: Path, mask: Path, opacity: int, font_size: int) -> Path:
+    """Put a frosted card behind a subtitle PNG, in place: a dark rounded card (opacity percent) with a
+    faint edge, the text centred on it. mask gets the card's shape (white), where the export blurs the
+    picture behind it."""
+    with Image.open(png) as src:
+        text = src.convert("RGBA")
+    box = text.getchannel("A").getbbox()
+    if box is None:
+        return mask
+    text = text.crop(box)
+    pad_x, pad_y = max(12, round(font_size * 0.45)), max(8, round(font_size * 0.28))
+    width, height = text.width + 2 * pad_x, text.height + 2 * pad_y
+    radius = max(8, round(font_size * 0.35))
+    card = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(card)
+    draw.rounded_rectangle([0, 0, width - 1, height - 1], radius=radius,
+                           fill=(15, 13, 13, round(opacity * 2.55)),
+                           outline=(255, 255, 255, 36), width=max(1, font_size // 40))
+    card.alpha_composite(text, (pad_x, pad_y))
+    card.save(png, format="PNG")
+    shape = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ImageDraw.Draw(shape).rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=(255, 255, 255, 255))
+    mask.parent.mkdir(parents=True, exist_ok=True)
+    shape.save(mask, format="PNG")
+    return mask

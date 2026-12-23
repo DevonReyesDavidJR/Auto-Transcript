@@ -385,6 +385,8 @@ def render_shorts_video(
     vertical: bool = True,
     dub_track: Path | None = None,
     duck_ranges: list[tuple[float, float]] | None = None,
+    glass_masks: list[tuple[Path, float, float]] | None = None,
+    glass_blur: int = 0,
 ) -> Path:
     """Composite optional upscale, blur that follows the original captions, notes, and single-pass Thai subtitle stream over original audio."""
     if not raw_video.is_file():
@@ -455,6 +457,29 @@ def render_shorts_video(
         canvas = portrait_canvas(vid_w, vid_h) if vertical else None
         bands = text_bands(vid_w, vid_h) if vertical else None
         if not bands:
+            if glass_masks and glass_blur > 0:
+                # Frosted glass: the picture behind each subtitle card blurred, the card's shape as the mask.
+                # Only the rows the cards can cover are blurred.
+                bottom = round(vid_h * resolved_sub_y)
+                card_h = 2
+                for png, _, _ in glass_masks:
+                    with Image.open(png) as im:
+                        card_h = max(card_h, im.height)
+                card_h += card_h % 2
+                top = max(0, bottom - card_h)
+                rows = bottom - top
+                sigma = max(0.5, glass_blur * min(vid_w, vid_h) / 1080 / 2)
+                masks = _add_stream("glass", glass_masks, vid_w)
+                filter_parts.append(
+                    f"[{current_v}]split=3[gbase][gsrc][gorig];"
+                    f"[gsrc]crop={vid_w}:{rows}:0:{top},gblur=sigma={sigma:.2f},format=gbrp[gblur];"
+                    f"[gorig]crop={vid_w}:{rows}:0:{top},format=gbrp,split[gkeep][gcanvas];"
+                    f"[gcanvas]drawbox=c=black:t=fill[gblack];"
+                    f"[gblack]{masks}overlay=0:{rows}-h:eof_action=pass,format=gbrp[gmask];"
+                    f"[gkeep][gblur][gmask]maskedmerge[gpatch];"
+                    f"[gbase][gpatch]overlay=0:{top}[vglass]"
+                )
+                current_v = "vglass"
             _add_text(vid_w, f"H*{resolved_sub_y:.4f}")
         if canvas:
             # Fill to 9:16 with a blurred copy of the frame. The caption blur is already in place.

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { CSSProperties, FormEvent } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -488,6 +488,20 @@ function SubtitleSection({
   const isPreset = PRESET_COLORS.some((c) => c.value === mode)
   const shown = mode === 'auto' ? AUTO_EXAMPLE : mode
   const px1080 = Math.round(1080 * 0.056 * scale)
+  const glass = settings.subtitle_glass ?? 0
+  const glassBlur = settings.subtitle_glass_blur ?? 28
+  // The preview frame is about 13rem wide against 1080 px of video: blur scales with it.
+  const card: CSSProperties | undefined = glass > 0
+    ? {
+        display: 'inline-block',
+        padding: '0.28em 0.45em',
+        borderRadius: '0.35em',
+        background: `rgba(15,13,13,${glass / 100})`,
+        border: '1px solid rgba(255,255,255,0.14)',
+        backdropFilter: `blur(${(glassBlur * 208) / 1080}px)`,
+        WebkitBackdropFilter: `blur(${(glassBlur * 208) / 1080}px)`,
+      }
+    : undefined
 
   return (
     <section className="space-y-4 rounded-xl border border-white/[0.08] bg-panel p-5">
@@ -515,10 +529,12 @@ function SubtitleSection({
             ผัดจนกระเทียมหอม
           </p>
           <p lang="th" className="absolute inset-x-[6%] bottom-[30%]" style={subtitleTextStyle(shown, scale)}>
-            {/* The export breaks at the space between clauses. */}
-            วันนี้มาทำปลาผัดกระเทียมกัน
-            <br />
-            เนื้อปลานุ่มละลายในปาก
+            <span style={card}>
+              {/* The export breaks at the space between clauses. */}
+              วันนี้มาทำปลาผัดกระเทียมกัน
+              <br />
+              เนื้อปลานุ่มละลายในปาก
+            </span>
           </p>
         </div>
 
@@ -597,6 +613,54 @@ function SubtitleSection({
                 : 'Mọi video dùng màu này.'}
             </p>
           </fieldset>
+
+          <div>
+            <div className="mb-2 flex items-baseline justify-between gap-3">
+              <label htmlFor="subtitle-glass" className="text-xs font-medium text-zinc-300">
+                Nền kính mờ
+              </label>
+              <span className="text-xs tabular-nums text-zinc-400">{glass > 0 ? `Độ đậm ${glass}%` : 'Tắt'}</span>
+            </div>
+            <input
+              id="subtitle-glass"
+              type="range"
+              min={0}
+              max={95}
+              step={1}
+              value={glass}
+              onChange={(e) => {
+                const v = Number(e.target.value)
+                // Below 10% the card cannot be seen: the slider's start turns it off.
+                updateField('subtitle_glass', v > 0 && v < 10 ? 10 : v)
+              }}
+              className="w-full accent-amber-400"
+            />
+            <div aria-hidden="true" className="mt-1 flex justify-between text-[11px] text-zinc-500">
+              <span>Tắt</span>
+              <span>95%</span>
+            </div>
+            <div className="mb-2 mt-4 flex items-baseline justify-between gap-3">
+              <label htmlFor="subtitle-glass-blur" className={`text-xs font-medium ${glass > 0 ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                Làm mờ hình phía sau
+              </label>
+              <span className="text-xs tabular-nums text-zinc-400">{glassBlur} px</span>
+            </div>
+            <input
+              id="subtitle-glass-blur"
+              type="range"
+              min={0}
+              max={80}
+              step={1}
+              value={glassBlur}
+              disabled={glass === 0}
+              onChange={(e) => updateField('subtitle_glass_blur', Number(e.target.value))}
+              className="w-full accent-amber-400 disabled:opacity-40"
+            />
+            <p className="mt-2 text-xs leading-relaxed text-zinc-400">
+              Một thẻ tối, trong suốt sau phụ đề giúp chữ dễ đọc trên nền rối. Video dọc đã có dải nền phía trên
+              thì chỉ có thẻ tối, không làm mờ thêm.
+            </p>
+          </div>
         </div>
       </div>
     </section>

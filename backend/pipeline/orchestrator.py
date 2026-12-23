@@ -22,6 +22,7 @@ from backend.pipeline.screen_text import (
 from backend.pipeline.subtitles import (
     render_subtitle_png,
     SubtitlePainter,
+    glass_card,
 )
 from backend.pipeline.vision_judge import VisionJudge
 from backend.pipeline.srt import to_srt
@@ -561,6 +562,13 @@ class PipelineOrchestrator:
             notes = [n for n in video.notes if n.th_text.strip() and n.end_sec > n.start_sec and not _HAN.search(n.th_text)]
             painted[1] = len(render_items) + len(notes)
             _draw(render_items, sub_font_size, SUBTITLE_FONT, sub_color)
+            glass_masks: list[tuple[Path, float, float]] = []
+            if settings.subtitle_glass > 0:
+                for png_path, start_sec, end_sec in subtitle_pngs:
+                    mask = glass_card(png_path, png_path.with_name(f"glass_{png_path.name}"),
+                                      settings.subtitle_glass, sub_font_size)
+                    if mask.is_file():
+                        glass_masks.append((mask, start_sec, end_sec))
 
             note_pngs: list[tuple[Path, float, float]] = []
             if notes:
@@ -635,6 +643,7 @@ class PipelineOrchestrator:
                 duck_ranges=duck_ranges,
                 note_pngs=note_pngs,
                 blur_masks=compose_blur_masks(captions, frame_width, frame_height, subs_dir),
+                **({"glass_masks": glass_masks, "glass_blur": settings.subtitle_glass_blur} if glass_masks else {}),
             )
             watch.lap("dựng video")
             if not automatic and spoken:
