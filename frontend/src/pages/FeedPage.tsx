@@ -15,6 +15,7 @@ import { api, formatDuration, formatLikes } from '../api'
 import type { Channel, JobState, Video } from '../api'
 import { runBatch } from '../batch'
 import { StageRail } from '../components/StageRail'
+import { askConfirm } from '../components/confirm'
 
 interface FeedPageProps {
   initialChannelId?: number | null
@@ -112,9 +113,10 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
   async function handleDelete(video: Video) {
     const name = video.th_title || video.title || `Douyin #${video.douyin_id}`
     if (
-      !window.confirm(
+      !(await askConfirm(
         `Xóa “${name}”?\n\nPhụ đề, chú thích và file nguồn đã tải sẽ mất. Video đã xuất vẫn được giữ. Lần quét sau không thêm lại video này; muốn lấy lại, hãy dán link.`,
-      )
+        'Xóa video',
+      ))
     )
       return
     setError(null)
@@ -206,9 +208,9 @@ export function FeedPage({ initialChannelId = null, onOpenEditor }: FeedPageProp
     if (ids.length === 0) return
     if (
       stage !== 'render' &&
-      !window.confirm(
+      !(await askConfirm(
         `${STAGES[stage].label} sẽ thay toàn bộ phụ đề, kể cả phần đã sửa, của ${ids.length} video. Tiếp tục?`,
-      )
+      ))
     )
       return
     setError(null)

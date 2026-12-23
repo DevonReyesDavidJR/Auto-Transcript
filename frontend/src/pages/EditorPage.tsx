@@ -18,6 +18,7 @@ import { STATUS_META, api, langLabel, formatDuration, formatTimestamp } from '..
 import { StageRail } from '../components/StageRail'
 import type { BlurBox, JobState, ScreenNote, Segment, Video, VideoDetail } from '../api'
 import { BlurBoxPreview } from '../components/BlurBoxPreview'
+import { askConfirm } from '../components/confirm'
 
 interface EditorPageProps {
   videoId: number | null
@@ -325,7 +326,7 @@ export function EditorPage({
     if (!video) return
     if (
       notes.length > 0 &&
-      !window.confirm(`Quét lại sẽ thay ${notes.length} chú thích hiện tại, kể cả các câu bạn đã sửa. Tiếp tục?`)
+      !(await askConfirm(`Quét lại sẽ thay ${notes.length} chú thích hiện tại, kể cả các câu bạn đã sửa. Tiếp tục?`, 'Quét lại'))
     ) return
     setError(null)
     setNotice(null)
@@ -383,9 +384,10 @@ export function EditorPage({
     if (!video) return
     if (
       segments.length > 0 &&
-      !window.confirm(
+      !(await askConfirm(
         `Nhận dạng lại bằng ${whisperModel} sẽ thay toàn bộ ${segments.length} câu thoại và ${notes.length} chú thích hiện tại, kể cả phần bạn đã sửa. Tiếp tục?`,
-      )
+        'Nhận dạng lại',
+      ))
     ) return
     setError(null)
     setNotice(null)
@@ -400,9 +402,10 @@ export function EditorPage({
   async function handleRetranslate() {
     if (!video) return
     if (
-      !window.confirm(
+      !(await askConfirm(
         `Tạo lại sẽ thay toàn bộ ${segments.length} câu phụ đề ${lang}, kể cả các câu bạn đã sửa. Tiếp tục?`,
-      )
+        'Tạo lại',
+      ))
     ) return
     setError(null)
     setNotice(null)

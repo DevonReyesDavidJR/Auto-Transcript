@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Check, ChevronDown, ExternalLink, FolderOpen, Pencil, RefreshCw, RotateCcw } from 'lucide-react'
 import { api, request } from '../api'
 import type { Video } from '../api'
+import { askConfirm } from '../components/confirm'
 
 interface Mix {
   mix_id: string
@@ -194,9 +195,9 @@ export function SeriesPage({ base = '/api/series', english = false }: { base?: s
               {m.done > 0 && (
                 <button className={button} disabled={waiting}
                   title="Xoá các tập đã xuất, dịch và xuất lại từ tập 1"
-                  onClick={() => {
+                  onClick={async () => {
                     const name = m.display_title || m.title
-                    if (window.confirm(`Làm lại "${name}" từ tập 1?\n\nXoá ${m.done} tập đã xuất, rồi nhận dạng, dịch, làm mờ và xuất lại từng tập. Video gốc đã tải được giữ, không tải lại.`))
+                    if (await askConfirm(`Làm lại "${name}" từ tập 1?\n\nXoá ${m.done} tập đã xuất, rồi nhận dạng, dịch, làm mờ và xuất lại từng tập. Video gốc đã tải được giữ, không tải lại.`, 'Làm lại từ đầu'))
                       void act(m.mix_id + '/restart', {})
                   }}>
                   <RotateCcw size={15} />Làm lại từ đầu

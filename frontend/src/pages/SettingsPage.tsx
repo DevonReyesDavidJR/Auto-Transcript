@@ -16,6 +16,7 @@ import type { AppSettings, LegacyLocation, OutputFolder, UpdateStatus, VisionJud
 import { PRESET_COLORS, subtitleTextStyle } from '../components/SubtitleStyle'
 import { ComponentsSection } from '../components/ComponentsSection'
 import { DownloadBar, UPDATE_EVENT } from '../components/UpdateBanner'
+import { askConfirm } from '../components/confirm'
 
 /** What the preview shows when the colour follows the original captions: a typical yellow Douyin caption. */
 const AUTO_EXAMPLE = '#F7E912'
@@ -966,7 +967,7 @@ function LegacySection() {
   if (locations.length === 0) return null
 
   async function remove(location: LegacyLocation) {
-    if (!window.confirm(`Xoá ${location.label}? Không hoàn tác được.`)) return
+    if (!(await askConfirm(`Xoá ${location.label}? Không hoàn tác được.`, 'Xoá'))) return
     setError('')
     setRemoving(location.key)
     try {
@@ -981,7 +982,7 @@ function LegacySection() {
 
   async function removeAll() {
     const list = locations.map((l) => `• ${l.label} (${formatGb(l.size_bytes)})`).join('\n')
-    if (!window.confirm(`Xoá tất cả thư mục cũ dưới đây? Không hoàn tác được.\n\n${list}`)) return
+    if (!(await askConfirm(`Xoá tất cả thư mục cũ dưới đây? Không hoàn tác được.\n\n${list}`, 'Xoá tất cả'))) return
     setError('')
     setRemoving('all')
     const failed: string[] = []
