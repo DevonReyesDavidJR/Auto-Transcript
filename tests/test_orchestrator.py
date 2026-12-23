@@ -283,7 +283,8 @@ def test_thai_title_is_cleaned_limited_and_names_the_export(tmp_path, monkeypatc
     saved = db.get_video(vid_id)
     assert len(saved.th_title) <= 100 and saved.th_title.endswith("อร่อย")
     stem = orch._output_stem(vid_id)
-    assert stem.startswith("หมู ไก่ อร่อย")
+    assert stem.startswith("หมู ไก่ อร่อย") and stem.endswith("อร่อย")
+    assert len(stem.encode()) <= 200  # Thai is 3 bytes a letter; names stop at 255 bytes on most disks
 
     (paths.outputs_dir / f"{stem}.mp4").touch()
     assert orch._output_stem(vid_id) == f"{stem} 999"  # another video's export is never overwritten

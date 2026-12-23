@@ -584,3 +584,28 @@ def test_exports_go_to_the_chosen_folder_and_still_play(tmp_path):
 
     assert client.put("/api/settings", json={"output_dir": ""}).status_code == 200
     assert export_dir(paths, app.state.db.get_settings()) == paths.outputs_dir
+
+
+def test_a_page_that_rebinds_its_domain_to_this_computer_is_refused(tmp_path: Path):
+    """DNS rebinding: a web page whose name now points at 127.0.0.1 must not read the keys and cookie."""
+    client = TestClient(create_app(root_dir=tmp_path))
+    assert client.get("/api/settings", headers={"host": "evil.example:51234"}).status_code == 400
+    for host in ("127.0.0.1:51234", "localhost:5173"):
+        assert client.get("/api/settings", headers={"host": host}).status_code == 200
+
+
+def test_a_video_with_a_job_still_waiting_to_start_takes_no_second_one(tmp_path: Path):
+    """Its status changes only once the job runs: a second click before that must not start another."""
+    app = create_app(root_dir=tmp_path)
+    client = TestClient(app)
+    db = app.state.db
+    vid = db.upsert_video(DouyinVideoMeta(douyin_id="8", title="菜", like_count=1, duration_sec=1))
+    raw = tmp_path / "8.mp4"
+    raw.write_bytes(b"x")
+    db.update_video_status(vid, "review_ready", raw_path=str(raw))
+    db.replace_segments(vid, [Segment(index=0, start_sec=0, end_sec=1, zh_text="好", th_text="ดี")])
+    db.create_job(vid, "prepare")  # accepted, not started yet
+    for path, body in ((f"/api/videos/{vid}/prepare", None), (f"/api/videos/{vid}/render", None),
+                       (f"/api/videos/{vid}/screen-scan", None),
+                       (f"/api/videos/{vid}/retranslate", {"translation_provider": "google_free"})):
+        assert client.post(path, json=body).status_code == 409, path
