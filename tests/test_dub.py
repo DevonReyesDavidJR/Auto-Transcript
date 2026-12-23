@@ -22,9 +22,10 @@ def _samples(path: Path) -> np.ndarray:
 
 
 def test_a_long_reading_is_sped_up_a_little_never_slowed():
-    assert dub.speed_for(2.0, 2.5) == 1.0
-    assert dub.speed_for(2.4, 2.0) == 1.2
-    assert dub.speed_for(5.0, 2.0) == dub.MAX_SPEED
+    assert dub.speed_for(2.0, 2.5) == 1.18  # fits: read at the base pace
+    assert dub.speed_for(2.6, 2.08) == 1.3  # ends 0.08 s before the next line
+    assert dub.speed_for(5.0, 2.0) == 1.52  # never faster
+    assert dub.speed_for(1.0, 0.3) == 1.52 and dub.speed_for(2.0, 0) == 1.18
 
 
 def test_lines_are_placed_at_their_time_and_never_run_into_the_next(tmp_path):

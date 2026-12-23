@@ -17,6 +17,8 @@ def test_microsoft_translates_line_by_line_with_the_edge_token(monkeypatch):
     seen = []
 
     def handler(request):
+        if request.url.path == "/translate/translatetext":
+            return httpx.Response(403)  # the tokenless route refuses: the token route answers
         if request.url.host == "edge.microsoft.com":
             return httpx.Response(200, text="tok")
         seen.append((request.headers["authorization"], dict(request.url.params), json.loads(request.content)))
@@ -28,6 +30,23 @@ def test_microsoft_translates_line_by_line_with_the_edge_token(monkeypatch):
     auth, params, body = seen[0]
     assert auth == "Bearer tok" and params["to"] == "en" and params["from"] == "zh-Hans"
     assert body == [{"Text": "你好"}, {"Text": "谢谢"}]
+
+
+def test_microsoft_tries_edge_without_a_token_first(monkeypatch):
+    monkeypatch.setattr(fb, "_microsoft_token", None)
+    seen = []
+
+    def handler(request):
+        assert request.url.path == "/translate/translatetext", "no token is fetched when this answers"
+        body = json.loads(request.content)
+        seen.append((dict(request.url.params), body))
+        return httpx.Response(200, json=[{"translations": [{"text": f"th:{t}"}]} for t in body])
+
+    lines = [f"句{i}" for i in range(30)]
+    with _client(handler) as client:
+        assert fb.microsoft_lines(lines, "th", client) == [f"th:句{i}" for i in range(30)]
+    assert [len(body) for _, body in seen] == [25, 5]
+    assert seen[0][0] == {"from": "zh-Hans", "to": "th", "isEnterpriseClient": "false"}
 
 
 def test_yandex_keeps_the_lines_apart_and_reports_a_refusal():

@@ -9,12 +9,16 @@ import uuid
 import httpx
 
 _TIMEOUT = 20.0
+# Edge's own read-page endpoint needs no token (the Zestly extension calls it the same way); the token
+# route is kept for when that one refuses.
+_MICROSOFT_DIRECT = "https://edge.microsoft.com/translate/translatetext"
+_MICROSOFT_DIRECT_BATCH = 25
 _MICROSOFT_AUTH = "https://edge.microsoft.com/translate/auth"
 _MICROSOFT_URL = "https://api-edge.cognitive.microsofttranslator.com/translate"
 _YANDEX_URL = "https://translate.yandex.net/api/v1/tr.json/translate"
 _MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 _MICROSOFT_BATCH = 100  # lines per request; the service takes up to 1000 and 50,000 characters
-_YANDEX_BATCH = 40
+_YANDEX_BATCH = 20
 _MYMEMORY_MAX_BYTES = 500  # its limit per request
 _MYMEMORY_PAUSE = 0.3
 
@@ -33,11 +37,32 @@ def _token(client: httpx.Client) -> str:
     return _microsoft_token[0]
 
 
+def _microsoft_texts(items: object, count: int) -> list[str]:
+    if not isinstance(items, list) or len(items) != count:
+        raise ValueError("Microsoft Translator answered a different number of lines")
+    return [str(item["translations"][0]["text"]).strip() for item in items]
+
+
+def _microsoft_direct(lines: list[str], lang: str, client: httpx.Client) -> list[str]:
+    out: list[str] = []
+    for start in range(0, len(lines), _MICROSOFT_DIRECT_BATCH):
+        batch = lines[start:start + _MICROSOFT_DIRECT_BATCH]
+        resp = client.post(_MICROSOFT_DIRECT, params={"from": "zh-Hans", "to": lang, "isEnterpriseClient": "false"},
+                           json=batch)
+        resp.raise_for_status()
+        out.extend(_microsoft_texts(resp.json(), len(batch)))
+    return out
+
+
 def microsoft_lines(lines: list[str], lang: str, client: httpx.Client | None = None) -> list[str]:
     global _microsoft_token
     own = client is None
     client = client or httpx.Client(timeout=_TIMEOUT)
     try:
+        try:
+            return _microsoft_direct(lines, lang, client)
+        except Exception as exc:
+            logging.getLogger(__name__).info("Microsoft Translator without a token failed: %s", exc)
         out: list[str] = []
         for start in range(0, len(lines), _MICROSOFT_BATCH):
             batch = lines[start:start + _MICROSOFT_BATCH]
@@ -47,10 +72,7 @@ def microsoft_lines(lines: list[str], lang: str, client: httpx.Client | None = N
             if resp.status_code == 401:
                 _microsoft_token = None  # expired early: the next call fetches a new one
             resp.raise_for_status()
-            items = resp.json()
-            if not isinstance(items, list) or len(items) != len(batch):
-                raise ValueError("Microsoft Translator answered a different number of lines")
-            out.extend(str(item["translations"][0]["text"]).strip() for item in items)
+            out.extend(_microsoft_texts(resp.json(), len(batch)))
         return out
     finally:
         if own:
