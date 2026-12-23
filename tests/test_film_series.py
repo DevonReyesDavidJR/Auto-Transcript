@@ -1,6 +1,7 @@
 from datetime import date
 from pathlib import Path
 import shutil
+import threading
 
 import pytest
 
@@ -221,13 +222,17 @@ def test_the_next_episode_is_prepared_while_this_one_is_exported(tmp_path):
     _ready(en, rows)
     prepared, rendering = [], []
     first, render = en.pipeline.prepare_video, en.pipeline.render_video
+    exporting = threading.Event()
 
     def prepare(vid, job, automatic=False):
+        if prepared:  # prepared ahead in the background: let the export it overlaps begin first
+            exporting.wait(timeout=5)  # a regression that never exports still fails below
         prepared.append((db.get_video(vid).douyin_id, tuple(rendering)))
         first(vid, job, automatic)
 
     def rendered(vid, job, automatic=False):
         rendering.append(db.get_video(vid).douyin_id)
+        exporting.set()
         en._wait_ahead()  # let the background work finish inside this export, as it would on a real machine
         render(vid, job, automatic)
 
