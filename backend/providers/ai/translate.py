@@ -51,9 +51,25 @@ _LLM_ENGLISH_PROMPT = (
 )
 
 
+_LLM_VIETNAMESE_PROMPT = (
+    "You are an expert Chinese-to-Vietnamese subtitle translator for short videos and films. "
+    "Translate each numbered Chinese segment into natural, idiomatic spoken Vietnamese subtitles "
+    "that keep the full meaning, tone, emotion, names and numbers, with the right forms of address "
+    "(anh, em, chị, cô, ông, bà...) for who is speaking to whom. "
+    "Write the way people talk, not a literal word-for-word translation, without a trailing period, "
+    "and keep each line short and easy to read on screen. "
+    "Every th_text must be Vietnamese with its diacritics: never copy, rephrase or explain the Chinese, "
+    "and never answer in English or Chinese. "
+    + _LINE_RULE
+    + "Return ONLY a JSON array with strictly the same number of items in the same order, "
+    'each shaped as {"index": <int>, "zh_text": "<that segment\'s Chinese, copied exactly>", '
+    '"th_text": "<vietnamese subtitle>"}.'
+)
+
+
 def llm_prompt(lang: str = "th") -> str:
-    """The system prompt for the subtitle language; the JSON key stays th_text for both."""
-    return _LLM_ENGLISH_PROMPT if lang == "en" else _LLM_SYSTEM_PROMPT
+    """The system prompt for the subtitle language; the JSON key stays th_text for every language."""
+    return {"en": _LLM_ENGLISH_PROMPT, "vi": _LLM_VIETNAMESE_PROMPT}.get(lang, _LLM_SYSTEM_PROMPT)
 
 
 _THAI = re.compile(r"[\u0E00-\u0E7F]")
@@ -84,8 +100,9 @@ def _is_english_translation(seg: Segment) -> bool:
 
 
 def is_translation(seg: Segment, lang: str = "th") -> bool:
-    """Whether seg.th_text is a translation into lang of seg.zh_text."""
-    return _is_english_translation(seg) if lang == "en" else _is_thai_translation(seg)
+    """Whether seg.th_text is a translation into lang of seg.zh_text. Vietnamese is checked like English:
+    Latin letters, no Chinese or Thai left (a short Vietnamese line may carry no diacritic: "Anh ta")."""
+    return _is_thai_translation(seg) if lang == "th" else _is_english_translation(seg)
 
 
 def _build_llm_payload(segments: list[Segment]) -> str:

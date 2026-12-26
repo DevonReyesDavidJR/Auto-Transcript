@@ -176,7 +176,7 @@ export interface Video {
   blur_box: BlurBox
   /** Off when the soundtrack is only music: the spoken lines are then left out of the export. */
   speech_subtitles: boolean
-  subtitle_lang: 'th' | 'en'
+  subtitle_lang: SubtitleLang
   /** Export frame: '9:16' fills to a Short, 'original' keeps the source's, '' follows the language. */
   aspect: '' | '9:16' | 'original'
   /** Dubbing: the translated lines read aloud over the original sound, lowered under them. */
@@ -244,9 +244,13 @@ export class ApiError extends Error {
   }
 }
 
-/** The subtitle language as the pages name it: Thai by default, English for Phim. */
-export function langLabel(video: { subtitle_lang?: 'th' | 'en' } | null | undefined): 'Thái' | 'Anh' {
-  return video?.subtitle_lang === 'en' ? 'Anh' : 'Thái'
+export type SubtitleLang = 'th' | 'en' | 'vi'
+
+export const LANG_NAMES: Record<SubtitleLang, string> = { th: 'Thái', en: 'Anh', vi: 'Việt' }
+
+/** The subtitle language as the pages name it: Thai by default, English for Phim, Vietnamese when chosen. */
+export function langLabel(video: { subtitle_lang?: SubtitleLang } | null | undefined): string {
+  return LANG_NAMES[video?.subtitle_lang ?? 'th']
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -409,7 +413,7 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(blurBox),
     }),
-  getDubVoices: () => request<Record<'th' | 'en', { id: string; name: string }[]>>('/api/dub/voices'),
+  getDubVoices: () => request<Record<SubtitleLang, { id: string; name: string }[]>>('/api/dub/voices'),
   updateDub: (videoId: number, enabled: boolean, voice: string) =>
     request<VideoDetail>(`/api/videos/${videoId}/dub`, {
       method: 'PUT',
@@ -429,6 +433,12 @@ export const api = {
     request<{ job_id: string }>(`/api/videos/${videoId}/prepare`, {
       method: 'POST',
       body: JSON.stringify({ whisper_model: whisperModel }),
+    }),
+  /** Switch the subtitle language; a job_id when the lines already there are being translated anew. */
+  setSubtitleLang: (videoId: number, lang: SubtitleLang) =>
+    request<{ job_id: string | null }>(`/api/videos/${videoId}/subtitle-lang`, {
+      method: 'PUT',
+      body: JSON.stringify({ lang }),
     }),
   retranslateVideo: (videoId: number, translationProvider: string) =>
     request<{ job_id: string }>(`/api/videos/${videoId}/retranslate`, {

@@ -50,8 +50,9 @@ from backend.providers.ai import (
 from backend.providers.douyin import get_douyin_provider
 
 
-LANG_SUFFIX = {"th": "thai", "en": "en"}  # export file names: <douyin id>_thai.mp4, <douyin id>_en.mp4
-_LANG_NAME = {"th": "Thái", "en": "Anh"}
+# export file names: <douyin id>_thai.mp4, <douyin id>_en.mp4, <douyin id>_vi.mp4
+LANG_SUFFIX = {"th": "thai", "en": "en", "vi": "vi"}
+_LANG_NAME = {"th": "Thái", "en": "Anh", "vi": "Việt"}
 
 
 def _lang_name(video: Video | None) -> str:
@@ -255,6 +256,15 @@ class PipelineOrchestrator:
         self.db.update_video_status(video_id, video.status, captions=captions)
         if not with_notes:
             return captions
+        notes = self._translate_notes(video, notes, settings)
+        self.db.update_video_status(video_id, video.status, notes=notes)
+        return captions
+
+    def _translate_notes(self, video: Video, notes: list, settings: AppSettings) -> list:
+        """The notes with their Chinese translated into the video's subtitle language, one by one where
+        a batch fails."""
+        if not notes:
+            return notes
         translator = self._translator(settings, video.subtitle_lang)
         lines = [
             Segment(index=i, start_sec=n.start_sec, end_sec=n.end_sec, zh_text=n.zh_text)
@@ -271,12 +281,10 @@ class PipelineOrchestrator:
                 except Exception:
                     logging.getLogger(__name__).warning("Note not translated: %s", line.zh_text, exc_info=True)
                     translated.append(line)
-        notes = [
+        return [
             n.model_copy(update={"th_text": _clean_thai_subtitle(line.th_text)})
             for n, line in zip(notes, translated, strict=True)
         ]
-        self.db.update_video_status(video_id, video.status, notes=notes)
-        return captions
 
     def scan_video_screen(self, video_id: int, job_id: str) -> None:
         step = "Đang dò vùng chữ & dịch chữ trên hình"
@@ -296,8 +304,9 @@ class PipelineOrchestrator:
             if video is not None:
                 self.db.update_video_status(video_id, video.status)
 
-    def retranslate_video(self, video_id: int, job_id: str) -> None:
-        """Rebuild the Thai subtitles from the saved Chinese transcript."""
+    def retranslate_video(self, video_id: int, job_id: str, notes: bool = False) -> None:
+        """Rebuild the subtitles from the saved Chinese transcript, in the video's subtitle language;
+        with notes, the notes of the text on screen too (after the language changed)."""
         video = self.db.get_video(video_id)
         step = f"Đang dịch lại phụ đề tiếng {_lang_name(video)}"
         try:
@@ -305,8 +314,12 @@ class PipelineOrchestrator:
                 raise ValueError(f"Video {video_id} not found")
             self.db.update_video_status(video_id, "preparing")
             self.db.update_job(job_id, "running", 20, step)
-            self._translate(video, self.db.get_segments(video_id), self.db.get_settings())
-            self.db.update_video_status(video_id, "review_ready", overflow_segment_ids=[])
+            settings = self.db.get_settings()
+            self._translate(video, self.db.get_segments(video_id), settings)
+            fields = {}
+            if notes and video.notes:
+                fields["notes"] = self._translate_notes(video, video.notes, settings)
+            self.db.update_video_status(video_id, "review_ready", overflow_segment_ids=[], **fields)
             self.db.update_job(job_id, "completed", 100, f"Phụ đề tiếng {_lang_name(video)} đã sẵn sàng")
         except Exception as exc:
             self.db.update_job(job_id, "failed", 20, step, error=_job_error(exc))

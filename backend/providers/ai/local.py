@@ -42,7 +42,7 @@ def _run(prompt: str) -> str:
 
 def _translate(text: str, lang: str = "th") -> str:
     # Tencent's documented instruction and terminology templates.
-    target = "英语" if lang == "en" else "泰语"
+    target = {"en": "英语", "vi": "越南语"}.get(lang, "泰语")
     instruction = f"将以下文本翻译为{target}，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}"
     if lang == "th":
         terms = "\n".join(f"{zh} 翻译成 {th}" for zh, th in _glossary(text).items())
@@ -144,12 +144,13 @@ def translate_text(text: str, lang: str = "th") -> str:
     text = to_simplified_chinese(text)
     if not re.search("[一-鿿]", text):
         return text  # Nothing Chinese to translate (ASR noise like 'the。', numbers).
-    if lang == "en":
-        translated = " ".join(_translate(text, "en").split())
+    if lang in ("en", "vi"):
+        name = "Vietnamese" if lang == "vi" else "English"
+        translated = unicodedata.normalize("NFC", " ".join(_translate(text, lang).split()))
         if not re.search("[A-Za-z]", translated) or re.search("[一-鿿\ufffd\u0E00-\u0E7F]", translated):
-            raise ValueError(f"Expected English translation for {text!r}")
+            raise ValueError(f"Expected {name} translation for {text!r}")
         if re.search(r"(.{1,16})\1{3,}", translated):
-            raise ValueError(f"Suspect English translation for {text!r}")
+            raise ValueError(f"Suspect {name} translation for {text!r}")
         return translated
     translated = _culinary_phrase(text) or _translate(text)
     translated = unicodedata.normalize("NFC", translated).replace("ํา", "ำ")

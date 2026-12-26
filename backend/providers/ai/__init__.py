@@ -3,6 +3,7 @@ from backend.providers.ai.asr import (
     FasterWhisperASR,
     FunASRParaformer,
     OpenAIWhisperASR,
+    SherpaParaformerASR,
     SherpaSenseVoiceASR,
 )
 from backend.providers.ai.base import (
@@ -60,6 +61,8 @@ def get_asr_provider(settings: AppSettings) -> ASRProvider:
     _validate_asr(settings)
     if settings.asr_provider == "faster_whisper":
         if settings.whisper_model == "paraformer-zh":
+            return SherpaParaformerASR()
+        if settings.whisper_model == "paraformer-funasr":
             return FunASRParaformer()
         if settings.whisper_model == "sensevoice-onnx":
             return SherpaSenseVoiceASR()
@@ -96,6 +99,7 @@ __all__ = [
     "OpenAITranslator",
     "OpenAIWhisperASR",
     "ProviderConfigError",
+    "SherpaParaformerASR",
     "SherpaSenseVoiceASR",
     "TranslationProvider",
     "get_asr_provider",

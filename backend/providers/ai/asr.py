@@ -19,6 +19,10 @@ _WHISPER_MODEL_CACHE: dict[tuple[str, str, str], Any] = {}
 _FUNASR_MODEL_CACHE: dict[str, Any] = {}
 _SHERPA_MODEL_CACHE: dict[str, Any] = {}
 _SHERPA_SENSEVOICE_REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+# Paraformer-large (the model FunASR runs) exported to ONNX, with a start time per character,
+# and the CT-Transformer that puts in the punctuation: ~530 MB together instead of ~2 GB.
+PARAFORMER_ONNX = ("csukuangfj/sherpa-onnx-paraformer-zh-2023-09-14", ["model.int8.onnx", "tokens.txt"])
+PUNCT_ONNX = ("csukuangfj/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12", ["model.onnx"])
 
 
 @lru_cache(maxsize=1)
@@ -70,6 +74,22 @@ def hf_snapshot(repo: str, **kwargs: Any) -> str:
     except LocalEntryNotFoundError:
         # A model picked later in Settings was never fetched by setup: get it now.
         return snapshot_download(repo, **kwargs)
+
+def _has_files(folder: Path, files: list[str]) -> bool:
+    return all((folder / f).is_file() and (folder / f).stat().st_size > 0 for f in files)
+
+
+def onnx_model_dir(repo: str, files: list[str]) -> Path:
+    """The folder holding files of the Hugging Face repo, downloaded again if a download was cut short."""
+    from huggingface_hub import snapshot_download
+
+    folder = Path(hf_snapshot(repo, allow_patterns=files))
+    if not _has_files(folder, files):
+        folder = Path(snapshot_download(repo, allow_patterns=files, force_download=True))
+    if not _has_files(folder, files):
+        raise RuntimeError(f"Could not download {', '.join(files)} of {repo}")
+    return folder
+
 
 def _transcribe_with_mlx(audio_path: Path, model_size: str) -> list[Segment] | None:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
@@ -197,9 +217,11 @@ def _speech_cues(chars: list[_Char]) -> list[Segment]:
 
 
 def _is_funasr_model_dir(path: Path) -> bool:
-    return (path / "configuration.json").is_file() or (
-        (path / "config.yaml").is_file() and (path / "model.pt").is_file()
-    )
+    """A complete FunASR model folder. A download cut short keeps the config but not model.pt, and
+    FunASR then runs on random weights and writes gibberish without any error."""
+    weights = path / "model.pt"
+    has_config = (path / "configuration.json").is_file() or (path / "config.yaml").is_file()
+    return has_config and weights.is_file() and weights.stat().st_size > 0
 
 
 def _funasr_model_dir(alias: str) -> tuple[str, str]:
@@ -215,7 +237,10 @@ def _funasr_model_dir(alias: str) -> tuple[str, str]:
     try:
         from huggingface_hub import snapshot_download as hf_download
 
-        path = Path(hf_download(name_maps_hf.get(alias, alias)))
+        repo = name_maps_hf.get(alias, alias)
+        path = Path(hf_download(repo))
+        if not _is_funasr_model_dir(path):
+            path = Path(hf_download(repo, force_download=True))  # the cached copy is missing files
         if _is_funasr_model_dir(path):
             return str(path), "hf"
         errors.append(f"HuggingFace: incomplete model folder {path}")
@@ -234,7 +259,7 @@ def _funasr_model_dir(alias: str) -> tuple[str, str]:
 
 
 class FunASRParaformer(ASRProvider):
-    """Alibaba FunASR Paraformer-zh + FSMN-VAD + CT-Punc for highest-accuracy Mandarin ASR."""
+    """Paraformer-zh + FSMN-VAD + CT-Punc on PyTorch (FunASR): same model as SherpaParaformerASR, ~2 GB."""
 
     def __init__(self, model_name: str = "paraformer-zh") -> None:
         self.model_name = model_name
@@ -365,6 +390,110 @@ def _detect_speech_windows(wav_path: Path, total_sec: float) -> list[tuple[float
         if w_end - pos >= 0.2:
             windows.append((pos, w_end))
     return windows
+
+
+def _speech_pcm(audio_path: Path) -> tuple[Any, int, list[tuple[float, float]]]:
+    """The audio as 16 kHz mono floats, its sample rate, and the windows where someone speaks."""
+    import wave
+
+    import numpy as np
+
+    with tempfile.TemporaryDirectory(prefix="sherpa_") as tmp_dir:
+        wav_path = Path(tmp_dir) / "audio_16k.wav"
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(audio_path), "-vn", "-ar", "16000", "-ac", "1", "-acodec", "pcm_s16le",
+             str(wav_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with wave.open(str(wav_path), "rb") as wf:
+            sr = wf.getframerate()
+            pcm = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+        total_sec = len(pcm) / float(sr) if sr > 0 else 0.0
+        return pcm, sr, _detect_speech_windows(wav_path, total_sec)
+
+
+def _paraformer_units(tokens: list[str], starts: list[float], w_start: float, w_end: float) -> list[tuple[float, float]]:
+    """One (start, end) per spoken unit, Latin word pieces ("ev@@", "ery") joined into one word.
+
+    Paraformer marks each character where its predictor fires, and at a breath that mark can land one
+    character early or late. A gap between two marks would then cut a name in two ("我叫林 / 雨"), so
+    the units of one speech window touch: each runs from the previous mark to its own. Subtitles are cut
+    at punctuation and at the silences between windows instead."""
+    words: list[tuple[str, float]] = []
+    pending: tuple[str, float] | None = None
+    for token, start in zip(tokens, starts):
+        text, start = (pending[0] + token, pending[1]) if pending else (token, start)
+        if text.endswith("@@"):
+            pending = (text[:-2], start)
+            continue
+        pending = None
+        words.append((text, start))
+    if pending:
+        words.append(pending)
+    span = w_end - w_start
+    units = []
+    for i, (_, mark) in enumerate(words):
+        start = words[i - 1][1] if i else max(0.0, mark - 0.25)
+        end = min(span, mark + 0.3) if i == len(words) - 1 else mark
+        units.append((round(w_start + start, 3), round(w_start + max(start, end), 3)))
+    return units
+
+
+class SherpaParaformerASR(ASRProvider):
+    """Paraformer-zh on ONNX Runtime (sherpa-onnx), with CT-Transformer punctuation: FunASR's accuracy,
+    loaded in about two seconds."""
+
+    def __init__(self) -> None:
+        self._recognizer: Any = None
+        self._punct: Any = None
+
+    def _load(self) -> None:
+        if self._recognizer is not None:
+            return
+        key = PARAFORMER_ONNX[0]
+        if key not in _SHERPA_MODEL_CACHE:
+            import sherpa_onnx
+
+            threads = max(2, min(8, os.cpu_count() or 4))
+            model = onnx_model_dir(*PARAFORMER_ONNX)
+            punct = onnx_model_dir(*PUNCT_ONNX)
+            _SHERPA_MODEL_CACHE[key] = (
+                sherpa_onnx.OfflineRecognizer.from_paraformer(
+                    paraformer=str(model / "model.int8.onnx"), tokens=str(model / "tokens.txt"), num_threads=threads
+                ),
+                sherpa_onnx.OfflinePunctuation(
+                    sherpa_onnx.OfflinePunctuationConfig(
+                        model=sherpa_onnx.OfflinePunctuationModelConfig(
+                            ct_transformer=str(punct / "model.onnx"), num_threads=min(threads, 4)
+                        )
+                    )
+                ),
+            )
+        self._recognizer, self._punct = _SHERPA_MODEL_CACHE[key]
+
+    def transcribe(self, audio_path: Path) -> list[Segment]:
+        if self._recognizer is None or self._punct is None:
+            self._load()
+        pcm, sr, windows = _speech_pcm(audio_path)
+        windows = [(a, b) for a, b in windows if min(len(pcm), int(b * sr)) - int(a * sr) >= int(sr * 0.15)]
+        streams = []
+        for w_start, w_end in windows:
+            stream = self._recognizer.create_stream()
+            stream.accept_waveform(sr, pcm[int(w_start * sr):min(len(pcm), int(w_end * sr))])
+            streams.append(stream)
+        if streams:
+            self._recognizer.decode_streams(streams)  # one call: ONNX Runtime batches the windows
+        chars: list[_Char] = []
+        for (w_start, w_end), stream in zip(windows, streams):
+            result = stream.result
+            text = to_simplified_chinese(result.text)
+            if not text:
+                continue
+            units = _paraformer_units(list(result.tokens), list(result.timestamps), w_start, w_end)
+            chars += _timed_chars(self._punct.add_punctuation(text), w_start, w_end, units)
+        return _speech_cues(chars)
 
 
 def _token_chars(tokens: list[str], starts: list[float], w_start: float, w_end: float) -> list[_Char]:

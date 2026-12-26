@@ -38,7 +38,10 @@ def test_required_follow_the_settings(monkeypatch):
     _fake(monkeypatch, set(), [])
     rows = comp.ComponentManager().status(AppSettings(whisper_model="large-v3"))
     required = {r["key"] for r in rows if r["required"]}
-    assert {"paraformer", "vad", "punc", "ocr", "ffmpeg", "whisper-large-v3"} <= required
+    assert {"paraformer", "punc", "ocr", "ffmpeg", "whisper-large-v3"} <= required
+    assert "funasr" not in required  # the PyTorch Paraformer only when Settings picks it
+    assert "funasr" in {r["key"] for r in comp.ComponentManager().status(AppSettings(whisper_model="paraformer-funasr"))
+                        if r["required"]}
     assert "whisper-large-v3-turbo" not in required
     assert rows[0]["required"]  # required first
     ffmpeg = next(r for r in rows if r["key"] == "ffmpeg")
@@ -52,7 +55,7 @@ def test_download_missing_fetches_only_what_is_required_and_absent(monkeypatch):
     queued = manager.download(AppSettings(whisper_model="large-v3"))
     _wait(manager)
     assert queued == fetched
-    assert set(fetched) == {"vad", "punc", "whisper-large-v3"}
+    assert set(fetched) == {"punc", "whisper-large-v3"}
     rows = {r["key"]: r for r in manager.status(AppSettings(whisper_model="large-v3"))}
     assert rows["whisper-large-v3"]["installed"] and rows["whisper-large-v3"]["state"] == "idle"
 

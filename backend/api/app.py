@@ -115,8 +115,12 @@ class TitleUpdateRequest(BaseModel):
 
 class PrepareRequest(BaseModel):
     whisper_model: Literal[
-        "paraformer-zh", "sensevoice-onnx", "base", "small", "medium", "large-v3", "large-v3-turbo"
+        "paraformer-zh", "paraformer-funasr", "sensevoice-onnx", "base", "small", "medium", "large-v3", "large-v3-turbo"
     ] | None = None
+
+
+class SubtitleLangRequest(BaseModel):
+    lang: Literal["th", "en", "vi"]
 
 
 class RetranslateRequest(BaseModel):
@@ -744,6 +748,29 @@ def create_app(root_dir: Path | None = None, data_root: Path | None = None) -> F
             db.save_settings(settings)
             job_id = db.create_job(video_id, "translate")
         background_tasks.add_task(orchestrator.retranslate_video, video_id, job_id)
+        return {"job_id": job_id}
+
+    @app.put("/api/videos/{video_id}/subtitle-lang")
+    def set_subtitle_lang(
+        video_id: int, payload: SubtitleLangRequest, background_tasks: BackgroundTasks
+    ) -> dict[str, str | None]:
+        """Switch the subtitle language; lines already there are translated anew, notes on screen too."""
+        video = db.get_video(video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        if payload.lang == video.subtitle_lang:
+            return {"job_id": None}
+        with job_lock:
+            _refuse_if_busy(video)
+            if db.in_series(video.douyin_id):
+                raise HTTPException(409, "Tập phim bộ giữ ngôn ngữ của bộ phim.")
+            job_id = None
+            if db.get_segments(video_id):
+                validate_provider_settings(db.get_settings())
+                job_id = db.create_job(video_id, "translate")
+            db.set_subtitle_lang(video_id, payload.lang)
+        if job_id:
+            background_tasks.add_task(orchestrator.retranslate_video, video_id, job_id, notes=True)
         return {"job_id": job_id}
 
     @app.post("/api/videos/{video_id}/render")
