@@ -197,9 +197,11 @@ def _speech_cues(chars: list[_Char]) -> list[Segment]:
 
 
 def _is_funasr_model_dir(path: Path) -> bool:
-    return (path / "configuration.json").is_file() or (
-        (path / "config.yaml").is_file() and (path / "model.pt").is_file()
-    )
+    """A complete FunASR model folder. A download cut short keeps the config but not model.pt, and
+    FunASR then runs on random weights and writes gibberish without any error."""
+    weights = path / "model.pt"
+    has_config = (path / "configuration.json").is_file() or (path / "config.yaml").is_file()
+    return has_config and weights.is_file() and weights.stat().st_size > 0
 
 
 def _funasr_model_dir(alias: str) -> tuple[str, str]:
@@ -215,7 +217,10 @@ def _funasr_model_dir(alias: str) -> tuple[str, str]:
     try:
         from huggingface_hub import snapshot_download as hf_download
 
-        path = Path(hf_download(name_maps_hf.get(alias, alias)))
+        repo = name_maps_hf.get(alias, alias)
+        path = Path(hf_download(repo))
+        if not _is_funasr_model_dir(path):
+            path = Path(hf_download(repo, force_download=True))  # the cached copy is missing files
         if _is_funasr_model_dir(path):
             return str(path), "hf"
         errors.append(f"HuggingFace: incomplete model folder {path}")

@@ -415,6 +415,7 @@ def test_funasr_model_dir_falls_back_to_modelscope_when_huggingface_fails(tmp_pa
     ms_dir = tmp_path / "punc"
     ms_dir.mkdir()
     (ms_dir / "configuration.json").write_text("{}")
+    (ms_dir / "model.pt").write_bytes(b"weights")
 
     with (
         patch("huggingface_hub.snapshot_download", side_effect=OSError("connection reset")),
@@ -460,3 +461,37 @@ def test_the_context_lines_go_before_the_segments_marked_as_not_to_translate():
     text = llm_user_content([seg], [before])
     assert text.index("Then why") < text.index("会出现在这里")
     assert "do not translate" in text.lower() and text.endswith(_build_llm_payload([seg]))
+
+
+def test_a_funasr_folder_without_its_weights_is_not_a_model(tmp_path):
+    """An interrupted download leaves the config but no model.pt: FunASR would then run with random
+    weights and write gibberish, so such a folder must be fetched again."""
+    from backend.providers.ai.asr import _is_funasr_model_dir
+
+    (tmp_path / "configuration.json").write_text("{}")
+    (tmp_path / "config.yaml").write_text("x: 1")
+    assert not _is_funasr_model_dir(tmp_path)
+    (tmp_path / "model.pt").write_bytes(b"")
+    assert not _is_funasr_model_dir(tmp_path)
+    (tmp_path / "model.pt").write_bytes(b"weights")
+    assert _is_funasr_model_dir(tmp_path)
+
+
+def test_funasr_downloads_again_when_the_cached_folder_lacks_weights(tmp_path, monkeypatch):
+    import huggingface_hub
+    from backend.providers.ai import asr
+
+    partial = tmp_path / "partial"
+    partial.mkdir()
+    (partial / "configuration.json").write_text("{}")
+    calls = []
+
+    def fake_download(repo, **kw):
+        calls.append(kw)
+        if kw.get("force_download"):
+            (partial / "model.pt").write_bytes(b"weights")
+        return str(partial)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_download)
+    assert asr._funasr_model_dir("paraformer-zh") == (str(partial), "hf")
+    assert [c.get("force_download", False) for c in calls] == [False, True]
