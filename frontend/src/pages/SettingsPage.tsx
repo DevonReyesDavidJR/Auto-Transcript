@@ -278,8 +278,9 @@ export function SettingsPage() {
               value={settings.whisper_model}
               onChange={(e) => updateField('whisper_model', e.target.value)}
             >
-              <option value="paraformer-zh">FunASR Paraformer-zh (Alibaba — Chuẩn tiếng Trung nhất)</option>
-              <option value="sensevoice-onnx">SenseVoice ONNX (sherpa-onnx — Siêu nhẹ &amp; nhanh cho Windows)</option>
+              <option value="paraformer-zh">Paraformer-zh ONNX (Chuẩn tiếng Trung nhất, nhanh, nhẹ)</option>
+              <option value="paraformer-funasr">Paraformer-zh FunASR (cùng mô hình, PyTorch, nặng ~2 GB)</option>
+              <option value="sensevoice-onnx">SenseVoice ONNX (nhẹ, kém chính xác hơn Paraformer)</option>
               <option value="large-v3">Whisper large-v3</option>
               <option value="large-v3-turbo">Whisper large-v3-turbo</option>
               <option value="medium">Whisper medium</option>

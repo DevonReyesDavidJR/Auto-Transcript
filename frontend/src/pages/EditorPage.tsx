@@ -819,8 +819,9 @@ export function EditorPage({
                       onChange={(e) => setWhisperModel(e.target.value)}
                       className="min-w-0 flex-1 rounded-lg border border-white/[0.1] bg-canvas px-3 py-1.5 text-sm text-zinc-100 focus-visible:border-amber-400 focus-visible:outline-none"
                     >
-                      <option value="paraformer-zh">FunASR Paraformer-zh (chuẩn nhất)</option>
-                      <option value="sensevoice-onnx">SenseVoice ONNX (nhẹ, nhanh)</option>
+                      <option value="paraformer-zh">Paraformer-zh (chuẩn nhất, nhanh)</option>
+                      <option value="paraformer-funasr">Paraformer-zh FunASR (PyTorch, nặng)</option>
+                      <option value="sensevoice-onnx">SenseVoice ONNX (nhẹ)</option>
                       <option value="large-v3">Whisper large-v3 (phương ngữ, nhạc nền lớn)</option>
                       <option value="large-v3-turbo">Whisper large-v3-turbo</option>
                       <option value="medium">Whisper medium</option>

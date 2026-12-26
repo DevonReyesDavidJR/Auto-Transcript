@@ -14,6 +14,7 @@ from backend.providers.ai import (
 from backend.providers.ai.asr import (
     FasterWhisperASR,
     FunASRParaformer,
+    SherpaParaformerASR,
     OpenAIWhisperASR,
     to_simplified_chinese,
 )
@@ -29,7 +30,7 @@ from backend.providers.ai.translate import (
 def test_default_settings_resolve_to_local_providers_with_no_keys():
     settings = AppSettings()
     validate_provider_settings(settings)
-    assert isinstance(get_asr_provider(settings), FunASRParaformer)
+    assert isinstance(get_asr_provider(settings), SherpaParaformerASR)
     assert isinstance(
         get_asr_provider(settings.model_copy(update={"whisper_model": "large-v3-turbo"})),
         FasterWhisperASR,

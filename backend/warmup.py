@@ -7,18 +7,16 @@ Run as `python -m backend.warmup`. Prints `PROGRESS <0..1> <message>` per step f
 import sys
 from typing import TextIO
 
-_MODELS = (
-    ("paraformer-zh", "Đang tải mô hình nhận giọng nói"),
-    ("fsmn-vad", "Đang tải mô hình tách đoạn nói"),
-    ("ct-punc", "Đang tải mô hình đặt dấu câu"),
-)
 
 
 def main(argv: list[str] | None = None, out: TextIO = sys.stdout) -> int:
     from backend.pipeline import screen_text
     from backend.providers.ai import asr
 
-    steps = [(message, lambda alias=alias: asr._funasr_model_dir(alias)) for alias, message in _MODELS]
+    steps = [
+        ("Đang tải mô hình nhận giọng nói", lambda: asr.onnx_model_dir(*asr.PARAFORMER_ONNX)),
+        ("Đang tải mô hình đặt dấu câu", lambda: asr.onnx_model_dir(*asr.PUNCT_ONNX)),
+    ]
     steps.append(("Đang nạp bộ đọc chữ (OCR)", lambda: screen_text._engine()))
     try:
         for i, (message, run) in enumerate(steps, start=1):

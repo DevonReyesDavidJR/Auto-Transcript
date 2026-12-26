@@ -115,7 +115,7 @@ class TitleUpdateRequest(BaseModel):
 
 class PrepareRequest(BaseModel):
     whisper_model: Literal[
-        "paraformer-zh", "sensevoice-onnx", "base", "small", "medium", "large-v3", "large-v3-turbo"
+        "paraformer-zh", "paraformer-funasr", "sensevoice-onnx", "base", "small", "medium", "large-v3", "large-v3-turbo"
     ] | None = None
 
 

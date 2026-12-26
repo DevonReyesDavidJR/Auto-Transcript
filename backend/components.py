@@ -55,12 +55,6 @@ FUNASR_MS = {
 }
 
 
-def _is_funasr_model_dir(path: Path) -> bool:
-    return (path / "configuration.json").is_file() or (
-        (path / "config.yaml").is_file() and (path / "model.pt").is_file()
-    )
-
-
 def _modelscope_dir(repo: str) -> Path:
     """Where ModelScope keeps a model, without importing ModelScope."""
     root = Path(os.environ.get("MODELSCOPE_CACHE") or Path.home() / ".cache" / "modelscope" / "hub")
@@ -68,6 +62,8 @@ def _modelscope_dir(repo: str) -> Path:
 
 
 def _funasr_cached(alias: str) -> bool:
+    from backend.providers.ai.asr import _is_funasr_model_dir
+
     try:
         from huggingface_hub import snapshot_download
 
@@ -82,6 +78,31 @@ def _funasr_fetch(alias: str) -> None:
     from backend.providers.ai.asr import _funasr_model_dir
 
     _funasr_model_dir(alias)
+
+
+def _onnx_cached(repo: str, files: list[str]) -> bool:
+    from backend.providers.ai.asr import _has_files
+
+    try:
+        from huggingface_hub import snapshot_download
+
+        return _has_files(Path(snapshot_download(repo, local_files_only=True, allow_patterns=files)), files)
+    except Exception:
+        return False
+
+
+def _onnx_fetch(repo: str, files: list[str]) -> None:
+    from backend.providers.ai.asr import onnx_model_dir
+
+    onnx_model_dir(repo, files)
+
+
+_FUNASR = ("paraformer-zh", "fsmn-vad", "ct-punc")
+
+
+def _funasr_fetch_all() -> None:
+    for alias in _FUNASR:
+        _funasr_fetch(alias)
 
 
 def _ocr_installed() -> bool:
@@ -112,13 +133,13 @@ class Component:
 
 def components(settings: AppSettings) -> list[Component]:
     """Everything the app can use on this machine; required ones first."""
+    from backend.providers.ai.asr import PARAFORMER_ONNX, PUNCT_ONNX
+
     items = [
-        Component("paraformer", "Nhận dạng giọng nói (Paraformer)", "Nghe lời thoại tiếng Trung.", "~900 MB",
-                  lambda: _funasr_cached("paraformer-zh"), lambda: _funasr_fetch("paraformer-zh")),
-        Component("vad", "Tách đoạn nói (FSMN-VAD)", "Cắt lời thoại thành từng câu.", "~4 MB",
-                  lambda: _funasr_cached("fsmn-vad"), lambda: _funasr_fetch("fsmn-vad")),
-        Component("punc", "Đặt dấu câu (CT-Punc)", "Thêm dấu câu cho lời thoại trước khi dịch.", "~1 GB",
-                  lambda: _funasr_cached("ct-punc"), lambda: _funasr_fetch("ct-punc")),
+        Component("paraformer", "Nhận dạng giọng nói (Paraformer)", "Nghe lời thoại tiếng Trung.", "~240 MB",
+                  lambda: _onnx_cached(*PARAFORMER_ONNX), lambda: _onnx_fetch(*PARAFORMER_ONNX)),
+        Component("punc", "Đặt dấu câu (CT-Transformer)", "Thêm dấu câu cho lời thoại trước khi dịch.", "~290 MB",
+                  lambda: _onnx_cached(*PUNCT_ONNX), lambda: _onnx_fetch(*PUNCT_ONNX)),
         Component("ocr", "Đọc chữ trên hình (OCR)", "Tìm chữ Trung trên video để làm mờ và dịch.", "~15 MB",
                   _ocr_installed, _ocr_fetch),
         Component("ffmpeg", "FFmpeg", "Cắt, ghép phụ đề và xuất video. Cài cùng app.", "",
@@ -136,6 +157,12 @@ def components(settings: AppSettings) -> list[Component]:
             lambda repo=repo: _hf_cached(repo), lambda repo=repo: _hf_fetch(repo),
             required=settings.whisper_model == size,
         ))
+
+    items.append(Component(
+        "funasr", "Paraformer bản FunASR (PyTorch)", "Cùng mô hình Paraformer, chạy bằng PyTorch: nặng, nạp chậm.",
+        "~2 GB", lambda: all(_funasr_cached(a) for a in _FUNASR), _funasr_fetch_all,
+        required=settings.whisper_model == "paraformer-funasr",
+    ))
 
     from backend.providers.ai.asr import _SHERPA_SENSEVOICE_REPO
 
